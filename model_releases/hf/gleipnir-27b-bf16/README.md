@@ -13,6 +13,7 @@ tags:
 - tool-use
 - monitoring
 - research-artifact
+- decision-model
 ---
 
 # Gleipnir 27B (merged BF16)

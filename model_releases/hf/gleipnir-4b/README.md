@@ -14,6 +14,7 @@ tags:
 - knowledge-distillation
 - lora
 - research-artifact
+- decision-model
 - base_model:adapter:Qwen/Qwen3.5-4B
 model-index:
 - name: Gleipnir 4B

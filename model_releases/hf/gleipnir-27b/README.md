@@ -14,6 +14,7 @@ tags:
 - knowledge-distillation
 - lora
 - research-artifact
+- decision-model
 - base_model:adapter:Qwen/Qwen3.8-27B
 model-index:
 - name: Gleipnir 27B
