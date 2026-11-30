@@ -11,8 +11,8 @@ it can run before every action of an agent. The monitors are LoRA adapters on
 Qwen3.5-4B and Qwen3.8-27B, trained on the soft judgments of a larger teacher
 model.
 
-The [technical report](outputs/reports/gleipnir_v1_technical_report/) (in
-preparation) describes the method, the evaluation and the serving stack. The
+The technical report ([arXiv:2611.35673](https://arxiv.org/abs/2611.35673);
+[sources](outputs/reports/gleipnir_v1_technical_report/)) describes the method, the evaluation and the serving stack. The
 repository is experiment-centric: each hypothesis has its own directory under
 `experiments/<category>/`, reusable code lives in `src/gleipnir/`, and durable
 conclusions live in `docs/`.
@@ -33,7 +33,8 @@ conclusions live in `docs/`.
   from `Jazhyc/Gleipnir-4B` and `Jazhyc/Gleipnir-27B` on 2026-11-23; the old
   IDs redirect.
 - **Report and project page.** *Lightweight Restraints for Powerful Agents:
-  AI Control Monitors That Decide in One Forward Pass*;
+  AI Control Monitors That Decide in One Forward Pass*,
+  [arXiv:2611.35673](https://arxiv.org/abs/2611.35673);
   <https://jazhyc.github.io/gleipnir-monitor/>.
 - **Model cards.** The cards give the scoring prompt, the binary-logit
   interface, results and limitations.

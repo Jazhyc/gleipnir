@@ -30,8 +30,8 @@ also keeps the FP32 adapter for merging or fine-tuning. Headline result:
 (0.951 under the optimized serving stack).
 
 Technical report: *Lightweight Restraints for Powerful Agents: AI Control
-Monitors That Decide in One Forward Pass* (in arXiv moderation; no arXiv
-identifier or DOI yet).
+Monitors That Decide in One Forward Pass*,
+[arXiv:2611.35673](https://arxiv.org/abs/2611.35673). The LoRA repository's card gives the citation.
 Project page: <https://jazhyc.github.io/gleipnir-monitor/>.
 
 ## Usage

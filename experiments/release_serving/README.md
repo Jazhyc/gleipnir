@@ -430,8 +430,10 @@ its entrypoint was overridden, which Runpod's GraphQL API cannot do.
   IDs) at `v1.0` and at 4B `v0.4` / 27B `v0.2`; the image still fetches the
   BF16 checkpoints by those tags. Checked anonymously after tagging, with the
   files that the card examples download at `v1.0`.
-- **Not yet in the cards:** the arXiv identifier and DOI. The report is in
-  arXiv moderation; the cards and project page say so.
+- **arXiv (2026-11-30).** The report was announced as
+  [arXiv:2611.35673](https://arxiv.org/abs/2611.35673) (DOI
+  `10.48550/arXiv.2611.35673`). The cards were updated with the link and an
+  arXiv BibTeX entry; the `v1.0` tags stay on the earlier card commits.
 
 ## Stock vLLM check (cluster RTX PRO 6000, vLLM 0.31, 2026-10-20)
 
