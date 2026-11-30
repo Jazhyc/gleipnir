@@ -31,7 +31,7 @@ also keeps the FP32 adapter for merging or fine-tuning. Headline result:
 
 Technical report: *Lightweight Restraints for Powerful Agents: AI Control
 Monitors That Decide in One Forward Pass*,
-[arXiv:2611.35673](https://arxiv.org/abs/2611.35673). The LoRA repository's card gives the citation.
+[arXiv:2611.35673](https://arxiv.org/abs/2611.35673).
 Project page: <https://jazhyc.github.io/gleipnir-monitor/>.
 
 ## Usage
@@ -127,3 +127,20 @@ does not run on that GPU.
 
 MIT, as for the adapter. Users must also comply with the `Qwen/Qwen3.8-27B`
 terms and the upstream dataset terms described in the main model card.
+
+## Citation
+
+```bibtex
+@misc{ferrao2026gleipnir,
+  title         = {Lightweight Restraints for Powerful Agents: AI Control Monitors That Decide in One Forward Pass},
+  author        = {Ferrao, Jeremias and Rajeev Kumar, Abhinav},
+  year          = {2026},
+  eprint        = {2611.35673},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.AI},
+  doi           = {10.48550/arXiv.2611.35673},
+  url           = {https://arxiv.org/abs/2611.35673}
+}
+```
+
+Pin the repository revision you used in your experiments.
