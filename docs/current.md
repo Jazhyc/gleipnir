@@ -1,7 +1,7 @@
 # Current state
 
 Status: current; update this page whenever a selection, release or open item
-changes. Date: 2026-11-27.
+changes. Date: 2026-12-02.
 
 What is in force now. Each line links to the document that owns the detail;
 read that before acting on it. Historical notes are not a live compute
@@ -16,9 +16,11 @@ inventory: check the provider before assuming a machine or volume exists.
   0.935 BF16 / 0.951 optimized, scored under the full teacher prompt
   ([decision](decisions/evaluation/evaluate_gleipnir_27b_under_the_full_teacher_prompt.md)).
 - Gleipnir 9B is superseded by Gleipnir 4B.
-- The technical report's PDF is on the
-  [project page](https://jazhyc.github.io/gleipnir-monitor/); it has no arXiv
-  identifier yet.
+- The technical report is
+  [arXiv:2611.35673](https://arxiv.org/abs/2611.35673) (announced
+  2026-11-30), linked from the
+  [project page](https://jazhyc.github.io/gleipnir-monitor/); cite it as in
+  the [root README](../README.md#citation).
 
 ## Evaluation contract
 
@@ -117,7 +119,6 @@ them.
   or ablate them, in future training.
 - SWE-chat deployment thresholds (1% and 0.1% FPR on 16,625 sessions) are
   deferred for budget.
-- Add the arXiv identifier and citation once the report is announced.
 - Long findings may later be condensed.
 - Runpod: no network volumes remain (both deleted 2026-11-27 after their
   unique masters were copied to the Storage Box;

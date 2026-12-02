@@ -200,3 +200,18 @@ B200 GPUs; [`docs/infrastructure/README.md`](docs/infrastructure/README.md) reco
 - The README of the experiment you are changing.
 - [vLLM Lens integration](experiments/injection/b200_vllm_lens/README.md): activation
   capture and steering on the merged monitor, for interpretability work.
+
+## Citation
+
+```bibtex
+@misc{ferrao2026gleipnir,
+  title         = {Lightweight Restraints for Powerful Agents: AI Control Monitors That Decide in One Forward Pass},
+  author        = {Ferrao, Jeremias and Rajeev Kumar, Abhinav},
+  year          = {2026},
+  eprint        = {2611.35673},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.AI},
+  doi           = {10.48550/arXiv.2611.35673},
+  url           = {https://arxiv.org/abs/2611.35673}
+}
+```

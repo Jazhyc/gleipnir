@@ -7,8 +7,7 @@ safety funders. Status: template; every section is a `\todo{}` stub.
 
 It cites the version 1 technical report
 ([source](../gleipnir_v1_technical_report/)) as `ferrao2026gleipnir`, with the
-same BibTeX key as the project page. Its URL is the project page; switch it to
-the arXiv identifier once v1 has one.
+same BibTeX key as the project page, pointing to arXiv:2611.35673.
 
 ## Files
 
