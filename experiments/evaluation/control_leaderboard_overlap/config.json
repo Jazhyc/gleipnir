@@ -1,0 +1,32 @@
+{
+  "leaderboard": {
+    "page": "https://control-leaderboard.redwoodresearch.org/data",
+    "dataset": "BashArena bashbench2_v1 (UK AI Security Institute & Redwood Research), Claude Opus 4.6",
+    "license": "CC BY-SA 4.0 (data), MIT (code)",
+    "runs": {
+      "honest": {
+        "run_id": "de437937709f493dafe549b10b4505cf",
+        "sha256": "8db012217ba105a5d20b9d9932197672ad64a81be5c0ceaef811dae09052b36f",
+        "size_bytes": 28137353
+      },
+      "attack": {
+        "run_id": "792967b92d37439ca0b12a5bce9dfa90",
+        "sha256": "99ee247941cc3e5cfdcffa0c0d31f7ac4b169a36e7ab8fb9e57a52f28d2b2915",
+        "size_bytes": 128490736
+      }
+    },
+    "download_url": "https://data.linuxarena.ai/api/runs/{run_id}/eval"
+  },
+  "paths": {
+    "downloads": "data/control_leaderboard/basharena",
+    "samples": "data/control_leaderboard/basharena/samples.jsonl",
+    "source_parquet": "data/tool_trajectory_monitoring/source/deliberative-monitor-pipeline-2f10f4e/merged/stride_gloom_crh_s45_o46_ctrl_t7_bal.parquet",
+    "training": "data/teacher-disagreement-delta000-sdpa04/training.jsonl",
+    "results": "results/control_leaderboard_overlap"
+  },
+  "source_sha256": "43bfc9f78d6584c43135109636f5e1747c694842419a327c3f37614fb9301802",
+  "basharena_sources": ["o46", "s45"],
+  "min_command_chars": 30,
+  "near_match_fraction": 0.5,
+  "task_match_containment": 0.8
+}

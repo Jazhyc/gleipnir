@@ -29,6 +29,9 @@ inventory: check the provider before assuming a machine or volume exists.
 - Precision and kernel choices may select on the OOD suite under frozen rules
   ([decision](decisions/evaluation/precision_selection_on_ood.md)).
 - Serving benchmarks use the 96 agent trajectories at 8 concurrent requests.
+- External BashArena-based sets are in-distribution; the control
+  leaderboard's BashArena set is two-thirds trained-on
+  ([finding](findings/evaluation/control_leaderboard_basharena_overlap.md)).
 
 ## Training
 
