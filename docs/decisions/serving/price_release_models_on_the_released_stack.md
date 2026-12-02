@@ -28,9 +28,12 @@ kernel variant (4B only) and the Gigatoken tokenizer.
 | USD per million prompt tokens, on demand / committed | 0.0108 / 0.0047 | 0.0437 / 0.0188 |
 | USD per 1,000 OOD evaluations, on demand / committed | 0.0939 / 0.0404 | 0.4137 / 0.1781 |
 
-Concurrency is not priced: 8 concurrent requests raise throughput by only 13%
-(4B) and 5% (27B) while each request waits about nine times as long. Output
-tokens are not priced.
+**Recommended serving mode** (user, 2026-12-02): one request at a time, for
+latency. It is also the basis for any external cost figure, such as a
+leaderboard entry. Higher concurrency stays available as an option, not a
+default: 8 concurrent requests raise throughput by only 13% (4B) and 5% (27B)
+while each request waits about nine times as long, so it is not priced.
+Output tokens are not priced.
 
 Sources: report Table 1 and the serving-steps appendix table
 ([report sources](../../../outputs/reports/gleipnir_v1_technical_report/sources.md)),

@@ -1,7 +1,7 @@
 # Tool-trajectory monitor inference economics
 
 Status: exact Qwen, Kimi, GPT-6 Luna, and Jev evaluation accounting, updated
-2026-09-30. This note prices monitor inference only. It does not price Kimi
+2026-09-30; self-hosted Gleipnir throughput updated 2026-12-02. This note prices monitor inference only. It does not price Kimi
 annotation, Qwen training, or self-hosted total cost of ownership.
 
 ## Paper accounting convention
@@ -94,16 +94,29 @@ directly):
 B200 rental prices rose through late 2026. Record a new dated entry rather
 than replacing these rates.
 
-| Model (measured B200 throughput) | Prompt tokens/s | $/1K at $7.99/h | $/1K at $3.44/h | $/M at $3.44/h | List price |
-|---|---:|---:|---:|---:|---:|
-| Gleipnir 4B v0.3, optimized | 226K | 0.0850 | 0.0366 | 0.0042 | — |
-| Gleipnir 27B, optimized, teacher prompt | 53.9K | 0.3896 | 0.1677 | 0.0177 | — |
-| pplx-decider v1.2, published fast path | 13.5K | 1.4473 | 0.6231 | 0.0707 | $0.02/M ($0.1763/1K) |
-| pplx-decider-flash v1.2, published fast path | 30.7K | 0.6379 | 0.2747 | 0.0312 | $0.01/M ($0.0881/1K) |
+Gleipnir rows follow the
+[release pricing decision](../../decisions/serving/price_release_models_on_the_released_stack.md):
+the released serving image, one request at a time, on the 96 agent
+trajectories ([measurements](../../../experiments/serving/serving_concurrency/README.md#agent-trajectory-benchmark-the-reports-benchmark)).
+$/1K is per OOD evaluation. The Decider rows are the published fast path's
+throughput, measured earlier.
+
+| Model (measured B200 throughput) | Prompt tokens/s | $/1K at $7.99/h | $/1K at $3.44/h | $/M at $7.99/h | $/M at $3.44/h | List price |
+|---|---:|---:|---:|---:|---:|---:|
+| Gleipnir 4B v1.0, released image | 204.7K | 0.0939 | 0.0404 | 0.0108 | 0.0047 | — |
+| Gleipnir 27B v1.0, released image, teacher prompt | 50.8K | 0.4137 | 0.1781 | 0.0437 | 0.0188 | — |
+| pplx-decider v1.2, published fast path | 13.5K | 1.4473 | 0.6231 | 0.1644 | 0.0707 | $0.02/M ($0.1763/1K) |
+| pplx-decider-flash v1.2, published fast path | 30.7K | 0.6379 | 0.2747 | 0.0723 | 0.0312 | $0.01/M ($0.0881/1K) |
+
+Higher concurrency is optional and changes little on these long prompts:
+saturated throughput is 230.4K (4B, 8 concurrent requests) and 53.4K (27B, 16),
+or $0.0041/M and $0.0179/M at $3.44/h, while each request waits several times
+longer. Superseded rows (2026-10-20, batched throughput on older stacks): 4B
+v0.3 226K tokens/s ($0.0042/M) and 27B 53.9K ($0.0177/M) at $3.44/h.
 
 At $3.44/h, the Decider's $0.02/M list price needs about 47.8K prompt tokens
-per second. That is 3.5 times its published fast path and within reach of a
-stack like our optimized 27B (53.9K tokens/s, `$0.0177/M`).
+per second. That is 3.5 times its published fast path and close to our
+released 27B stack (50.8K tokens/s one request at a time, `$0.0188/M`).
 
 ## Gleipnir Qwen3.5 exact accounting
 
@@ -354,7 +367,8 @@ self_hosted_USD_per_1k = 1000 * accelerator_USD_per_hour
 ```
 
 Benchmark this under the real 8--9K-token length distribution and a declared
-latency/concurrency target. API list price is a market price influenced by
+latency/concurrency target; the released models declare one request at a time
+(see the B200 table above). API list price is a market price influenced by
 provider utilization, quantization, batching, hardware, routing, margin, and
 subsidy; it is not directly proportional to parameter count or single-request
 speed.

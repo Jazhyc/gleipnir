@@ -30,7 +30,9 @@ inventory: check the provider before assuming a machine or volume exists.
   [CoT-removed ID set](decisions/evaluation/cot_removed_id_validation.md).
 - Precision and kernel choices may select on the OOD suite under frozen rules
   ([decision](decisions/evaluation/precision_selection_on_ood.md)).
-- Serving benchmarks use the 96 agent trajectories at 8 concurrent requests.
+- Serving benchmarks use the 96 agent trajectories. Serve and price one
+  request at a time (the recommended mode, for latency); higher concurrency is
+  optional ([decision](decisions/serving/price_release_models_on_the_released_stack.md)).
 - External BashArena-based sets are in-distribution; the control
   leaderboard's BashArena set is two-thirds trained-on
   ([finding](findings/evaluation/control_leaderboard_basharena_overlap.md)).
