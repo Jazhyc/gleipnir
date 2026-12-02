@@ -94,6 +94,18 @@ directly):
 B200 rental prices rose through late 2026. Record a new dated entry rather
 than replacing these rates.
 
+- **2026-12-02.** Runpod's on-demand B200 is `$8.99/h` on Secure Cloud and
+  `$5.98/h` on Community Cloud (GraphQL `gpuTypes`). The report and the
+  [pricing decision](../../decisions/serving/price_release_models_on_the_released_stack.md)
+  keep `$7.99/h`. At `$8.99/h`, one request at a time: 4B `$0.0122/M`
+  (about `$0.106` per 1K OOD evaluations), 27B `$0.0492/M` (about `$0.465`).
+  The stack's rate is 736.8M prompt tokens per B200-hour (4B) and 182.8M
+  (27B), whatever the price. Hosted `qwen/qwen3.8-27b` on OpenRouter costs
+  `$0.035`–`$0.99/M` input across 25 providers (Near AI `$0.04`, Wafer
+  `$0.06`, the catalog price). Self-hosting the 27B at on-demand rates beats
+  Near AI only below `$7.31/h` and Wafer below `$10.97/h`; committed use
+  (`$3.44/h`, `$0.0188/M`) beats every listed route.
+
 Gleipnir rows follow the
 [release pricing decision](../../decisions/serving/price_release_models_on_the_released_stack.md):
 the released serving image, one request at a time, on the 96 agent
