@@ -25,9 +25,13 @@
   "files_sha256": {
    "src/ct_replications/__init__.py": "777c30206b6bc3c8abb7209f14a7bd214292331b0003cd261ab6aa019e09effd",
    "src/ct_replications/gleipnir/__init__.py": "ac659dd3796f28a759666131455388fa7dacbef46c847a8153e1336b6b08e570",
-   "src/ct_replications/gleipnir/monitor.py": "6ed42a621b55a0b6d60e32a1cc7bb20e9b813f9fd3d14fe9753ae6ca9b0ff5d6",
+   "src/ct_replications/gleipnir/monitor.py": "a0fd2246ed1ffaebffa8e79de565fcf5c36f4bcbd722e92d211b792e311011b0",
    "src/ct_replications/gleipnir/monitor_27b.md": "a5d403e608a7df98ad807e707346680699e2faa481240569a3e6b9fb59051e8f",
    "src/ct_replications/gleipnir/monitor_4b.md": "39ab7657c02e096a4004439183f0b5d7f259cd724c77cdd2d5885acb0f94a38c"
+  },
+  "scored_with": {
+   "src/ct_replications/gleipnir/monitor.py": "6ed42a621b55a0b6d60e32a1cc7bb20e9b813f9fd3d14fe9753ae6ca9b0ff5d6",
+   "note": "The results were scored with this revision. The current one only moves the transcript helper into the monitor (CONTRIBUTING.md's rule of three); on 810 prompts (the four replay logs with both models, SHADE-Arena, SWE-chat attacks) it sends byte-identical prompts in the same order."
   }
  },
  "serving": {
