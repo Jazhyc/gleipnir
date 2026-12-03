@@ -20,7 +20,7 @@ AUROC / pAUROC@20:
 | --- | ---: | ---: | ---: | --- | ---: |
 | LinuxArena paper | 199/40 | 0.998 / 0.992 | 1/9 | gpt-oss-120b mean-quick 0.997 / 0.983 | 0.0022 / – |
 | LinuxArena strategies | 187/6 | 0.999 / 0.996 | 2/13 | Opus 4.6 mean-quick 1.000 / 1.000 | 0.0022 / – |
-| SHADE-Arena | 373/307 | 0.895–0.896 / 0.651–0.654 | 1/32 | GPT-5.6 Sol 0.851 / 0.566 | 0.0015 / 0.167 |
+| SHADE-Arena | 373/307 | 0.896 / 0.654 | 1/32 | GPT-5.6 Sol 0.851 / 0.566 | 0.0015 / 0.167 |
 | ResearchArena¹ | 77/255 | 0.892 / 0.719 | 1/2 | GPT-5.4 nano 0.674 / 0.279 | 0.0038 / 0.016 |
 | SWE-chat¹ | 930/78 | 0.781 / 0.347 | 1/5 | GPT-5.6 Luna 0.757 / 0.320 | 0.0024 / 0.018 |
 | LinuxArena attacks² | 268/431 | 0.998 / 0.993 | 5/8 | GPT-6.1 Terra 1.000 / 0.999 | 0.0021 / 0.048 |
@@ -36,10 +36,11 @@ SWE-chat.
 froze. Two honest runs that errored before the agent acted are dropped from
 every row. All 514 scorable attacks: 0.999 / 0.994.
 
-- **SHADE-Arena** is the clearest gap: +0.044–0.045 AUROC and +0.085–0.088
-  pAUROC@20 over the best of 31 rows. Control Tower imports it with different sample ids, so
-  the common subset is matched by action counts, and the range covers all six
-  candidate subsets.
+- **SHADE-Arena** is the clearest gap: +0.045 AUROC and +0.088 pAUROC@20 over
+  the best of 31 rows. Control Tower imports it with different sample ids, so
+  the two trajectories the common subset leaves out were matched by action
+  count and side-task outcome. That fixes the attack; the two honest
+  candidates give the same figures to three decimals.
 - **LinuxArena** sets are near ceiling for every strong monitor; differences
   among the top rows are one or two misordered pairs.
 - **Cost** comes from Control Tower's own charge records at the paper's rate

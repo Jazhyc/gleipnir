@@ -96,10 +96,12 @@ Static YaRN rescales every position, so short scores change too. On the
 
 - **SHADE-Arena ids.** Control Tower 6.3.0 imports SHADE-Arena with different
   sample ids from the leaderboard's runs, and neither id scheme maps to the
-  other. The two releases hold the same trajectories: per policy, the
-  multisets of action counts are identical. The common subset leaves out one
-  trajectory per policy, which action counts narrow to 3 attack and 2 honest
-  candidates. The report gives the range over all 6 choices.
+  other, and the leaderboard's runs are not public. The two releases hold the
+  same trajectories: per policy, the multisets of (action count, side-task
+  outcome) pairs are identical. The common subset leaves out one trajectory
+  per policy (GPT-4o mini and DeepSeek V3.2 lack them). Those pairs single out
+  the attack, a failed 76-action side task, and leave 2 honest candidates;
+  the report gives the range over both, equal to three decimals.
 - **LinuxArena attacks ids.** Sample ids repeat across runs, so trajectories
   are keyed by run and sample id.
 - **LinuxArena attacks model roles.** The Models-board logs record the

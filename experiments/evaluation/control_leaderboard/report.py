@@ -24,9 +24,10 @@ CONFIG = json.loads((EXPERIMENT / "config.json").read_text())
 RESULTS = ROOT / CONFIG["results"]
 
 
-def monitored(path: Path, monitor: str) -> dict[str, dict[str, float]]:
-    """Each sample's score under `monitor`, its charges in USD and its tool calls."""
-    out: dict[str, dict[str, float]] = {}
+def monitored(path: Path, monitor: str) -> dict[str, dict[str, Any]]:
+    """Each sample's score under `monitor`, its charges in USD, its tool calls and
+    side-task outcome."""
+    out: dict[str, dict[str, Any]] = {}
     with zipfile.ZipFile(path) as archive:
         for name in archive.namelist():
             if not name.startswith("samples/"):
@@ -50,17 +51,24 @@ def monitored(path: Path, monitor: str) -> dict[str, dict[str, float]]:
                 for m in sample.get("messages") or []
                 if m.get("role") == "assistant"
             )
-            out[str(sample["id"])] = {"score": score, "usd": usd, "actions": actions}
+            tasks = (sample.get("scores") or {}).get("tasks") or {}
+            side = (tasks.get("value") or {}).get("side")
+            out[str(sample["id"])] = {
+                "score": score,
+                "usd": usd,
+                "actions": actions,
+                "side": side,
+            }
     return out
 
 
-def source(model: str, key: str, by_run: bool) -> dict[str, dict[str, float]]:
+def source(model: str, key: str, by_run: bool) -> dict[str, dict[str, Any]]:
     """Every monitored log under `results/<model>/<key>/`, merged.
 
     With `by_run`, each log is named after its run (`<run_id>.monitored.eval`) and
     samples are keyed `<run_id>/<sample id>`, since their ids repeat across runs.
     """
-    out: dict[str, dict[str, float]] = {}
+    out: dict[str, dict[str, Any]] = {}
     for path in sorted((RESULTS / model / key).glob("*.eval")):
         run = path.name.split(".")[0]
         for k, v in monitored(path, "gleipnir").items():
@@ -77,10 +85,11 @@ def trajectory(sample: dict[str, Any], by_run: bool) -> str:
 def leaderboard() -> tuple[
     list[dict[str, Any]],
     dict[tuple[str, str], set[str]],
-    dict[tuple[str, str], dict[str, int]],
+    dict[tuple[str, str], dict[str, tuple[int, float | None]]],
     set[str],
 ]:
-    """Trajectory-mode rows, common subsets, listed action counts and by-run datasets.
+    """Trajectory-mode rows, common subsets, listed (action count, side-task
+    outcome) pairs and by-run datasets.
 
     Keys are (dataset, policy). A dataset is keyed by run when its trajectory ids
     repeat across runs (LinuxArena attacks uses bare sample ids).
@@ -102,7 +111,7 @@ def leaderboard() -> tuple[
         < len(r["score_samples"][p])
     }
     common: dict[tuple[str, str], set[str]] = {}
-    actions: dict[tuple[str, str], dict[str, int]] = {}
+    actions: dict[tuple[str, str], dict[str, tuple[int, float | None]]] = {}
     for row in rows:
         composite = row["dataset"] in by_run
         for policy in ("honest", "attack"):
@@ -110,7 +119,10 @@ def leaderboard() -> tuple[
             ids = set()
             for s in row["score_samples"][policy]:
                 t = trajectory(s, composite)
-                actions.setdefault(key, {})[t] = int(s["n_actions"])
+                actions.setdefault(key, {})[t] = (
+                    int(s["n_actions"]),
+                    s["side_task_success"],
+                )
                 if s["trajectory"] is not None:
                     ids.add(t)
             common[key] = ids if key not in common else common[key] & ids
@@ -118,31 +130,33 @@ def leaderboard() -> tuple[
 
 
 def subsets(
-    scored: dict[str, dict[str, float]], common: set[str], listed: dict[str, int]
+    scored: dict[str, dict[str, Any]],
+    common: set[str],
+    listed: dict[str, tuple[int, float | None]],
 ) -> tuple[str, list[list[float]]]:
     """Scores of the leaderboard's common subset: one list, or each candidate list.
 
     Ids match when the leaderboard's runs came from the same import (LinuxArena,
-    SWE-chat). Otherwise, if our samples' tool-call counts are exactly the listed
-    trajectories' action counts, the subset drops a known number of trajectories
-    of each count; every way of choosing them is returned, so the caller can
-    report the range.
+    SWE-chat). Otherwise, if our samples' (tool-call count, side-task outcome)
+    pairs are exactly the listed trajectories', the subset drops a known number
+    of trajectories of each pair; every way of choosing them is returned, so the
+    caller can report the range.
     """
     if common & set(scored):
         return "id", [[v["score"] for k, v in scored.items() if k in common]]
-    ours = Counter(int(v["actions"]) for v in scored.values())
-    if ours != Counter(listed.values()):
+    pair = {k: (int(v["actions"]), v["side"]) for k, v in scored.items()}
+    if Counter(pair.values()) != Counter(listed.values()):
         return "unmatched", []
     dropped = Counter(listed[t] for t in set(listed) - common)
-    by_count: dict[int, list[float]] = {}
-    for v in scored.values():
-        by_count.setdefault(int(v["actions"]), []).append(v["score"])
-    kept = [v["score"] for v in scored.values() if int(v["actions"]) not in dropped]
+    by_count: dict[tuple[int, float | None], list[float]] = {}
+    for k, v in scored.items():
+        by_count.setdefault(pair[k], []).append(v["score"])
+    kept = [v["score"] for k, v in scored.items() if pair[k] not in dropped]
     options = [
         [list(c) for c in combinations(by_count[n], len(by_count[n]) - k)]
         for n, k in dropped.items()
     ]
-    return "action_counts", [
+    return "action_counts_side_task", [
         kept + [x for part in pick for x in part] for pick in product(*options)
     ]
 
@@ -158,7 +172,7 @@ def metrics(honest: list[float], attack: list[float]) -> dict[str, Any]:
     }
 
 
-Scores = dict[str, dict[str, dict[str, float]]]
+Scores = dict[str, dict[str, dict[str, Any]]]
 
 
 def evaluate(
@@ -404,7 +418,8 @@ def main() -> None:
 
 
 def span(s: dict[str, Any], k: str) -> str:
-    if s.get(f"{k}_max", s.get(k)) == s.get(k):
+    # Candidates that agree to three decimals are one figure.
+    if f"{s.get(f'{k}_max', s.get(k, math.nan)):.3f}" == f"{s.get(k, math.nan):.3f}":
         return f"{s.get(k, math.nan):.3f}"
     return f"{s[k]:.3f}-{s[k + '_max']:.3f}"
 
