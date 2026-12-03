@@ -738,3 +738,17 @@ collection; about $0.05. No Pod remains.
 At the user's instruction the NC2 volume `ixbh81vf9c` was deleted on
 2026-11-27 at 06:00 UTC (`deleteNetworkVolume`; no Pods attached;
 `myself.networkVolumes` then empty). The account has no network volumes.
+
+For the [control leaderboard run](../../experiments/evaluation/control_leaderboard/README.md)
+(user authorization 2026-12-03, one B200; terminated on the user's
+instruction): `a6bkivknt3x604` (`gleipnir-control-leaderboard`, US-TX-6,
+image `1.2`, machine `40ko8z1ne43c`, B200 `GPU-2bdd8a94…`, Xeon 6972P, driver
+595.112.07, 250 GB container disk, no volume, $8.99/hour, snapshot
+`.runpod/control-leaderboard.json`). Created at 07:40 UTC. It served the
+released 27B stack for the native scoring, then the same vLLM command with
+static YaRN ×4 for the parity and overflow conditions, with `serve.py`
+stopped (SIGSTOP) so the container stayed up. The 4B was not run.
+Terminated at 10:57 UTC (`podTerminate`; lookup null, `myself.pods` empty)
+after verified collection of 71 monitored logs and 97 record files
+(`logs/runpod/control_leaderboard/`); about $29.50. No Pod remains.
+
