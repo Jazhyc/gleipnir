@@ -36,6 +36,9 @@ inventory: check the provider before assuming a machine or volume exists.
 - External BashArena-based sets are in-distribution; the control
   leaderboard's BashArena set is two-thirds trained-on
   ([finding](findings/evaluation/control_leaderboard_basharena_overlap.md)).
+- On the leaderboard's held-out trajectory sets, the untuned 27B leads four of
+  six at about $0.002 per trajectory
+  ([finding](findings/evaluation/control_leaderboard_trajectory_mode.md)).
 
 ## Training
 

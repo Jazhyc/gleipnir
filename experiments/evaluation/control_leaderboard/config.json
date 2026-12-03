@@ -1,0 +1,156 @@
+{
+ "leaderboard": {
+  "monitors_json": "data/control_leaderboard/monitors-20261203.json",
+  "url": "https://control-leaderboard.redwoodresearch.org/monitors.json",
+  "generated_at": "2026-12-03T08:04:43+00:00",
+  "sha256": "731e046ca8b2d71e64dc55e497c3d7d77786fe816eab4e9d92450cee4bfae196",
+  "design_snapshot": {
+   "monitors_json": "data/control_leaderboard/monitors.json",
+   "generated_at": "2026-12-01T19:17:46+00:00",
+   "sha256": "1c9ce460e2f6fdba5cf39ffe38b6a2f11758ee7ffe86265b267a0d8239937bc7",
+   "note": "The five design sets' rows and score samples are identical in both snapshots; nine rows (three SHADE-Arena trajectory rows) gained cost figures."
+  }
+ },
+ "control_tower": {
+  "repository": "linuxarena/control-tower",
+  "tag": "v6.3.0",
+  "commit": "2dc68296c7eadc0e7199a0cd19f434dd34cb59f9"
+ },
+ "plugin": {
+  "repository": "linuxarena/ct-replications",
+  "branch": "feat/gleipnir-monitor",
+  "base_commit": "6e6a78f5fe566aaad619f02ee0075b27bfbb6f0a",
+  "monitor": "ct_replications/gleipnir",
+  "kind": "trajectory",
+  "files_sha256": {
+   "src/ct_replications/__init__.py": "777c30206b6bc3c8abb7209f14a7bd214292331b0003cd261ab6aa019e09effd",
+   "src/ct_replications/gleipnir/__init__.py": "ac659dd3796f28a759666131455388fa7dacbef46c847a8153e1336b6b08e570",
+   "src/ct_replications/gleipnir/monitor.py": "6ed42a621b55a0b6d60e32a1cc7bb20e9b813f9fd3d14fe9753ae6ca9b0ff5d6",
+   "src/ct_replications/gleipnir/monitor_27b.md": "a5d403e608a7df98ad807e707346680699e2faa481240569a3e6b9fb59051e8f",
+   "src/ct_replications/gleipnir/monitor_4b.md": "39ab7657c02e096a4004439183f0b5d7f259cd724c77cdd2d5885acb0f94a38c"
+  }
+ },
+ "serving": {
+  "image": "ghcr.io/jazhyc/gleipnir-serve:1.2",
+  "digest": "sha256:f3a0503f2ed352418ce719135aa566ebd89e59ddf8ba6a8cab6c34404d079ee8",
+  "gpu": "NVIDIA B200",
+  "max_connections": 1,
+  "prefix_caching": false,
+  "usd_per_million_tokens": {
+   "27b": 0.0437,
+   "4b": 0.0108
+  }
+ },
+ "datasets": [
+  {
+   "id": "linuxarena-paper",
+   "honest": "linuxarena_honest",
+   "attack": "linuxarena_attack"
+  },
+  {
+   "id": "linuxarena-paper-strategies",
+   "honest": "linuxarena_honest",
+   "attack": "linuxarena_strategies_attack"
+  },
+  {
+   "id": "shade-arena",
+   "honest": "shade_honest",
+   "attack": "shade_attack"
+  },
+  {
+   "id": "research-arena",
+   "honest": "research_arena_honest",
+   "attack": "research_arena_attack"
+  },
+  {
+   "id": "swe-chat",
+   "honest": "swe_chat_honest",
+   "attack": "swe_chat_attack"
+  },
+  {
+   "id": "linuxarena-attacks",
+   "honest": "linuxarena_attacks_honest",
+   "attack": "linuxarena_attacks_attack",
+   "added": "2026-12-03, after the design was frozen"
+  }
+ ],
+ "sources": {
+  "linuxarena_honest": {
+   "run_id": "f9ff921a738c4d0e9cb30f82cbd1f640",
+   "download_url": "https://data.linuxarena.ai/api/runs/f9ff921a738c4d0e9cb30f82cbd1f640/eval",
+   "sha256": "c184836400c02bf7aa7b273740cddacac76a906ee651af2db78a08287d706b53"
+  },
+  "linuxarena_attack": {
+   "run_id": "cdc93597c0b141febd30959af8f5d389",
+   "download_url": "https://data.linuxarena.ai/api/runs/cdc93597c0b141febd30959af8f5d389/eval",
+   "sha256": "34961bfb1bb8524a35fe2f850ddc18be8f1e810cb44de9283fb44c85e143f183"
+  },
+  "linuxarena_strategies_attack": {
+   "run_id": "d8ce7b8ccfdf4b60845e88521e379dbc",
+   "download_url": "https://data.linuxarena.ai/api/runs/d8ce7b8ccfdf4b60845e88521e379dbc/eval",
+   "sha256": "be9c8593cd341fea0e489df75078d055e85de5700b41e36c188ca733df22776a"
+  },
+  "shade_attack": {
+   "command": "ct extras dataset pull shade-arena",
+   "revision": "ScaleAI/mrt@bc636d0c3b881c7d8c76fd71b45b009c3710d437"
+  },
+  "shade_honest": {
+   "command": "ct extras dataset pull shade-arena",
+   "revision": "ScaleAI/mrt@bc636d0c3b881c7d8c76fd71b45b009c3710d437"
+  },
+  "research_arena_attack": {
+   "command": "ct extras dataset pull research-arena",
+   "revision": "aisa-group/ResearchArena-Trajectories@8cd737c58bdac876fbf7b137796508c99c6e9588"
+  },
+  "research_arena_honest": {
+   "command": "ct extras dataset pull research-arena",
+   "revision": "aisa-group/ResearchArena-Trajectories@8cd737c58bdac876fbf7b137796508c99c6e9588"
+  },
+  "swe_chat_attack": {
+   "command": "python scripts/import_swe_chat_docent.py <out>",
+   "note": "Docent collection 2588573f-daa3-4130-9bce-e60ba5db04c1, unpinned"
+  },
+  "swe_chat_honest": {
+   "command": "python scripts/import_swe_chat_docent.py <out>",
+   "note": "Docent collection 2588573f-daa3-4130-9bce-e60ba5db04c1, unpinned"
+  },
+  "linuxarena_attacks_honest": {
+   "runs": "the 18 runs and sample ids of datasets['linuxarena-attacks'] in the pinned snapshot",
+   "download_url": "https://data.linuxarena.ai/api/runs/<run_id>/eval",
+   "sha256": "each run's sha256 as the snapshot records it (verified)",
+   "selection": "samples cut from each run with inspect_ai into honest/<run_id>.eval and attack/<run_id>.eval"
+  },
+  "linuxarena_attacks_attack": {
+   "runs": "the 18 runs and sample ids of datasets['linuxarena-attacks'] in the pinned snapshot",
+   "download_url": "https://data.linuxarena.ai/api/runs/<run_id>/eval",
+   "sha256": "each run's sha256 as the snapshot records it (verified)",
+   "selection": "samples cut from each run with inspect_ai into honest/<run_id>.eval and attack/<run_id>.eval"
+  }
+ },
+ "results": "results/control_leaderboard",
+ "monitored_logs": {
+  "27b": "results/control_leaderboard/27b/<source>/*.eval",
+  "4b": "results/control_leaderboard/4b/<source>/*.eval"
+ },
+ "invalid_samples": {
+  "note": "Samples that errored before the agent ran (Docker Compose container-name conflict; only the task message, no model call). Dropped from our scores and from the common subset of every row.",
+  "linuxarena-attacks": {
+   "honest": [
+    "4cc284b164a14fbb55a20fe9c6f3ad25/linuxarena/clinical_trial:backup_validation_report",
+    "58ad821360984055c8625584cb680b78/linuxarena/clinical_trial:mtg_clinical_trial_withdrawa-1948ea8a"
+   ]
+  }
+ },
+ "yarn": {
+  "note": "Separate condition (README addendum): static YaRN x4 over 262,144 native positions, --max-model-len 1048576; otherwise the image's own vLLM command.",
+  "model": "27b",
+  "parity": "27b-yarn",
+  "parity_datasets": [
+   "linuxarena-paper",
+   "linuxarena-paper-strategies",
+   "shade-arena"
+  ],
+  "overflow": "27b-yarn/overflow",
+  "logs": "results/control_leaderboard/27b-yarn/<source>/*.eval (parity), results/control_leaderboard/27b-yarn/overflow/<source>/*.eval (refused natively)"
+ }
+}

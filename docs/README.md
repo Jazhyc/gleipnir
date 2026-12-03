@@ -95,6 +95,7 @@ Decisions:
 
 Findings:
 
+- [Gleipnir 27B on the control leaderboard, trajectory mode](findings/evaluation/control_leaderboard_trajectory_mode.md) (2026-12-03): untuned, through Control Tower; first on four of six sets (SHADE-Arena 0.896 vs 0.851), second on LinuxArena strategies, fifth on LinuxArena attacks by 0.001 AUROC; $0.0015–0.0038 per trajectory; static YaRN scores 75 of 79 over-length trajectories but moves short scores (SHADE MAE 0.053).
 - [Control leaderboard BashArena set overlaps Gleipnir training data](findings/evaluation/control_leaderboard_basharena_overlap.md) (2026-12-02): 804 of the leaderboard's 1,200 BashArena trajectories are in the released models' training set (995 in the upstream pool); 590/600 tasks shared; report only the clean leaderboard datasets as held out.
 - [SleightBench: released monitors, single pass](findings/evaluation/sleightbench_released_monitors.md) (2026-10-21): single-pass 4B/27B scores on hand-built evasion attacks at 262K context; 15% (27B) and 5% (4B) catch at 1% FPR against 32% for Opus 4.6 with thinking; training data lacks monitor-adversarial, mistake-shaped attacks.
 - [Hosted decision models on the strict-OOD suite](findings/evaluation/decision_models_ood_benchmark.md) (2026-10-20): Microsoft-Decision-1, Mercury Decide, d1-ultra and d1 on the Jev requests; none reaches the frontier.

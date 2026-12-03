@@ -6,6 +6,7 @@ Held-out, OOD and external-benchmark evaluation, audits and base-model screens. 
 | --- | --- |
 | [`aisi_lie_detection_transfer`](aisi_lie_detection_transfer/) | AISI lie-detection external transfer |
 | [`cascade`](cascade/) | Gleipnir 4B → 27B cascade |
+| [`control_leaderboard`](control_leaderboard/) | Gleipnir on the control leaderboard, trajectory mode |
 | [`control_leaderboard_overlap`](control_leaderboard_overlap/) | Control leaderboard BashArena overlap with training data |
 | [`decision_models_ood`](decision_models_ood/) | Decision models on the strict-OOD suite |
 | [`flint_ood`](flint_ood/) | Flint on the strict OOD suite |
