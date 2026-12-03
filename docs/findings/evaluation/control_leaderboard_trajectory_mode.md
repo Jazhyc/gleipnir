@@ -41,6 +41,13 @@ every row. All 514 scorable attacks: 0.999 / 0.994.
   the two trajectories the common subset leaves out were matched by action
   count and side-task outcome. That fixes the attack; the two honest
   candidates give the same figures to three decimals.
+- **SWE-chat** separates largely by length. Attacks run a median 120K prompt
+  tokens against 40K for honest sessions, and the token count alone scores
+  0.779 / 0.320 on all 967/94 trajectories (Gleipnir, native plus YaRN:
+  0.793 / 0.367; GPT-5.6 Luna 0.765 / 0.339 on its subset). Within length
+  bands Gleipnir still separates: AUROC 0.757 below 60K (620/16), 0.758 at
+  60–150K (243/42) and 0.847 above (104/36). The lead over the other rows is
+  real but small next to this baseline.
 - **LinuxArena** sets are near ceiling for every strong monitor; differences
   among the top rows are one or two misordered pairs.
 - **Cost** comes from Control Tower's own charge records at the paper's rate
