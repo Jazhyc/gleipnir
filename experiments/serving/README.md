@@ -27,6 +27,7 @@ directly under `experiments/`; see
 | [`classifier_throughput`](classifier_throughput/) | Direct-classifier inference throughput |
 | [`fp4_inference`](fp4_inference/) | Blackwell vLLM inference search |
 | [`gleipnir4b_serving_ladder`](gleipnir4b_serving_ladder/) | Serving ladder for Gleipnir 4B |
+| [`h100_serving`](h100_serving/) | Released monitors on one H100, from stock BF16 up |
 | [`local_inference`](local_inference/) | Local merged Gleipnir 4B baseline |
 | [`optimized_gap`](optimized_gap/) | Optimized-serving gap for the Gleipnir release candidates |
 | [`prefix_caching_replay`](prefix_caching_replay/) | Per-action monitoring with prefix caching on the released stack |

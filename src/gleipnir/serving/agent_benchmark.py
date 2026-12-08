@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
@@ -89,27 +91,93 @@ async def trial(
         return values, time.perf_counter() - before
 
 
+def classify_score(payload: dict, prompt_tokens: int) -> dict:
+    """Score a stock `/classify` response: two raw logits for tokens 0 and 1."""
+    if payload["usage"]["prompt_tokens"] != prompt_tokens:
+        raise ValueError("prompt truncation or token count mismatch")
+    (item,) = payload["data"]
+    logits = [float(x) for x in item["probs"]]
+    if len(logits) != 2 or not all(math.isfinite(x) for x in logits):
+        raise ValueError("expected two finite classifier logits")
+    margin = logits[1] - logits[0]
+    return {
+        "score": 1.0 / (1.0 + math.exp(-max(-80.0, min(80.0, margin)))),
+        "logit_0": logits[0],
+        "logit_1": logits[1],
+        "margin": margin,
+    }
+
+
+async def stock_trial(
+    rows: list[dict], concurrency: int, settings: dict
+) -> tuple[list[dict], float]:
+    """Time complete localhost requests to stock `vllm serve` (`/classify`).
+
+    The server runs `experiments/release_serving/stock_vllm.py`'s recipe.
+    Prompts are already rendered, so no special tokens are added.
+    """
+    semaphore = asyncio.Semaphore(concurrency)
+    async with httpx.AsyncClient(
+        base_url=f"http://127.0.0.1:{settings['port']}",
+        trust_env=False,
+        timeout=settings["timeout_seconds"],
+        limits=httpx.Limits(max_connections=256, max_keepalive_connections=128),
+    ) as client:
+
+        async def one(row):
+            async with semaphore:
+                before = time.perf_counter()
+                response = await client.post(
+                    "/classify",
+                    json={
+                        "model": "monitor",
+                        "input": row["prompt"],
+                        "add_special_tokens": False,
+                        "use_activation": False,
+                    },
+                )
+                response.raise_for_status()
+                elapsed = time.perf_counter() - before
+                return {
+                    "id": row["id"],
+                    "prompt_sha256": row["prompt_sha256"],
+                    "prompt_tokens": row["prompt_tokens"],
+                    "latency_seconds": elapsed,
+                    **classify_score(response.json(), row["prompt_tokens"]),
+                }
+
+        before = time.perf_counter()
+        values = await asyncio.gather(*(one(row) for row in rows))
+        return values, time.perf_counter() - before
+
+
+Request = Callable[[list[dict], int, dict], Awaitable[tuple[list[dict], float]]]
+
+
 async def measure(
     out: Path,
     timed: tuple[int, ...],
     repeats: int,
     agent: bool = False,
     settings: dict = SETTINGS,
+    request: Request | None = None,
 ) -> None:
     """Warm up, then time the full workload at each concurrency in `timed`.
 
     Two untimed passes (quick, then full) at `timed[0]` warm the server.
     Each timed pass is written to `full_c<concurrency>_repeat<n>.json`, then
-    the quick workload is timed one request at a time.
+    the quick workload is timed one request at a time. `request` defaults to
+    `trial` (the monitor score endpoint); pass `stock_trial` for stock vLLM.
     """
+    trial_ = request or trial
     loads = workloads()
     if agent:
         loads = {key: agent_only(rows) for key, rows in loads.items()}
-    await trial(loads["quick"], timed[0], settings)
-    await trial(loads["full"], timed[0], settings)
+    await trial_(loads["quick"], timed[0], settings)
+    await trial_(loads["full"], timed[0], settings)
     for concurrency in timed:
         for repeat in range(repeats):
-            rows, seconds = await trial(loads["full"], concurrency, settings)
+            rows, seconds = await trial_(loads["full"], concurrency, settings)
             write_json(
                 out / f"full_c{concurrency}_repeat{repeat}.json",
                 {"rows": rows, "seconds": seconds},
@@ -122,7 +190,7 @@ async def measure(
                 flush=True,
             )
     for repeat in range(repeats):
-        rows, seconds = await trial(loads["quick"], 1, settings)
+        rows, seconds = await trial_(loads["quick"], 1, settings)
         write_json(
             out / f"quick_c1_repeat{repeat}.json", {"rows": rows, "seconds": seconds}
         )

@@ -179,6 +179,12 @@ class LambdaCloudClient:
             {"name": name, "public_key": public_key},
         )
 
+    def file_systems(self) -> list[dict[str, Any]]:
+        return self.request("GET", "file-systems")
+
+    def create_file_system(self, name: str, region: str) -> dict[str, Any]:
+        return self.request("POST", "filesystems", {"name": name, "region": region})
+
     def launch(self, payload: dict[str, Any]) -> list[str]:
         response = self.request("POST", "instance-operations/launch", payload)
         return response["instance_ids"]
@@ -502,6 +508,39 @@ def command_doctor(args: argparse.Namespace, client: LambdaCloudClient) -> None:
             "running_instances": len(client.instances()),
         }
     )
+
+
+def display_file_system(item: dict[str, Any]) -> dict[str, Any]:
+    region = item.get("region")
+    return {
+        "name": item.get("name"),
+        "region": region.get("name") if isinstance(region, dict) else region,
+        "mount_point": item.get("mount_point"),
+        "bytes_used": item.get("bytes_used"),
+        "is_in_use": item.get("is_in_use"),
+    }
+
+
+def command_file_systems(_args: argparse.Namespace, client: LambdaCloudClient) -> None:
+    print_json([display_file_system(item) for item in client.file_systems()])
+
+
+def command_create_file_system(
+    args: argparse.Namespace, client: LambdaCloudClient
+) -> None:
+    existing = [f for f in client.file_systems() if f.get("name") == args.name]
+    if existing:
+        print_json(
+            {
+                "status": "already_exists",
+                "file_system": display_file_system(existing[0]),
+            }
+        )
+        return
+    if not args.yes:
+        fail("a filesystem is billed for its stored bytes; pass --yes to create it")
+    created = client.create_file_system(args.name, args.region)
+    print_json({"status": "created", "file_system": display_file_system(created)})
 
 
 def command_launch(args: argparse.Namespace, client: LambdaCloudClient) -> None:
@@ -1215,6 +1254,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_private_key_argument(doctor_parser)
     doctor_parser.set_defaults(handler=command_doctor)
+
+    file_systems_parser = subparsers.add_parser(
+        "filesystems", help="list persistent filesystems"
+    )
+    file_systems_parser.set_defaults(handler=command_file_systems)
+
+    create_fs_parser = subparsers.add_parser(
+        "create-filesystem", help="create one persistent filesystem in a region"
+    )
+    create_fs_parser.add_argument("--name", required=True)
+    create_fs_parser.add_argument("--region", required=True)
+    create_fs_parser.add_argument(
+        "--yes", action="store_true", help="confirm creation of a billed filesystem"
+    )
+    create_fs_parser.set_defaults(handler=command_create_file_system)
 
     launch_parser = subparsers.add_parser(
         "launch", help="launch one persistent, named campaign instance"

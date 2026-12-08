@@ -61,3 +61,18 @@ def test_measure_warms_up_then_writes_each_timed_pass(tmp_path, monkeypatch):
         "quick_c1_repeat0.json",
         "quick_c1_repeat1.json",
     ]
+
+
+def test_measure_uses_the_given_request(tmp_path, monkeypatch):
+    rows = [{"id": 1, "dataset": "tool_trajectory/gloom", "prompt_tokens": 10}]
+    used = []
+
+    async def request(batch, concurrency, settings):
+        used.append(concurrency)
+        return [{**r, "latency_seconds": 0.1} for r in batch], 1.0
+
+    monkeypatch.setattr(
+        agent_benchmark, "workloads", lambda: {"quick": rows, "full": rows}
+    )
+    asyncio.run(agent_benchmark.measure(tmp_path, (1,), 1, request=request))
+    assert used == [1, 1, 1, 1]

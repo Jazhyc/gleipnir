@@ -478,3 +478,49 @@ def test_batch_rejects_symlink_escape_before_target_lookup(
             args.handler(args, object())
     target.assert_not_called()
     assert not rsync_peer.calls
+
+
+def test_create_file_system_requires_confirmation_and_reuses_existing() -> None:
+    created = []
+
+    class Client:
+        def __init__(self, existing):
+            self.existing = existing
+
+        def file_systems(self):
+            return self.existing
+
+        def create_file_system(self, name, region):
+            created.append((name, region))
+            return {"name": name, "region": {"name": region}}
+
+    args = SimpleNamespace(name="gleipnir-h100", region="us-southeast-1", yes=False)
+    with pytest.raises(lambda_cloud.LambdaCloudError):
+        lambda_cloud.command_create_file_system(args, Client([]))
+    assert created == []
+    lambda_cloud.command_create_file_system(
+        SimpleNamespace(**{**vars(args), "yes": True}),
+        Client([{"name": "gleipnir-h100", "region": {"name": "us-southeast-1"}}]),
+    )
+    assert created == []
+    lambda_cloud.command_create_file_system(
+        SimpleNamespace(**{**vars(args), "yes": True}), Client([])
+    )
+    assert created == [("gleipnir-h100", "us-southeast-1")]
+
+
+def test_create_file_system_posts_name_and_region() -> None:
+    requests = []
+
+    def fake_urlopen(request, timeout):
+        requests.append(request)
+        return FakeResponse({"data": {"name": "gleipnir-h100"}})
+
+    client = lambda_cloud.LambdaCloudClient("key")
+    with patch.object(lambda_cloud.urllib.request, "urlopen", fake_urlopen):
+        client.create_file_system("gleipnir-h100", "us-southeast-1")
+    assert requests[0].full_url.endswith("/filesystems")
+    assert json.loads(requests[0].data) == {
+        "name": "gleipnir-h100",
+        "region": "us-southeast-1",
+    }
