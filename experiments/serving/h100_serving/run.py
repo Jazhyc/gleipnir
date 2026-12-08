@@ -35,7 +35,7 @@ CUDA_13 = Path("/usr/local/cuda-13.0")
 PORT = 8010
 LEVELS = (8, 1)
 REPEATS = 3
-STEPS = ("stock", "fast")
+STEPS = ("stock", "fast", "fastkv")
 GIGATOKEN = "0.10.0"
 TOKENIZER_HOOK = ROOT / "experiments/release_serving/tokenizer_hook"
 FAST_CHUNK_TOKENS = 32768
@@ -200,10 +200,11 @@ def condition(
         return stock_command(
             model_path, "unused", Path(sys.executable).parent / "vllm"
         ), {}
-    if step == "fast":
-        return fast_command(model, model_path, Path(sys.executable)), fast_env(
-            out, dict(os.environ), gigatoken_dir()
-        )
+    if step in ("fast", "fastkv"):
+        command = fast_command(model, model_path, Path(sys.executable))
+        if step == "fastkv":  # FA3 then runs attention in FP8 on Hopper
+            command += ["--kv-cache-dtype", "fp8"]
+        return command, fast_env(out, dict(os.environ), gigatoken_dir())
     raise ValueError(f"unknown step {step}")
 
 
@@ -214,7 +215,7 @@ def receipts(out: Path, step: str) -> dict:
         for name in ("h100", "tokenizer", "frontend")
         if (out / f"{name}.json").is_file()
     }
-    if step == "fast":
+    if step in ("fast", "fastkv"):
         h100, tokenizer = found.get("h100", {}), found.get("tokenizer", {})
         methods = h100.get("projection_methods", {})
         fp8 = sum(
