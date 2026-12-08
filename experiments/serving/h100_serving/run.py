@@ -226,6 +226,7 @@ def receipts(out: Path, step: str) -> dict:
             message
             for failed, message in (
                 (h100.get("lean_gdn_calls") != 1, "lean GDN path never ran"),
+                (not h100.get("fresh_branch_seen"), "fresh GDN branch never ran"),
                 (tokenizer.get("native", 0) < 1, "Gigatoken never tokenized"),
                 (fp8 != sum(methods.values()) - gates, "a large projection is not FP8"),
             )

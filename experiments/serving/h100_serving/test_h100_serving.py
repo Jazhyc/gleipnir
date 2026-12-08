@@ -86,6 +86,7 @@ def test_fast_receipts_flag_missing_layers(tmp_path):
         json.dumps(
             {
                 "lean_gdn_calls": 1,
+                "fresh_branch_seen": True,
                 "projection_methods": {
                     "attention:qkv_proj:Fp8PtpcOnlineLinearMethod": 8,
                     "gdn:in_proj_ba:UnquantizedLinearMethod": 24,

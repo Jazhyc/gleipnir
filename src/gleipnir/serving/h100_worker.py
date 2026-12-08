@@ -3,7 +3,10 @@
 Pass `--worker-cls gleipnir.serving.h100_worker.H100Worker`. After the stock
 load it installs the lean GDN prefill host path (`gleipnir.serving.gdn_fast`,
 unchanged FlashInfer kernels) on every linear-attention layer, counting the
-layers from the served config, and writes a receipt to
+layers from the served config. Whether a step's prefills all start from zero
+state is read from a flag the GDN metadata builder sets from CPU tensors, so
+it works with vLLM's V2 model runner, which keeps no per-step batch on the
+runner. It writes a receipt to
 `GLEIPNIR_H100_RECEIPT`: the GDN prefill backend, the quantization method of
 every large projection, and whether the lean path has run.
 
@@ -18,6 +21,7 @@ import os
 import re
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 from vllm.v1.worker.gpu_worker import Worker
 
@@ -28,11 +32,50 @@ KINDS = {
 }
 
 
+FRESH = "gleipnir_prefills_fresh"
+
+
 def projection_kind(name: str) -> str | None:
     for kind, pattern in KINDS.items():
         if pattern.search(name):
             return f"{kind}:{name.rsplit('.', 1)[-1]}"
     return None
+
+
+def prefills_fresh(common: Any, metadata: Any) -> bool:
+    """Whether no prefill row in this step has GDN state from an earlier chunk.
+
+    Uses only CPU tensors. A row's sequence length is at least its query
+    length and at most `seq_lens_cpu_upper_bound`, so an upper bound no larger
+    than the query length proves the row starts from zero state. An unknown or
+    loose bound answers False, which selects the general (always exact) branch.
+    """
+    upper = getattr(common, "seq_lens_cpu_upper_bound", None)
+    if upper is None or metadata.num_prefills == 0 or metadata.num_spec_decodes:
+        return False
+    start = metadata.num_decodes
+    stop = start + metadata.num_prefills
+    query = common.query_start_loc_cpu.diff()
+    return bool((upper[start:stop] <= query[start:stop]).all())
+
+
+def install_fresh_flag() -> None:
+    """Tag every GDN metadata object with `prefills_fresh` when it is built."""
+    from vllm.v1.attention.backends.gdn_attn import GDNAttentionMetadataBuilder
+
+    if getattr(GDNAttentionMetadataBuilder, "_gleipnir_fresh_flag", False):
+        return
+    original = GDNAttentionMetadataBuilder.build
+
+    def build(self, common_prefix_len, common_attn_metadata, *args, **kwargs):
+        metadata = original(
+            self, common_prefix_len, common_attn_metadata, *args, **kwargs
+        )
+        setattr(metadata, FRESH, prefills_fresh(common_attn_metadata, metadata))
+        return metadata
+
+    GDNAttentionMetadataBuilder.build = build
+    GDNAttentionMetadataBuilder._gleipnir_fresh_flag = True
 
 
 class H100Worker(Worker):
@@ -55,15 +98,21 @@ class H100Worker(Worker):
         backends = {m.gdn_prefill_backend for m in layers}
         if backends != {"flashinfer"}:
             raise ValueError(f"lean GDN path needs FlashInfer GDN, got {backends}")
-        runner = self.model_runner
+        from vllm.forward_context import get_forward_context
+
+        install_fresh_flag()
+        prefix = layers[0].prefix
 
         def fresh(num_prefills: int) -> bool:
-            batch = runner.input_batch
-            count = batch.num_reqs
-            return (
-                count == num_prefills
-                and not batch.num_computed_tokens_cpu[:count].any()
-            )
+            # gdn_fast asks once per step; every GDN layer shares the metadata.
+            metadata = get_forward_context().attn_metadata
+            if isinstance(metadata, dict):
+                metadata = metadata.get(prefix)
+            result = bool(getattr(metadata, FRESH, False))
+            if result and not self.h100_receipt["fresh_branch_seen"]:
+                self.h100_receipt["fresh_branch_seen"] = True
+                self._write_receipt()
+            return result
 
         gdn_fast.install(layers, fresh)
         methods = Counter()
@@ -77,6 +126,7 @@ class H100Worker(Worker):
             "gdn_prefill_backend": "flashinfer",
             "projection_methods": dict(sorted(methods.items())),
             "lean_gdn_calls": 0,
+            "fresh_branch_seen": False,
         }
         self._write_receipt()
         original = gdn_fast.fast_core
