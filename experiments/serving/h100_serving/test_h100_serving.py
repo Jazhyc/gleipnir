@@ -50,3 +50,51 @@ def test_cuda_env_prefers_the_cuda13_compiler(tmp_path):
     (tmp_path / "bin/nvcc").touch()
     env = run.cuda_env({"PATH": "/usr/bin"}, tmp_path)
     assert env == {"CUDA_HOME": str(tmp_path), "PATH": f"{tmp_path}/bin:/usr/bin"}
+
+
+def test_fast_command_adds_the_h100_stack_to_the_stock_recipe():
+    import json
+
+    command = run.fast_command("27b", Path("/models/m"), Path("/venv/bin/python"))
+    assert command[:5] == [
+        "/venv/bin/python",
+        "-m",
+        "gleipnir.serving.h100_server",
+        "serve",
+        "/models/m",
+    ]
+    assert command[command.index("--worker-cls") + 1] == run.H100_WORKER
+    assert command[command.index("--max-num-batched-tokens") + 1] == "32768"
+    assert command[command.index("--quantization") + 1] == "online"
+    targets = json.loads(command[command.index("--quantization-config") + 1])
+    assert list(targets["targets"].values()) == ["fp8_per_channel"]
+    sizes = json.loads(command[command.index("--compilation-config") + 1])
+    assert max(sizes["cudagraph_capture_sizes"]) == 2048
+
+
+def test_fast_env_puts_the_tokenizer_hook_first(tmp_path):
+    env = run.fast_env(tmp_path, {"PYTHONPATH": "src:."}, Path("/fs/giga"))
+    assert env["PYTHONPATH"].split(":")[:2] == [str(run.TOKENIZER_HOOK), "/fs/giga"]
+    assert env["PYTHONPATH"].endswith(":src:.")
+    assert env["GLEIPNIR_TOKENIZER_HOOK"] == "1"
+
+
+def test_fast_receipts_flag_missing_layers(tmp_path):
+    import json
+
+    (tmp_path / "h100.json").write_text(
+        json.dumps(
+            {
+                "lean_gdn_calls": 1,
+                "projection_methods": {
+                    "attention:qkv_proj:Fp8PtpcOnlineLinearMethod": 8,
+                    "gdn:in_proj_ba:UnquantizedLinearMethod": 24,
+                    "mlp:down_proj:UnquantizedLinearMethod": 32,
+                },
+            }
+        )
+    )
+    (tmp_path / "tokenizer.json").write_text(json.dumps({"native": 1}))
+    checks = run.receipts(tmp_path, "fast")["checks"]
+    assert checks["fp8_projections"] == 8
+    assert checks["problems"] == ["a large projection is not FP8"]

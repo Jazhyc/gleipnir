@@ -35,7 +35,11 @@ CUDA_13 = Path("/usr/local/cuda-13.0")
 PORT = 8010
 LEVELS = (8, 1)
 REPEATS = 3
-STEPS = ("stock",)
+STEPS = ("stock", "fast")
+GIGATOKEN = "0.10.0"
+TOKENIZER_HOOK = ROOT / "experiments/release_serving/tokenizer_hook"
+FAST_CHUNK_TOKENS = 32768
+H100_WORKER = "gleipnir.serving.h100_worker.H100Worker"
 BACKEND_LINES = re.compile(
     r"(Using \S+(?: \S+)? GDN prefill kernel[^\n]*"
     r"|Using \S+ attention backend[^\n]*"
@@ -119,17 +123,115 @@ def stock_command(model_path: Path, revision: str, executable: Path) -> list[str
     return [*command, "--host", "127.0.0.1"]
 
 
-def condition(model: str, step: str, model_path: Path) -> tuple[list[str], object]:
-    """Server command and request client for a step."""
-    from experiments.release_serving.targets import TARGETS
-    from gleipnir.serving.agent_benchmark import stock_trial
+def graph_sizes(model: str) -> list[int]:
+    """The release's CUDA graph sizes: to 4,096 tokens (4B), 2,048 (27B)."""
+    from experiments.release_serving.targets import GRAPH_SIZES_4B
 
-    executable = Path(sys.executable).parent / "vllm"
+    cap = 4096 if model == "4b" else 2048
+    return [n for n in GRAPH_SIZES_4B if n <= cap]
+
+
+def fast_command(model: str, model_path: Path, python: Path) -> list[str]:
+    """The stock recipe plus the H100 stack (see the plan and the README)."""
+    from gleipnir.serving.h100_server import FP8_TARGETS
+
+    stock = stock_command(model_path, "unused", python)
+    compilation = {
+        "cudagraph_capture_sizes": graph_sizes(model),
+        "pass_config": {"fuse_norm_quant": True, "fuse_act_quant": True},
+    }
+    return [
+        str(python),
+        "-m",
+        "gleipnir.serving.h100_server",
+        *stock[1:],
+        "--max-num-batched-tokens",
+        str(FAST_CHUNK_TOKENS),
+        "--compilation-config",
+        json.dumps(compilation),
+        "--worker-cls",
+        H100_WORKER,
+        "--quantization",
+        "online",
+        "--quantization-config",
+        json.dumps({"targets": FP8_TARGETS}),
+    ]
+
+
+def gigatoken_dir(fs: Path = FS) -> Path:
+    """Gigatoken installed once on the filesystem, outside the locked venv."""
+    target = fs / f"gigatoken-{GIGATOKEN}"
+    if not (target / "gigatoken").is_dir():
+        subprocess.run(
+            [
+                "uv",
+                "pip",
+                "install",
+                "--python",
+                sys.executable,
+                "--target",
+                str(target),
+                "--no-deps",
+                f"gigatoken=={GIGATOKEN}",
+            ],
+            check=True,
+        )
+    return target
+
+
+def fast_env(out: Path, environ: dict[str, str], gigatoken: Path) -> dict[str, str]:
+    path = [str(TOKENIZER_HOOK), str(gigatoken), str(ROOT / "src"), str(ROOT)]
+    if environ.get("PYTHONPATH"):
+        path.append(environ["PYTHONPATH"])
+    return {
+        "PYTHONPATH": ":".join(path),
+        "GLEIPNIR_TOKENIZER_HOOK": "1",
+        "GLEIPNIR_TOKENIZER_RECEIPT": str(out / "tokenizer.json"),
+        "GLEIPNIR_GIGATOKEN_RECEIPT": str(out / "frontend.json"),
+        "GLEIPNIR_H100_RECEIPT": str(out / "h100.json"),
+    }
+
+
+def condition(
+    model: str, step: str, model_path: Path, out: Path
+) -> tuple[list[str], dict[str, str]]:
+    """Server command and extra environment for a step."""
     if step == "stock":
-        return stock_command(model_path, TARGETS[model].version, executable), (
-            stock_trial
+        return stock_command(
+            model_path, "unused", Path(sys.executable).parent / "vllm"
+        ), {}
+    if step == "fast":
+        return fast_command(model, model_path, Path(sys.executable)), fast_env(
+            out, dict(os.environ), gigatoken_dir()
         )
     raise ValueError(f"unknown step {step}")
+
+
+def receipts(out: Path, step: str) -> dict:
+    """Load-time receipts; the fast step must show every layer it adds ran."""
+    found = {
+        name: json.loads((out / f"{name}.json").read_text())
+        for name in ("h100", "tokenizer", "frontend")
+        if (out / f"{name}.json").is_file()
+    }
+    if step == "fast":
+        h100, tokenizer = found.get("h100", {}), found.get("tokenizer", {})
+        methods = h100.get("projection_methods", {})
+        fp8 = sum(
+            n for k, n in methods.items() if k.endswith("Fp8PtpcOnlineLinearMethod")
+        )
+        gates = sum(n for k, n in methods.items() if ":in_proj_ba:" in k)
+        problems = [
+            message
+            for failed, message in (
+                (h100.get("lean_gdn_calls") != 1, "lean GDN path never ran"),
+                (tokenizer.get("native", 0) < 1, "Gigatoken never tokenized"),
+                (fp8 != sum(methods.values()) - gates, "a large projection is not FP8"),
+            )
+            if failed
+        ]
+        found["checks"] = {"fp8_projections": fp8, "problems": problems}
+    return found
 
 
 def hardware() -> dict:
@@ -200,22 +302,24 @@ def summarize(out: Path, levels: tuple[int, ...], repeats: int) -> dict:
     return result
 
 
-def run(model: str, step: str, session: str, repeats: int) -> Path:
+def run(
+    model: str, step: str, session: str, repeats: int, evaluate: bool = False
+) -> Path:
     from gleipnir.data.monitoring import write_json
     from gleipnir.serving import bf16_launch
-    from gleipnir.serving.agent_benchmark import SETTINGS, measure
+    from gleipnir.serving.agent_benchmark import SETTINGS, measure, stock_trial
 
     if SETTINGS["port"] != PORT:
         raise ValueError("benchmark port changed")
-    out = OUT / session / f"{model}_{step}"
+    out = OUT / session / f"{model}_{step}{'_quality' if evaluate else ''}"
     if out.exists():
         raise FileExistsError(out)
     out.mkdir(parents=True)
     write_json(out / "hardware.json", hardware())
     model_path = stage_model(model)
-    command, request = condition(model, step, model_path)
-    env = {**os.environ, **cache_env(), **cuda_env(dict(os.environ))}
-    log = LOGS / session / f"{model}_{step}.log"
+    command, extra = condition(model, step, model_path, out)
+    env = {**os.environ, **cache_env(), **cuda_env(dict(os.environ)), **extra}
+    log = LOGS / session / f"{out.name}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("x") as handle:
         process = subprocess.Popen(
@@ -229,22 +333,46 @@ def run(model: str, step: str, session: str, repeats: int) -> Path:
     try:
         startup = bf16_launch.wait_ready(process, PORT)
         started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        asyncio.run(measure(out, LEVELS, repeats, agent=True, request=request))
+        if evaluate:
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "experiments.release_serving.stock_vllm",
+                    model,
+                    "--port",
+                    str(PORT),
+                    "--output",
+                    str(out / "quality.json"),
+                ],
+                cwd=ROOT,
+                env={**os.environ, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT}"},
+                check=True,
+            )
+        else:
+            asyncio.run(measure(out, LEVELS, repeats, agent=True, request=stock_trial))
+        found = receipts(out, step)
         write_json(
             out / "summary.json",
             {
                 "model": model,
                 "step": step,
+                "evaluate": evaluate,
                 "command": command,
+                "extra_env": extra,
                 "cache_env": cache_env(),
                 "cuda_home": env.get("CUDA_HOME"),
                 "startup_seconds": startup,
                 "started": started,
                 "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "backends": backends(log),
-                "levels": summarize(out, LEVELS, repeats),
+                "receipts": found,
+                "levels": {} if evaluate else summarize(out, LEVELS, repeats),
             },
         )
+        problems = found.get("checks", {}).get("problems")
+        if problems:
+            raise RuntimeError(f"{step} checks failed: {problems}")
     finally:
         bf16_launch.stop(process)
     return out
@@ -259,11 +387,14 @@ def main() -> None:
     parser.add_argument(
         "--stage-only", action="store_true", help="download and copy weights only"
     )
+    parser.add_argument(
+        "--evaluate", action="store_true", help="score frozen ID/OOD, not timing"
+    )
     args = parser.parse_args()
     if args.stage_only:
         print(stage_model(args.model), flush=True)
         return
-    out = run(args.model, args.step, args.session, args.repeats)
+    out = run(args.model, args.step, args.session, args.repeats, args.evaluate)
     summary = json.loads((out / "summary.json").read_text())
     for level, values in summary["levels"].items():
         print(
