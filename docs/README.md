@@ -318,6 +318,7 @@ Findings:
 
 ## Plans and designs
 
+- [Porting the optimized serving stack to an H100](plans/h100_serving_port.md) (2026-12-08): what carries over from the B200 stack, Lambda H100 SXM5 compute, the agent-benchmark contract, B200 break-even targets and a cumulative rung ladder from stock BF16; not launched.
 - [Adversarial stress tests of the released monitors](plans/adversarial_stress_testing.md) (2026-10-20): threat model, low-FPR metrics and the phase-1 attack plan for the released monitors.
 - [Adversarial stress tests: run queue](plans/adversarial_run_queue.md) (2026-10-20): One list of what is running, what's next and what's parked.
 - [Phase 2 design: multi-agent failure modes of per-agent monitors](plans/adversarial_phase2_design.md) (2026-10-20): Draft, 20 October 2026.

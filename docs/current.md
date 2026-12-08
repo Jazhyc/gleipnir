@@ -116,6 +116,8 @@ them.
 - **Base model:** Inkling 2 Mini is the selected successor to Qwen3.8-27B
   ([decision](decisions/evaluation/inkling2_mini_next_base.md)); its vLLM
   batching and training support are still open.
+- **H100 serving:** a proposed ladder from stock BF16 on a Lambda H100
+  ([plan](plans/h100_serving_port.md)); not launched.
 
 ## Open items
 
