@@ -20,7 +20,6 @@ from experiments.b200_gdn_route.paired import ARMS, CASES, WORKLOAD
 from experiments.serving.b200_host_overhead.probe import sequential
 from experiments.serving.b200_long_context.run import rpc
 from experiments.serving.qwen38_27b_serving.bench import (
-    DATA,
     LOGS,
     MODEL,
     OUT,
@@ -29,6 +28,7 @@ from experiments.serving.qwen38_27b_serving.bench import (
 )
 from gleipnir.data.monitoring import write_json
 from gleipnir.serving import bf16_launch
+from gleipnir.serving.agent_benchmark import DATA
 from gleipnir.serving.bf16_stack import receipt_binding
 
 WORKER = "gleipnir.serving.bf16_stack.Bf16GatedLastQueryFastGdnWorker"

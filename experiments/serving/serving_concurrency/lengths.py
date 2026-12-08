@@ -56,10 +56,9 @@ def phase_command(command: list[str], phase: str) -> list[str]:
 async def measure(out: Path, model_path: str, lengths: list[int]) -> None:
     from transformers import AutoTokenizer
 
-    from experiments.b200_monitor_score.run import trial
     from experiments.serving.b200_long_context.run import synthetic
-    from experiments.serving.qwen38_27b_serving.bench import SETTINGS
     from gleipnir.data.monitoring import write_json
+    from gleipnir.serving.agent_benchmark import SETTINGS, trial
 
     settings = {**SETTINGS, "timeout_seconds": 3600}
     tokenizer = AutoTokenizer.from_pretrained(model_path)

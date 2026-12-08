@@ -14,7 +14,6 @@ import json
 
 import numpy as np
 
-from experiments.b200_monitor_score.run import trial
 from experiments.evaluation.qwen27b_generations_ood.compare_id_train import macro
 from experiments.serving.qwen38_27b_serving.bench import (
     LOGS,
@@ -27,6 +26,7 @@ from experiments.serving.qwen38_27b_serving.bench import (
 )
 from gleipnir.data.monitoring import write_json
 from gleipnir.serving import bf16_launch
+from gleipnir.serving.agent_benchmark import trial
 from gleipnir.serving.benchmark import measurement_summary
 
 WORKLOAD = ROOT / "results/b200_optimized_id/id02/workload.json"

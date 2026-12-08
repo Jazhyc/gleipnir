@@ -23,9 +23,8 @@ def switch(mode_file: Path, mode: str) -> None:
 
 
 async def measure(out: Path, mode_file: Path, rounds: int) -> None:
-    from experiments.b200_monitor_score.run import trial
-    from experiments.serving.qwen38_27b_serving.bench import SETTINGS, workloads
     from gleipnir.data.monitoring import write_json
+    from gleipnir.serving.agent_benchmark import SETTINGS, trial, workloads
 
     loads = workloads()
     await trial(loads["quick"], 128, SETTINGS)

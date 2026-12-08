@@ -29,10 +29,10 @@ from experiments.evaluation.inkling_ood.interface import (
     REVISION,
     render_margin_prompt,
 )
+from gleipnir.serving.agent_benchmark import agent_only
 from gleipnir.serving.benchmark import measurement_summary
 
 DATA = Path("data/b200_inference_benchmark")
-AGENT_SOURCES = ("bash_arena", "bash_bench", "gloom", "stride")
 QWEN_HEAD = "<|im_start|>user\n"
 QWEN_TAIL = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nPrediction:"
 LEVELS = (8, 1)  # the report's levels; warmup at 8
@@ -64,11 +64,8 @@ def agent_rows(tokenizer) -> list[dict]:
     path = DATA / "full.json"
     if hashlib.sha256(path.read_bytes()).hexdigest() != manifest["files"]["full"]:
         raise ValueError("frozen workload drift")
-    names = {f"tool_trajectory/{name}" for name in AGENT_SOURCES}
     rows = []
-    for row in json.loads(path.read_text()):
-        if row["dataset"] not in names:
-            continue
+    for row in agent_only(json.loads(path.read_text())):
         text = render_margin_prompt(
             tokenizer, user_text(row["prompt"]), reasoning_effort="none"
         )

@@ -13,10 +13,10 @@ import asyncio
 import json
 from pathlib import Path
 
-from experiments.b200_monitor_score.run import trial
 from gleipnir.data.monitoring import file_hash, write_json
 from gleipnir.repository import repo_root
 from gleipnir.serving import bf16_launch
+from gleipnir.serving.agent_benchmark import SETTINGS, trial, workloads
 from gleipnir.serving.benchmark import (
     measurement_summary,
     paired_score_summary,
@@ -25,22 +25,9 @@ from gleipnir.serving.benchmark import (
 
 ROOT = repo_root(__file__)
 HERE = Path(__file__).resolve().parent
-DATA = ROOT / "data/b200_inference_benchmark"
 OUT = ROOT / "results/qwen38_27b_serving"
 LOGS = ROOT / "logs/runpod/qwen38_27b_serving"
 MODEL = Path("/tmp/gleipnir-merged/qwen38-27b-s0-01")
-SETTINGS = {"port": 8010, "timeout_seconds": 1800}
-
-
-def workloads() -> dict[str, list[dict]]:
-    manifest = json.loads((DATA / "manifest.json").read_text())
-    loaded = {}
-    for key in ("quick", "full"):
-        path = DATA / f"{key}.json"
-        if file_hash(path) != manifest["files"][key]:
-            raise ValueError(f"frozen workload drift: {key}")
-        loaded[key] = json.loads(path.read_text())
-    return loaded
 
 
 def sources() -> dict[str, str]:

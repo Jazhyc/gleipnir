@@ -46,8 +46,8 @@ async def measure(out: Path, cache: bool, limit: int | None) -> None:
     import httpx
 
     from experiments.b200_prefix_replay.run import cache_counters, reset
-    from experiments.serving.qwen38_27b_serving.bench import workloads
     from gleipnir.data.monitoring import write_json
+    from gleipnir.serving.agent_benchmark import workloads
     from gleipnir.serving.monitor_score import ENDPOINT, validate_score_response
 
     rows = workloads()["full"][:limit]

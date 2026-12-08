@@ -189,58 +189,8 @@ def launch(command: list[str], env: dict, name: str, out: Path, attempts: int = 
     raise RuntimeError("server failed to start after retries")
 
 
-AGENT_SOURCES = ("bash_arena", "bash_bench", "gloom", "stride")
 AGENT_TOP = 64
 OPERATING = 16  # throughput saturates here; the report's table uses it
-
-
-def agent_only(rows: list[dict]) -> list[dict]:
-    """The multi-step agent trajectories of a workload, in its order.
-
-    User decision, 2026-11-15: the benchmark for the report keeps only
-    BashArena, BashBench, Gloom and STRIDE (96 of the 320 prompts, median
-    10,067 tokens). The deception sources (Liars' Bench, Aletheia's Quest)
-    and CoT Red-Handed are short single prompts, not what a monitor of
-    agents receives over a trajectory.
-    """
-    names = {f"tool_trajectory/{name}" for name in AGENT_SOURCES}
-    return [row for row in rows if row["dataset"] in names]
-
-
-async def measure(
-    out: Path, timed: tuple[int, ...], repeats: int, agent: bool = False
-) -> None:
-    from experiments.b200_monitor_score.run import trial
-    from experiments.serving.qwen38_27b_serving.bench import SETTINGS, workloads
-    from gleipnir.data.monitoring import write_json
-    from gleipnir.serving.benchmark import measurement_summary
-
-    if SETTINGS["port"] != PORT:
-        raise ValueError("benchmark port changed")
-    loads = workloads()
-    if agent:
-        loads = {key: agent_only(rows) for key, rows in loads.items()}
-    await trial(loads["quick"], timed[0], SETTINGS)
-    await trial(loads["full"], timed[0], SETTINGS)
-    for concurrency in timed:
-        for repeat in range(repeats):
-            rows, seconds = await trial(loads["full"], concurrency, SETTINGS)
-            write_json(
-                out / f"full_c{concurrency}_repeat{repeat}.json",
-                {"rows": rows, "seconds": seconds},
-            )
-            summary = measurement_summary(rows, seconds)
-            print(
-                f"c{concurrency} repeat {repeat}: "
-                f"{summary['prompt_tokens_per_second']:.0f} prompt tok/s, "
-                f"p50 {1000 * summary['latency']['p50_seconds']:.1f} ms",
-                flush=True,
-            )
-    for repeat in range(repeats):
-        rows, seconds = await trial(loads["quick"], 1, SETTINGS)
-        write_json(
-            out / f"quick_c1_repeat{repeat}.json", {"rows": rows, "seconds": seconds}
-        )
 
 
 def with_gpu_alias(env: dict, alias: str, capability: str = "") -> dict:
@@ -281,6 +231,10 @@ def run(
     )
     try:
         started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        from gleipnir.serving.agent_benchmark import SETTINGS, measure
+
+        if SETTINGS["port"] != PORT:
+            raise ValueError("benchmark port changed")
         asyncio.run(measure(out, timed, repeats, agent))
         audit = out / "bf16_audit.json"
         if audit.exists() and not json.loads(audit.read_text())["passed"]:

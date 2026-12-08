@@ -23,7 +23,6 @@ import statistics
 import subprocess
 from pathlib import Path
 
-from experiments.b200_monitor_score.run import trial
 from experiments.serving.b200_long_context.run import synthetic
 from experiments.serving.qwen38_27b_serving.bench import (
     LOGS,
@@ -36,6 +35,7 @@ from experiments.serving.qwen38_27b_serving.bench import (
 )
 from gleipnir.data.monitoring import file_hash, write_json
 from gleipnir.serving import bf16_launch
+from gleipnir.serving.agent_benchmark import trial
 
 NATIVE = 262144
 PHASES = {

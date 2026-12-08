@@ -63,8 +63,8 @@ sources stay untouched.
 ## Benchmark contract
 
 - **Workload.** The 96 agent trajectories (`agent_only` in
-  `experiments/serving/serving_concurrency/run.py`: BashArena 42, BashBench 22,
-  STRIDE 20, Gloom 12; 1,193,325 prompt tokens), in frozen order.
+  `gleipnir.serving.agent_benchmark`: BashArena 42, BashBench 22, STRIDE 20,
+  Gloom 12; 1,193,325 prompt tokens), in frozen order.
 - **Measures.** One request at a time (the pricing basis) and 8 concurrent.
   One warmup, then three timed passes. Report prompt tokens/s, requests/s and
   p50/p95 latency, plus per-row scores bound to prompt identities.
@@ -81,11 +81,13 @@ sources stay untouched.
 
 ## Ladder
 
-Cumulative: each rung keeps everything accepted below it.
+A rung is one step of the ladder: it adds a single change on top of
+everything kept from the rungs below, so each measurement shows what that
+one change gained.
 
 | Rung | Change | Needs | Keep if |
 |---|---|---|---|
-| 0 | Stock `vllm serve` BF16 (`stock_vllm.serve_command`, 32,768 context) | a benchmark client for the stock classify endpoint | baseline |
+| 0 | Stock `vllm serve` BF16 (`stock_vllm.serve_command`, 32,768 context) | a `trial` for the stock classify endpoint in `gleipnir.serving.agent_benchmark` | baseline |
 | 1 | CUDA graphs + Gigatoken | graph sizes re-derived with `release_serving/image/identity.py` on H100 | scores unchanged; c1 p50 not worse |
 | 2 | Lean GDN host path | an H100 worker class on `--worker-cls`; in-server A/B with a bitwise receipt against upstream on SM90 | bitwise; c1 prompt tok/s +2% |
 | 3 | FP8 W8A8 on every large projection (attention, MLP, GDN in/out) + vLLM fusion passes | FP8 geometry for MLP/GDN from the config; native projection checks on H100 | the frozen rule below |
@@ -125,9 +127,4 @@ and [the current state](../current.md).
 
 ## Open questions
 
-- The benchmark client (`agent_only`, `measure`) lives in the
-  `serving_concurrency` experiment and imports other experiments. Reusing it
-  from a new `experiments/serving/h100_serving/` would add another
-  cross-experiment import. Moving it into `src/gleipnir/serving/` would be a
-  separate commit, and needs the user's approval first.
 - Whether the H100 path also needs QAD for the 4B depends on rung 3.

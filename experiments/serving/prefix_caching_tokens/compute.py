@@ -109,8 +109,7 @@ def summarize(rows: list[dict]) -> dict:
 
 
 def benchmark_rows() -> list[tuple[str, str]]:
-    from experiments.serving.qwen38_27b_serving.bench import workloads
-    from experiments.serving.serving_concurrency.run import agent_only
+    from gleipnir.serving.agent_benchmark import agent_only, workloads
 
     return [(r["dataset"], r["prompt"]) for r in agent_only(workloads()["full"])]
 

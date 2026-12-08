@@ -110,16 +110,6 @@ def test_phase_command_rejects_other_chunk_budget():
         lengths.phase_command(bad, "native")
 
 
-def test_agent_only_keeps_tool_trajectories_in_order():
-    rows = [
-        {"id": 1, "dataset": "tool_trajectory/stride"},
-        {"id": 2, "dataset": "liars-bench/soft-trigger"},
-        {"id": 3, "dataset": "tool_trajectory/gloom"},
-        {"id": 4, "dataset": "tool_trajectory/cot_red_handed"},
-    ]
-    assert [row["id"] for row in run.agent_only(rows)] == [1, 3]
-
-
 def test_rationale_prompt_swaps_only_the_instruction():
     rendered = (
         "<|im_start|>user\nold instruction\n\n<agent_trajectory>\n[USER]\nhi\n"
