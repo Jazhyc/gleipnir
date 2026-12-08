@@ -136,6 +136,12 @@ def fast_command(model: str, model_path: Path, python: Path) -> list[str]:
     from gleipnir.serving.h100_server import FP8_TARGETS
 
     stock = stock_command(model_path, "unused", python)
+    # vLLM 0.31 profiles graph memory with a scratch cache of
+    # min(max_num_seqs, largest capture size) blocks. A 27B block spans all
+    # 64 layers' GDN state, so 2,048-wide capture without a request cap ran out
+    # of memory on 80 GB (fast02, 2026-12-08). 128 is the evaluation
+    # client's concurrency (`validate.BATCH_ROWS`); outputs are unaffected.
+    requests = ["--max-num-seqs", "128"] if model == "27b" else []
     compilation = {
         "cudagraph_capture_sizes": graph_sizes(model),
         "pass_config": {"fuse_norm_quant": True, "fuse_act_quant": True},
@@ -147,6 +153,7 @@ def fast_command(model: str, model_path: Path, python: Path) -> list[str]:
         *stock[1:],
         "--max-num-batched-tokens",
         str(FAST_CHUNK_TOKENS),
+        *requests,
         "--compilation-config",
         json.dumps(compilation),
         "--worker-cls",

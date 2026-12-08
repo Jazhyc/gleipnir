@@ -70,6 +70,9 @@ def test_fast_command_adds_the_h100_stack_to_the_stock_recipe():
     assert list(targets["targets"].values()) == ["fp8_per_channel"]
     sizes = json.loads(command[command.index("--compilation-config") + 1])
     assert max(sizes["cudagraph_capture_sizes"]) == 2048
+    assert command[command.index("--max-num-seqs") + 1] == "128"
+    small = run.fast_command("4b", Path("/models/m"), Path("/venv/bin/python"))
+    assert "--max-num-seqs" not in small
 
 
 def test_fast_env_puts_the_tokenizer_hook_first(tmp_path):
