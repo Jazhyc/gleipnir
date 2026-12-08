@@ -1,6 +1,19 @@
 # Lambda Cloud
 
-No Lambda Cloud instance is currently running. On 2026-10-24 the user
+**Current (2026-12-08).** The user moved H100 serving work to Lambda and
+authorized a persistent filesystem plus one instance kept running across the
+[H100 serving](../../experiments/serving/h100_serving/README.md) runs:
+filesystem `gleipnir-h100` (us-southeast-1, `/lambda/nfs/gleipnir-h100`,
+created with `create-filesystem`) and campaign `h100-serving`
+(`gpu_1x_h100_sxm5`, `$4.89/h`, Ubuntu 24.04, driver 580). The filesystem
+holds the uv cache (`~/.cache/uv` links to it), the Hugging Face cache, the
+release weights, every compiler/JIT cache and Gigatoken; weights are copied to
+local disk before serving. The image's `nvcc` is 12.8: install NVIDIA's
+`cuda-keyring` (ubuntu2404) and the CUDA 13.0 compiler packages listed below on
+each new instance; the runner sets `CUDA_HOME=/usr/local/cuda-13.0`. Check
+`filesystems` and `instances` for the live state.
+
+**History.** On 2026-10-24 the user
 authorized one `gpu_1x_h100_pcie` instance (`gleipnir-probe-generalization`,
 us-west-3, $3.29/hour, Ubuntu 22.04, driver 570 / CUDA 12.8) for the
 [probe study](../../experiments/probes/probe_generalization/README.md) with persistent

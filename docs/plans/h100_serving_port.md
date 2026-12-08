@@ -1,7 +1,15 @@
 # Porting the optimized serving stack to an H100
 
-Status: proposed; not launched. Each Lambda session needs the user's go-ahead.
+Status: in progress on Lambda since 2026-12-08
+([experiment](../../experiments/serving/h100_serving/README.md)).
 Date: 2026-12-08.
+
+**Scope update (user, 2026-12-08).** Measure stock BF16, then the full H100
+stack end to end (`fast`: FP8 on the large projections, lean GDN, Gigatoken,
+CUDA graphs, 32K chunks); no per-rung breakdown. Changes with bitwise-identical
+outputs need no separate test; only FP8 is checked for quality. The ladder
+below remains the menu of changes; last-query and FP8 attention kernels come
+after the first `fast` result.
 
 Goal: serve the released Gleipnir 4B and 27B on one H100 faster than stock
 vLLM BF16. Start from a measured stock baseline on the agent benchmark, then
