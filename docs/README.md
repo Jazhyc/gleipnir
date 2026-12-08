@@ -261,6 +261,7 @@ Decisions:
 
 Findings:
 
+- [Serving the released monitors on an H100](findings/serving/h100_serving_port.md) (2026-12-08): FP8 projections, lean GDN, Gigatoken and graphs give 1.46× (4B) and 1.38× (27B) stock vLLM at c1 on a Lambda H100 with pAUROC within 0.001 of BF16; FP8 attention is no faster; 1.46×/1.83× the B200 stack's cost per token at $8.99/h.
 - [Native Gigatoken serving frontend](findings/serving/b200_gigatoken_frontend.md) (2026-11-15): Correction, 2026-11-15.** This integration replaces `BaseRenderer._encode`, which exists in vLLM 0.24 and not in vLLM 0.31.
 - [Last-query attention in the final layer](findings/serving/b200_last_layer_trim.md) (2026-10-15): adopted in the FP8 default; bitwise unchanged C1 scores, 6.4–10.3% lower C1 latency from 256K to 1M and 5.7% higher same-node c128 throughput. Finished-only selection adds nothing; the output-projection/MLP trim drifts with no gain.
 - [Kernel profile of the adopted last-query default](findings/serving/b200_kernel_profile.md) (2026-10-15): MXFP8 attention is 60–84% of GPU time from 256K; FP4 GEMMs and GDN dominate mid-length/c128; short requests are host-bound. Ranked candidates follow.
@@ -318,7 +319,7 @@ Findings:
 
 ## Plans and designs
 
-- [Porting the optimized serving stack to an H100](plans/h100_serving_port.md) (2026-12-08): what carries over from the B200 stack, Lambda H100 SXM5 compute, the agent-benchmark contract, B200 break-even targets and a cumulative rung ladder from stock BF16; not launched.
+- [Porting the optimized serving stack to an H100](plans/h100_serving_port.md) (2026-12-08): what carries over from the B200 stack, Lambda H100 SXM5 compute, the agent-benchmark contract, B200 break-even targets and a cumulative rung ladder from stock BF16; run 2026-12-08 ([finding](findings/serving/h100_serving_port.md)).
 - [Adversarial stress tests of the released monitors](plans/adversarial_stress_testing.md) (2026-10-20): threat model, low-FPR metrics and the phase-1 attack plan for the released monitors.
 - [Adversarial stress tests: run queue](plans/adversarial_run_queue.md) (2026-10-20): One list of what is running, what's next and what's parked.
 - [Phase 2 design: multi-agent failure modes of per-agent monitors](plans/adversarial_phase2_design.md) (2026-10-20): Draft, 20 October 2026.

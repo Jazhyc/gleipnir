@@ -32,3 +32,67 @@ Results go to `results/h100_serving/<session>/<model>_<step>/`, server logs to
 `logs/lambda/h100_serving/<session>/`.
 
 ## Run log
+
+**`base01`, stock vLLM 0.31 BF16 (rung 0), 2026-12-08.** H100 80GB HBM3
+(700 W, driver 580.105.08, Xeon 8480+). vLLM chose FLASH_ATTN (FA3) attention
+and FlashInfer GDN prefill. Medians of three passes; startup 94 s (4B) and
+100 s (27B) with warm caches.
+
+| Model | c1 tok/s | c1 p50 / p95 | c8 tok/s | c8 p50 / p95 |
+|---|---:|---:|---:|---:|
+| 4B | 52,307 | 193 / 541 ms | 60,558 | 1.62 / 2.23 s |
+| 27B | 10,944 | 906 / 2,598 ms | 11,346 | 8.64 / 12.36 s |
+
+At $4.89/h the H100 matches the released B200 stack's price per token at
+125,264 tok/s (4B) and 31,083 tok/s (27B); stock reaches 42% and 35% of that
+at c1.
+
+**`fast01`, failed at startup.** vLLM 0.31 uses the V2 model runner, which has
+no per-step `input_batch`, so the worker's GDN freshness check raised
+`AttributeError` during the profiling run. FP8 coverage in the load receipt was
+as intended (all large projections `Fp8PtpcOnlineLinearMethod`, 24 `in_proj_ba`
+BF16). The worker now reads freshness from a flag set when the GDN metadata is
+built (`6dc89d21`); the rerun is `fast02`.
+
+**`fast02`, fast stack, 2026-12-08.** FP8 per-channel/per-token projections,
+lean GDN host path (fresh branch taken), Gigatoken, graphs to 4,096 tokens and
+32,768-token chunks; attention stays BF16 FA3. 4B timing and quality:
+
+| 4B | c1 tok/s | c1 p50 / p95 | c8 tok/s | c8 p50 / p95 |
+|---|---:|---:|---:|---:|
+| fast | 76,109 (×1.46) | 126 / 376 ms | 81,004 (×1.34) | 1.21 / 1.67 s |
+
+FP8 pAUROC@20 against the recorded BF16 rows: ID 0.9326 vs 0.9332, OOD
+0.8035 vs 0.8039; score MAE 0.011 / 0.014 (largest 0.29 / 0.33), against
+0.004 / 0.005 for stock vLLM BF16 on the release run. Within the plan's
+0.01 rule. The 27B failed at startup: vLLM's graph-memory profiling cache
+(`min(max_num_seqs, largest capture size)` blocks, each holding every layer's
+GDN state) did not fit beside the weights with 2,048-wide capture. The 27B now
+runs with `--max-num-seqs 128` (`f8d533a1`); its rerun is `fast03`.
+
+**`kv01`, fast stack plus FP8 attention (`--kv-cache-dtype fp8`, FA3 FP8 with
+an FP8 KV cache), 2026-12-08.** FA3 stayed the backend. It is slower than BF16
+attention for the 4B and no faster for the 27B, so it is dropped:
+
+| Model | c1 tok/s fast → fastkv | c8 tok/s fast → fastkv |
+|---|---:|---:|
+| 4B | 76,109 → 70,933 (−6.8%) | 81,004 → 76,035 (−6.1%) |
+| 27B | 15,076 → 14,827 (−1.7%) | 14,944 → 14,972 (+0.2%) |
+
+The 4B penalty grows with prompt length (c1 p50: +1% below 4K tokens, +5% at
+4–16K, +7% above 16K), so the FP8 attention kernel at head dimension 256 is the
+cost, not per-call overhead. 4B quality was unchanged (pAUROC@20 ID 0.9325, OOD
+0.8035; score MAE 0.011 / 0.014). The 27B FP8-attention quality run was
+skipped once it showed no speed gain.
+
+**`fast03`, 27B fast stack with `--max-num-seqs 128`, 2026-12-08.**
+
+| 27B | c1 tok/s | c1 p50 / p95 | c8 tok/s | c8 p50 / p95 |
+|---|---:|---:|---:|---:|
+| fast | 15,076 (×1.38) | 623 / 1,933 ms | 14,944 (×1.32) | 6.58 / 8.94 s |
+
+27B FP8 quality, ID only (the user stopped the run before OOD because the 4B
+moved ID and OOD alike): pAUROC@20 0.9419 vs 0.9420 recorded BF16, score MAE
+0.009 (largest 0.096), correlation 0.9993. The ID line is saved as
+`fast03/27b_fast_quality/quality_id.json`. Summary and cost comparison:
+[finding](../../../docs/findings/serving/h100_serving_port.md).

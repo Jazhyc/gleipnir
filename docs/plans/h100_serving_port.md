@@ -1,7 +1,8 @@
 # Porting the optimized serving stack to an H100
 
-Status: in progress on Lambda since 2026-12-08
-([experiment](../../experiments/serving/h100_serving/README.md)).
+Status: run on Lambda 2026-12-08; results in the
+[finding](../findings/serving/h100_serving_port.md) and the
+[experiment](../../experiments/serving/h100_serving/README.md).
 Date: 2026-12-08.
 
 **Scope update (user, 2026-12-08).** Measure stock BF16, then the full H100
