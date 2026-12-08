@@ -5,7 +5,9 @@ authorized a persistent filesystem plus one instance kept running across the
 [H100 serving](../../experiments/serving/h100_serving/README.md) runs:
 filesystem `gleipnir-h100` (us-southeast-1, `/lambda/nfs/gleipnir-h100`,
 created with `create-filesystem`) and campaign `h100-serving`
-(`gpu_1x_h100_sxm5`, `$4.89/h`, Ubuntu 24.04, driver 580). The filesystem
+(`gpu_1x_h100_sxm5`, `$4.89/h`, Ubuntu 24.04, driver 580). The instance was
+terminated on 2026-12-08 at the user's instruction after the runs; the
+filesystem is kept (73.8 GB, detached). The filesystem
 holds the uv cache (`~/.cache/uv` links to it), the Hugging Face cache, the
 release weights, every compiler/JIT cache and Gigatoken; weights are copied to
 local disk before serving. The image's `nvcc` is 12.8: install NVIDIA's
