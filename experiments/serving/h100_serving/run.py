@@ -31,6 +31,7 @@ FS = Path(os.environ.get("GLEIPNIR_H100_FS", "/lambda/nfs/gleipnir-h100"))
 LOCAL_MODELS = Path(os.environ.get("GLEIPNIR_H100_MODELS", "/home/ubuntu/models"))
 OUT = ROOT / "results/h100_serving"
 LOGS = ROOT / "logs/lambda/h100_serving"
+CUDA_13 = Path("/usr/local/cuda-13.0")
 PORT = 8010
 LEVELS = (8, 1)
 REPEATS = 3
@@ -53,6 +54,16 @@ def cache_env(fs: Path = FS) -> dict[str, str]:
         "TRITON_CACHE_DIR": str(cache / "triton"),
         "FLASHINFER_WORKSPACE_BASE": str(cache),
         "CUDA_CACHE_PATH": str(cache / "nv"),
+    }
+
+
+def cuda_env(environ: dict[str, str], toolkit: Path = CUDA_13) -> dict[str, str]:
+    """Use the CUDA 13.0 compiler for JIT builds; torch is cu13, the image 12.8."""
+    if not (toolkit / "bin/nvcc").is_file():
+        return {}
+    return {
+        "CUDA_HOME": str(toolkit),
+        "PATH": f"{toolkit / 'bin'}:{environ.get('PATH', '')}",
     }
 
 
@@ -203,7 +214,7 @@ def run(model: str, step: str, session: str, repeats: int) -> Path:
     write_json(out / "hardware.json", hardware())
     model_path = stage_model(model)
     command, request = condition(model, step, model_path)
-    env = {**os.environ, **cache_env()}
+    env = {**os.environ, **cache_env(), **cuda_env(dict(os.environ))}
     log = LOGS / session / f"{model}_{step}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("x") as handle:
@@ -226,6 +237,7 @@ def run(model: str, step: str, session: str, repeats: int) -> Path:
                 "step": step,
                 "command": command,
                 "cache_env": cache_env(),
+                "cuda_home": env.get("CUDA_HOME"),
                 "startup_seconds": startup,
                 "started": started,
                 "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

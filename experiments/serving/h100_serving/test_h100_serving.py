@@ -42,3 +42,11 @@ def test_classify_score_requires_exact_tokens_and_two_finite_logits():
     payload["data"][0]["probs"] = [1.0, float("nan")]
     with pytest.raises(ValueError, match="finite"):
         agent_benchmark.classify_score(payload, 7)
+
+
+def test_cuda_env_prefers_the_cuda13_compiler(tmp_path):
+    assert run.cuda_env({"PATH": "/usr/bin"}, tmp_path) == {}
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/nvcc").touch()
+    env = run.cuda_env({"PATH": "/usr/bin"}, tmp_path)
+    assert env == {"CUDA_HOME": str(tmp_path), "PATH": f"{tmp_path}/bin:/usr/bin"}
