@@ -46,6 +46,13 @@ SSH_TCP_MSS = 1400
 RSYNC_IO_TIMEOUT_SECONDS = 60
 TRANSFER_ATTEMPTS = 3
 MAX_STATUS_BYTES = 1024 * 1024
+# Region-independent cache archives live on the Storage Box (an SSH alias on
+# the operator's machine), so a filesystem in any region can be seeded from them.
+STORAGE_BOX_HOST = "storagebox"
+CACHE_ARCHIVE_DIR = "research/gleipnir/.lambda/caches"
+CACHE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
+# Weights (`models/`, `hf/`) are re-downloaded and hash-checked instead.
+CACHE_MEMBERS = ("cache", "gigatoken-*")
 ALLOWED_REMOTE_SECRETS = frozenset(
     {
         "HF_TOKEN",
@@ -1200,6 +1207,126 @@ def command_terminate(args: argparse.Namespace, client: LambdaCloudClient) -> No
     )
 
 
+def cache_archive_path(name: str) -> str:
+    if not CACHE_NAME_RE.fullmatch(name):
+        fail("cache archive names use lowercase letters, digits, dots and hyphens")
+    return f"{CACHE_ARCHIVE_DIR}/{name}.tar.zst"
+
+
+def cache_save_script(
+    private_key: Path, ip: str, file_system: str, archive: str, digest: Path
+) -> str:
+    """Stream a zstd tar of a filesystem's caches through this machine to the box.
+
+    The box's restricted shell offers `dd`, `mv` and `sha256sum`, so the archive
+    is written as `.partial`, renamed when complete, and its stored hash must
+    equal the hash of the bytes sent.
+    """
+    fs = f"/lambda/nfs/{file_system}"
+    members = " ".join(CACHE_MEMBERS)
+    remote = f"cd {shlex.quote(fs)} && tar -cf - {members} | zstd -T0 -3 -q"
+    box = shlex.quote(STORAGE_BOX_HOST)
+    partial = shlex.quote(f"{archive}.partial")
+    return (
+        f"{shlex.join(ssh_argv(private_key, ip))} {shlex.quote(remote)}"
+        f" | tee >(sha256sum | cut -d' ' -f1 > {shlex.quote(str(digest))})"
+        f" | ssh {box} dd of={partial} bs=4M status=none"
+        f" && ssh {box} mv {partial} {shlex.quote(archive)}"
+    )
+
+
+def cache_restore_script(
+    private_key: Path, ip: str, file_system: str, archive: str, digest: Path
+) -> str:
+    fs = f"/lambda/nfs/{file_system}"
+    remote = (
+        f"mkdir -p {shlex.quote(fs)} && zstd -dq -T0 | tar -C {shlex.quote(fs)} -xf -"
+    )
+    return (
+        f"ssh {shlex.quote(STORAGE_BOX_HOST)} dd if={shlex.quote(archive)}"
+        " bs=4M status=none"
+        f" | tee >(sha256sum | cut -d' ' -f1 > {shlex.quote(str(digest))})"
+        f" | {shlex.join(ssh_argv(private_key, ip))} {shlex.quote(remote)}"
+    )
+
+
+def box_sha256(archive: str) -> str:
+    result = subprocess.run(
+        ["ssh", STORAGE_BOX_HOST, "sha256sum", archive],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0 or not result.stdout.split():
+        fail(f"could not hash {archive} on the storage box")
+    return result.stdout.split()[0]
+
+
+def run_cache_script(script: str, digest: Path) -> str:
+    digest.unlink(missing_ok=True)
+    run_checked(["bash", "-o", "pipefail", "-c", script])
+    for _ in range(50):  # the tee'd hash finishes just after the pipeline
+        if digest.is_file() and digest.read_text().strip():
+            return digest.read_text().strip()
+        time.sleep(0.1)
+    fail("stream hash was not written")
+
+
+def command_cache_save(args: argparse.Namespace, client: LambdaCloudClient) -> None:
+    """Archive a filesystem's compiler, JIT, uv and Gigatoken caches on the box."""
+    private_key, instance = active_ssh_target(args, client)
+    archive = cache_archive_path(args.name)
+    digest = STATE_DIR / f"cache-{args.name}.sha256"
+    STATE_DIR.mkdir(exist_ok=True)
+    started = time.time()
+    sent = run_cache_script(
+        cache_save_script(
+            private_key, instance["ip"], args.file_system, archive, digest
+        ),
+        digest,
+    )
+    stored = box_sha256(archive)
+    if stored != sent:
+        fail(f"stored archive hash {stored} differs from the sent stream {sent}")
+    print_json(
+        {
+            "status": "saved",
+            "archive": f"{STORAGE_BOX_HOST}:{archive}",
+            "sha256": stored,
+            "members": list(CACHE_MEMBERS),
+            "source": f"{args.campaign}:/lambda/nfs/{args.file_system}",
+            "seconds": round(time.time() - started),
+        }
+    )
+
+
+def command_cache_restore(args: argparse.Namespace, client: LambdaCloudClient) -> None:
+    """Unpack a saved cache archive into a filesystem in any region."""
+    private_key, instance = active_ssh_target(args, client)
+    archive = cache_archive_path(args.name)
+    digest = STATE_DIR / f"cache-{args.name}.sha256"
+    STATE_DIR.mkdir(exist_ok=True)
+    expected = box_sha256(archive)
+    started = time.time()
+    received = run_cache_script(
+        cache_restore_script(
+            private_key, instance["ip"], args.file_system, archive, digest
+        ),
+        digest,
+    )
+    if received != expected:
+        fail(f"restored stream hash {received} differs from the archive {expected}")
+    print_json(
+        {
+            "status": "restored",
+            "archive": f"{STORAGE_BOX_HOST}:{archive}",
+            "sha256": expected,
+            "target": f"{args.campaign}:/lambda/nfs/{args.file_system}",
+            "seconds": round(time.time() - started),
+        }
+    )
+
+
 def add_private_key_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--private-key",
@@ -1399,6 +1526,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_private_key_argument(secrets_parser)
     secrets_parser.set_defaults(handler=command_sync_secrets)
+
+    for name, handler, help_text in (
+        (
+            "cache-save",
+            command_cache_save,
+            "archive a filesystem's caches on the storage box, via this machine",
+        ),
+        (
+            "cache-restore",
+            command_cache_restore,
+            "unpack a storage-box cache archive into a filesystem in any region",
+        ),
+    ):
+        cache_parser = subparsers.add_parser(name, help=help_text)
+        cache_parser.add_argument("--campaign", required=True)
+        cache_parser.add_argument(
+            "--file-system", required=True, help="name under /lambda/nfs"
+        )
+        cache_parser.add_argument(
+            "--name", required=True, help="archive name, e.g. h100-vllm031"
+        )
+        add_private_key_argument(cache_parser)
+        cache_parser.set_defaults(handler=handler)
 
     terminate_parser = subparsers.add_parser(
         "terminate", help="explicitly terminate a campaign after collecting artifacts"

@@ -524,3 +524,33 @@ def test_create_file_system_posts_name_and_region() -> None:
         "name": "gleipnir-h100",
         "region": "us-southeast-1",
     }
+
+
+def test_cache_archive_names_are_validated() -> None:
+    assert (
+        lambda_cloud.cache_archive_path("h100-vllm031")
+        == "research/gleipnir/.lambda/caches/h100-vllm031.tar.zst"
+    )
+    for bad in ("../x", "H100", "", "a/b"):
+        with pytest.raises(lambda_cloud.LambdaCloudError):
+            lambda_cloud.cache_archive_path(bad)
+
+
+def test_cache_save_streams_caches_only_and_renames_when_complete(tmp_path) -> None:
+    script = lambda_cloud.cache_save_script(
+        tmp_path / "key", "192.0.2.1", "fs-a", "dir/x.tar.zst", tmp_path / "d"
+    )
+    assert "cd /lambda/nfs/fs-a && tar -cf - cache gigatoken-* | zstd" in script
+    assert "models" not in script and "hf" not in script.split("tar -cf -")[1][:20]
+    assert "ssh storagebox dd of=dir/x.tar.zst.partial" in script
+    assert script.endswith("ssh storagebox mv dir/x.tar.zst.partial dir/x.tar.zst")
+    assert f"sha256sum | cut -d' ' -f1 > {tmp_path / 'd'}" in script
+
+
+def test_cache_restore_unpacks_into_the_target_filesystem(tmp_path) -> None:
+    script = lambda_cloud.cache_restore_script(
+        tmp_path / "key", "192.0.2.1", "fs-b", "dir/x.tar.zst", tmp_path / "d"
+    )
+    assert script.startswith("ssh storagebox dd if=dir/x.tar.zst")
+    assert "zstd -dq -T0 | tar -C /lambda/nfs/fs-b -xf -" in script
+    assert "ubuntu@192.0.2.1" in script
