@@ -57,8 +57,11 @@ so it includes queueing, tokenization and HTTP.
 and prompt-token throughput, and the prefix-cache hit rate from vLLM's
 counters. The calibrated and SRJF servers record how long ordering took.
 
-**Models.** The 4B first, both seeds. The 27B (seed 0 only) runs only if the
-4B passes the selection rule, as a confirmation on the slower model.
+**Models.** The 4B, both seeds. The contract first planned a 27B confirmation
+(seed 0) if the 4B passed; the user decided on 2026-12-09, before results,
+to test the 4B only. Rates are fractions of each model's own throughput, so
+relative gains should carry over, apart from fixed per-request overheads and
+cache block sizes that differ between the models.
 
 **Selection rule.** Adopt `calibrated` as the image's scheduling option if, on
 the 4B, averaged over seeds:
@@ -73,7 +76,7 @@ is a diagnostic: it separates cache awareness from shortest-job-first.
 
 **Stop condition.** If `calibrated` is within 5% of `fcfs` in mean latency at
 every rate of 0.25–1 x on both workloads, stop: no scheduler goes into the
-image, and the 27B is not run.
+image.
 
 **Quality.** Not measured. Admission order changes which tokens hit the
 cache, and cached scores drift from uncached ones as the

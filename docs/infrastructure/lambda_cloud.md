@@ -1,19 +1,42 @@
 # Lambda Cloud
 
-**Current (2026-12-08).** The user moved H100 serving work to Lambda and
-authorized a persistent filesystem plus one instance kept running across the
-[H100 serving](../../experiments/serving/h100_serving/README.md) runs:
-filesystem `gleipnir-h100` (us-southeast-1, `/lambda/nfs/gleipnir-h100`,
-created with `create-filesystem`) and campaign `h100-serving`
-(`gpu_1x_h100_sxm5`, `$4.89/h`, Ubuntu 24.04, driver 580). The instance was
-terminated on 2026-12-08 at the user's instruction after the runs; the
-filesystem is kept (73.8 GB, detached). The filesystem
-holds the uv cache (`~/.cache/uv` links to it), the Hugging Face cache, the
-release weights, every compiler/JIT cache and Gigatoken; weights are copied to
-local disk before serving. The image's `nvcc` is 12.8: install NVIDIA's
+**Current (2026-12-09).** H100 serving work runs on Lambda
+`gpu_1x_h100_sxm5` instances (`$4.89/h`, Ubuntu 24.04), each with
+a persistent filesystem in its region holding the uv cache (`~/.cache/uv`
+links to it), the Hugging Face cache, the release weights, every
+compiler/JIT cache and Gigatoken. Weights are copied to local disk before
+serving. The runners read the filesystem path from `GLEIPNIR_H100_FS`
+(default `/lambda/nfs/gleipnir-h100`), set in `~/.config/gleipnir/runtime.env`
+for any other filesystem. The image's `nvcc` is 12.8: install NVIDIA's
 `cuda-keyring` (ubuntu2404) and the CUDA 13.0 compiler packages listed below on
-each new instance; the runner sets `CUDA_HOME=/usr/local/cuda-13.0`. Check
+each new instance; the runner sets `CUDA_HOME=/usr/local/cuda-13.0`. The
+driver varies by host: us-southeast-1 had 580, the us-south-3 host 570.148.08,
+where the CUDA 13 Torch also needs `cuda-compat-13-0` before `bootstrap`
+(its runtime file then adds the compat library). Check
 `filesystems` and `instances` for the live state.
+
+- `gleipnir-h100` (us-southeast-1, 73.8 GB): used by the
+  [H100 serving](../../experiments/serving/h100_serving/README.md) runs
+  (campaign `h100-serving`, terminated 2026-12-08 at the user's instruction).
+- `gleipnir-h100-south3` (us-south-3, created 2026-12-09): campaign
+  `prefill-scheduling` for the
+  [scheduling study](../../experiments/serving/prefill_scheduling/README.md).
+  The user chose the free region over waiting for us-southeast-1 and asked
+  for caches that move between regions.
+
+**Cache archives.** Filesystems are regional, so the caches also live on the
+Storage Box as zstd tars under `research/gleipnir/.lambda/caches/`
+(`cache/` and `gigatoken-*`; weights are re-downloaded and hash-checked).
+`cache-save` streams one from an instance's filesystem through the
+operator's machine and checks the stored SHA-256 against the sent bytes;
+`cache-restore` unpacks one into a filesystem in any region:
+
+```bash
+python scripts/lambda_cloud.py cache-save --campaign prefill-scheduling \
+  --file-system gleipnir-h100-south3 --name h100-vllm031
+python scripts/lambda_cloud.py cache-restore --campaign <campaign> \
+  --file-system <filesystem> --name h100-vllm031
+```
 
 **History.** On 2026-10-24 the user
 authorized one `gpu_1x_h100_pcie` instance (`gleipnir-probe-generalization`,
