@@ -121,6 +121,10 @@ them.
   H100 with negligible quality change; FP8 attention does not help
   ([finding](findings/serving/h100_serving_port.md)). The B200 stack stays
   cheaper per token.
+- **Admission scheduling:** PrefillOnly's cache-aware shortest-job-first
+  admission against FCFS, with prefix caching and one request at a time, on
+  the paper's two workloads on a Lambda H100
+  ([experiment](../experiments/serving/prefill_scheduling/README.md)).
 
 ## Open items
 

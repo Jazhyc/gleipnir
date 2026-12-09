@@ -30,6 +30,7 @@ directly under `experiments/`; see
 | [`h100_serving`](h100_serving/) | Released monitors on one H100, from stock BF16 up |
 | [`local_inference`](local_inference/) | Local merged Gleipnir 4B baseline |
 | [`optimized_gap`](optimized_gap/) | Optimized-serving gap for the Gleipnir release candidates |
+| [`prefill_scheduling`](prefill_scheduling/) | PrefillOnly admission scheduling with prefix caching on one H100 |
 | [`prefix_caching_replay`](prefix_caching_replay/) | Per-action monitoring with prefix caching on the released stack |
 | [`prefix_caching_tokens`](prefix_caching_tokens/) | Prompt work of monitoring every action |
 | [`qwen38_27b_serving`](qwen38_27b_serving/) | Arithmetic-preserving serving optimizations for Qwen3.8-27B |
