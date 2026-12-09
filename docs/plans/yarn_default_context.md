@@ -50,8 +50,9 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
    0.9420 pAUROC@20). On an H100 the 27B's BF16 KV cache holds about 622K
    tokens, so it either serves with an FP8 KV cache (about 1.25M tokens;
    1.7% slower at c1, quality measured for the 4B only) or defaults to a
-   524,288-token limit. Recommended: FP8 KV for the 27B on H100, after an ID
-   check.
+   524,288-token limit. User decision (2026-12-09): FP8 KV, if its 27B ID
+   check passes (session `kv27`, FP8 KV with and without YaRN against the
+   BF16 rows).
 1. **Image (`experiments/release_serving/serve.py`, `targets.py`).** The
    default limit becomes 1,048,576 with the YaRN override, built as in
    `h100_serving.run.yarn_command`: the checkpoint's own RoPE parameters with
