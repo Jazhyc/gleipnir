@@ -114,7 +114,7 @@ def test_yarn_command_extends_the_checkpoint_rope_and_limit(tmp_path):
     (tmp_path / "config.json").write_text(json.dumps(config))
     base = run.fast_command("4b", tmp_path, Path("/venv/bin/python"))
     command = run.yarn_command(base, tmp_path)
-    assert command[command.index("--max-model-len") + 1] == "1048576"
+    assert command[command.index("--max-model-len") + 1] == "32768"
     text = json.loads(command[command.index("--hf-overrides") + 1])["text_config"]
     assert text["max_position_embeddings"] == 1048576
     assert text["rope_parameters"] == {
@@ -125,8 +125,7 @@ def test_yarn_command_extends_the_checkpoint_rope_and_limit(tmp_path):
     }
     assert text["mamba_ssm_dtype"] == "float32"  # other overrides survive
     changed = [i for i, (a, b) in enumerate(zip(base, command, strict=True)) if a != b]
-    assert len(changed) == 2  # only the limit and the overrides
-    assert base[base.index("--max-model-len") + 1] == "32768"
+    assert len(changed) == 1  # only the overrides
 
 
 def test_yarn_command_refuses_an_already_scaled_checkpoint(tmp_path):

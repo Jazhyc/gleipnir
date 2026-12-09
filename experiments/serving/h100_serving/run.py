@@ -220,7 +220,8 @@ def condition(
 def yarn_command(command: list[str], model_path: Path) -> list[str]:
     """Qwen's static YaRN x4 over the native 262,144 positions (1,048,576).
 
-    Only the context limit and RoPE change. The checkpoint's own RoPE
+    Only RoPE changes; `--max-model-len` is left to the caller (the quality
+    runs keep 32,768, which an H100's 27B KV cache can hold). The checkpoint's own RoPE
     parameters (mRoPE sections, partial rotary) are kept and extended, and
     vLLM 0.31 wants the scaled limit as `max_position_embeddings`, as in
     `experiments/b200_context_million`.
@@ -238,7 +239,6 @@ def yarn_command(command: list[str], model_path: Path) -> list[str]:
     )
     command = command.copy()
     limit = NATIVE_POSITIONS * YARN_FACTOR
-    command[command.index("--max-model-len") + 1] = str(limit)
     index = command.index("--hf-overrides") + 1
     overrides = json.loads(command[index])
     overrides["text_config"].update(rope_parameters=rope, max_position_embeddings=limit)
@@ -444,7 +444,7 @@ def main() -> None:
         "--evaluate", action="store_true", help="score frozen ID/OOD, not timing"
     )
     parser.add_argument(
-        "--yarn", action="store_true", help="static YaRN x4 to 1,048,576 tokens"
+        "--yarn", action="store_true", help="static YaRN x4 RoPE (1,048,576 positions)"
     )
     parser.add_argument("--splits", nargs="+", choices=("id", "ood"), default=[])
     args = parser.parse_args()

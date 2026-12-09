@@ -42,10 +42,12 @@ The frozen ID set has never been scored with it.
 
 **Conditions.** The fast stack, scored on the frozen sets (`--evaluate`), with
 and without `--yarn`, on the same node in one session. `--yarn` changes only
-`--max-model-len` (32,768 to 1,048,576) and the RoPE override: the
-checkpoint's own parameters (mRoPE sections, partial rotary) with
-`rope_type: yarn`, factor 4 over 262,144 native positions, and the scaled
-`max_position_embeddings` vLLM 0.31 expects. Per-row scores are kept
+the RoPE override: the checkpoint's own parameters (mRoPE sections, partial
+rotary) with `rope_type: yarn`, factor 4 over 262,144 native positions, and
+the scaled `max_position_embeddings` vLLM 0.31 expects. Static YaRN does not
+depend on `--max-model-len`, which stays 32,768: a 1M limit would also need
+KV cache for 1M tokens, which the 27B may not have on 80 GB. Each server
+log's KV cache size is recorded to answer that separately. Per-row scores are kept
 (`rows/<split>.jsonl`).
 
 **Scope.** ID for the 4B and the 27B (the user's question); OOD for the 4B
