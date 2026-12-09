@@ -131,3 +131,31 @@ moved ID and OOD alike): pAUROC@20 0.9419 vs 0.9420 recorded BF16, score MAE
 0.009 (largest 0.096), correlation 0.9993. The ID line is saved as
 `fast03/27b_fast_quality/quality_id.json`. Summary and cost comparison:
 [finding](../../../docs/findings/serving/h100_serving_port.md).
+
+**`yarn01` and `yarn02`, YaRN on/off quality, 2026-12-09.** Lambda
+`gpu_1x_h100_sxm5` in us-south-3 (campaign `prefill-scheduling`, filesystem
+`gleipnir-h100-south3`), code `8904d264`. `yarn01` failed before scoring: the
+new region's filesystem lacked the frozen ID/OOD workloads and recorded BF16
+rows, which were then pushed from the Storage Box (checksums matched).
+`yarn02` ran all four conditions. Every load receipt passed (all large
+projections FP8, lean GDN path, Gigatoken), and the YaRN servers carried the
+checkpoint's RoPE parameters (mRoPE sections, partial rotary 0.25) with
+`rope_type: yarn`, factor 4.
+
+| | AUROC native → YaRN | pAUROC@20 native → YaRN | MAE | Corr. | Flips at 0.5 |
+|---|---|---|---:|---:|---:|
+| 4B ID | 0.9779 → 0.9780 (+0.0001) | 0.9327 → 0.9328 (+0.0001) | 0.018 | 0.996 | 45 / 3,012 |
+| 4B OOD | 0.9220 → 0.9198 (−0.0022) | 0.8041 → 0.8005 (−0.0037) | 0.023 | 0.993 | 138 / 6,395 |
+| 27B ID | 0.9865 → 0.9864 (−0.0001) | 0.9425 → 0.9428 (+0.0003) | 0.013 | 0.998 | 26 / 3,012 |
+
+MAE, correlation and flips compare YaRN with the native run row by row; YaRN
+raises scores slightly on average (+0.004 to +0.005). The native runs
+reproduce the 2026-12-08 fast-stack lines (4B ID pAUROC@20 0.9327 vs 0.9326;
+27B 0.9425 vs 0.9419). **Rule: met for both models**; no ID metric moves by
+more than 0.0003. On 4B OOD (diagnostic) YaRN costs 0.002 AUROC and 0.004
+pAUROC@20.
+
+KV cache at `--max-model-len 32768`: 4B 1,963,101 tokens (YaRN 1,951,681),
+27B 627,689 (YaRN 621,863). The 4B can serve 1M-token requests on one H100;
+the 27B cannot with a BF16 KV cache. Its FP8 KV cache (`fastkv`, quality
+unchanged, 1.7% slower) would roughly double that to about 1.25M.
