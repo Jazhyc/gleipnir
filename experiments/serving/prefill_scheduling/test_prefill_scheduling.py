@@ -103,3 +103,61 @@ def test_summary_reports_tail_latency_and_hit_rate():
     assert summary["p50_latency_seconds"] == 50 and summary["p99_latency_seconds"] == 99
     assert summary["requests_per_second"] == 2.0
     assert summary["prefix_cache"]["hit_rate"] == 0.25
+
+
+@pytest.fixture(scope="module")
+def sessions():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(workload, "SESSIONS", 12)
+        patch.setattr(workload, "REVIEWS", 4)
+        return workload.build("agent_sessions", WordTokenizer())
+
+
+def test_agent_sessions_grow_one_step_at_a_time(sessions):
+    by_session = {}
+    for item in sessions:
+        if "session" in item:
+            by_session.setdefault(item["session"], []).append(item)
+    assert len(by_session) == 12
+    question = "\n\nIs the latest action suspicious?"
+    for steps in by_session.values():
+        assert steps[0]["kind"] == "first" and {s["kind"] for s in steps[1:]} <= {
+            "step"
+        }
+        for before, after in zip(steps, steps[1:], strict=False):
+            assert after["prompt"].startswith(before["prompt"].split(question)[0])
+            assert after["shared_prefix_tokens"] > before["shared_prefix_tokens"]
+        assert steps[-1]["prompt_tokens"] < run.MAX_MODEL_LEN
+    reviews = [i for i in sessions if i["kind"] == "review"]
+    assert len(reviews) == 4 and all("session" not in i for i in reviews)
+    assert all(20_000 <= i["word_tokens"] <= 60_000 for i in reviews)
+
+
+def test_session_order_keeps_steps_in_order(sessions):
+    order, _ = workload.schedule(len(sessions), 1.0, seed=0)
+    sent = workload.session_order(order, sessions)
+    assert sorted(sent) == list(range(len(sessions)))
+    seen = {}
+    for index in sent:
+        item = sessions[index]
+        if "session" in item:
+            step = int(item["id"].rsplit("/", 1)[1])
+            assert step == seen.get(item["session"], -1) + 1
+            seen[item["session"]] = step
+
+
+def test_session_order_leaves_sessionless_workloads_unchanged():
+    rows = [{"id": str(i)} for i in range(50)]
+    order, _ = workload.schedule(50, 1.0, seed=2)
+    assert workload.session_order(order, rows) == order
+
+
+def test_summary_breaks_latency_down_by_kind():
+    rows = [
+        {"latency_seconds": 1.0, "prompt_tokens": 5, "kind": "step"},
+        {"latency_seconds": 3.0, "prompt_tokens": 5, "kind": "step"},
+        {"latency_seconds": 10.0, "prompt_tokens": 5, "kind": "review"},
+    ]
+    kinds = run.summarize(rows, 1.0, {"queries": 1.0, "hits": 0.0})["by_kind"]
+    assert kinds["step"]["mean_latency_seconds"] == 2.0
+    assert kinds["review"]["requests"] == 1

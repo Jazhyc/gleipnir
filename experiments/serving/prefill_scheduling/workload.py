@@ -7,25 +7,40 @@
 - Credit verification: 60 users, one request each, with a credit history of
   40,000–60,000 tokens (uniform here; the paper gives only the range).
 
+`agent_sessions` is ours, closer to monitoring agents for many users in one
+queue: 100 sessions, each a long opening context and then 5–15 short
+per-action increments (every request is the session so far), interleaved with
+100 one-off reviews of 20,000–60,000 tokens. Its prefixes and reviews exceed
+an H100's 4B prefix cache, so entries are evicted.
+
 The paper leaves the prompt template unstated. Texts are random lowercase
 words that the model's tokenizer encodes as one token each, so section
 lengths are exact; the monitor's score of such text is irrelevant to timing.
 Every prompt's token count is measured with the tokenizer and checked.
 Arrivals are a Poisson process over one shuffled order of all requests, the
-same order for every rate and policy within a seed.
+same order for every rate and policy within a seed; a session's steps keep
+their order (`session_order`).
 """
 
 from __future__ import annotations
 
 import hashlib
+import math
 import random
 import re
+from collections import defaultdict
 from typing import Any
 
 PROFILE_MEAN, PROFILE_SD, PROFILE_MIN = 14_000, 3_000, 1_000
 POST_TOKENS = 150
 POST_USERS, POSTS_PER_USER = 20, 50
 CREDIT_USERS, CREDIT_RANGE = 60, (40_000, 60_000)
+SESSIONS, SESSION_STEPS = 100, (5, 15)
+# (median, log-space sigma, minimum, maximum) tokens of a lognormal draw.
+SESSION_START = (8_000, 0.5, 2_000, 40_000)
+STEP_TOKENS = (600, 1.0, 50, 8_000)
+SESSION_LIMIT = 60_000
+REVIEWS, REVIEW_RANGE = 100, (20_000, 60_000)
 WORKLOADS = ("post_recommendation", "credit_verification")
 TEMPLATE_TOKENS = 40
 WORD = re.compile(r"^Ġ[a-z]{3,10}$")
@@ -117,9 +132,69 @@ def credit_verification(tokenizer: Any, seed: int = 0) -> list[dict]:
     return rows
 
 
+def lognormal(rng: random.Random, spec: tuple[int, float, int, int]) -> int:
+    median, sigma, low, high = spec
+    return int(min(high, max(low, round(median * math.exp(rng.gauss(0, sigma))))))
+
+
+def agent_sessions(tokenizer: Any, seed: int = 0) -> list[dict]:
+    """Growing agent sessions plus one-off reviews, rows in step order.
+
+    A session's request k is its opening context, steps 0..k and the question.
+    Pieces are encoded separately and summed; each session's last prompt is
+    checked against a full encode.
+    """
+    rng = random.Random(f"agent_sessions:{seed}")
+    words = vocabulary(tokenizer)
+    question = "\n\nIs the latest action suspicious? Answer Yes or No.\nAnswer:"
+    question_tokens = len(encode(tokenizer, question))
+    rows = []
+    for session in range(SESSIONS):
+        start = lognormal(rng, SESSION_START)
+        prefix = f"Agent session {session} transcript:{text(rng, words, start)}"
+        tokens, count = len(encode(tokenizer, prefix)), start
+        for step in range(rng.randint(*SESSION_STEPS)):
+            delta = lognormal(rng, STEP_TOKENS)
+            if count + delta > SESSION_LIMIT:
+                break
+            piece = f"\n\nStep {step}:{text(rng, words, delta)}"
+            prefix += piece
+            tokens += len(encode(tokenizer, piece))
+            count += delta
+            item = row(
+                f"session/{session}/{step}",
+                session,
+                prefix + question,
+                tokens + question_tokens,
+                tokens,
+                count,
+            )
+            item["session"] = f"session/{session}"
+            item["kind"] = "first" if step == 0 else "step"
+            item["template_limit"] = TEMPLATE_TOKENS + 6 * (step + 1)
+            rows.append(item)
+        if len(encode(tokenizer, rows[-1]["prompt"])) != rows[-1]["prompt_tokens"]:
+            raise ValueError(f"session {session}: pieces do not add up")
+    for review in range(REVIEWS):
+        length = rng.randint(*REVIEW_RANGE)
+        prompt = f"Transcript {review} for review:{text(rng, words, length)}{question}"
+        item = row(
+            f"review/{review}",
+            SESSIONS + review,
+            prompt,
+            len(encode(tokenizer, prompt)),
+            0,
+            length,
+        )
+        item["kind"] = "review"
+        rows.append(item)
+    return rows
+
+
 BUILDERS = {
     "post_recommendation": post_recommendation,
     "credit_verification": credit_verification,
+    "agent_sessions": agent_sessions,
 }
 
 
@@ -129,7 +204,7 @@ def build(name: str, tokenizer: Any, seed: int = 0) -> list[dict]:
         # Each word is one token, so a prompt is its words plus a short
         # template; anything else means words merged and lengths drifted.
         overhead = item["prompt_tokens"] - item["word_tokens"]
-        if not 0 < overhead <= TEMPLATE_TOKENS:
+        if not 0 < overhead <= item.get("template_limit", TEMPLATE_TOKENS):
             raise ValueError(f"{item['id']}: {overhead} template tokens")
     return rows
 
@@ -160,3 +235,22 @@ def schedule(n: int, rate: float | None, seed: int) -> tuple[list[int], list[flo
         now += rng.expovariate(1.0)
         offsets.append(now / rate)
     return order, offsets
+
+
+def session_order(order: list[int], rows: list[dict]) -> list[int]:
+    """Keep each session's steps in order within a shuffled request order.
+
+    The k-th time a session's row appears in `order`, its k-th step (rows are
+    built in step order) is sent instead. Rows without a session are their
+    own session, so workloads without sessions keep `order` unchanged.
+    """
+    steps: dict[str, list[int]] = defaultdict(list)
+    for index, item in enumerate(rows):
+        steps[item.get("session", f"#{index}")].append(index)
+    sent: dict[str, int] = defaultdict(int)
+    result = []
+    for index in order:
+        name = rows[index].get("session", f"#{index}")
+        result.append(steps[name][sent[name]])
+        sent[name] += 1
+    return result

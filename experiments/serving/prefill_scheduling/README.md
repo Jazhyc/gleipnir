@@ -84,14 +84,59 @@ cache, and cached scores drift from uncached ones as the
 records, but the scheduler changes no kernel or precision. Every response is
 still checked for two finite logits and the exact prompt token count.
 
+## Mixed workload contract (frozen 2026-12-09, before its runs)
+
+The paper's workloads turned out to say little about the deployment case
+(user discussion, 2026-12-09, after the first calibrated passes and before any
+FCFS pass): the post-recommendation profiles fill only about an eighth of the
+4B's 1.98M-token prefix cache, so nothing is evicted (hit rate 0.939, the
+maximum, at every rate); the two workloads never share a queue, so short
+requests never wait behind long ones; and 0.25–0.5 x barely queues. The
+paper-workload sweep (`s01`) finishes as a replication. The mixed workload
+(`s02`) decides adoption.
+
+**Workload** (`agent_sessions` in [`workload.py`](workload.py)): 100 agent
+sessions, each an opening context (lognormal, median 8,000 tokens, σ 0.5,
+2,000–40,000) followed by 5–15 steps (lognormal increments, median 600
+tokens, σ 1.0, 50–8,000; sessions stop before 60,000 tokens), every step
+being one request for the whole session so far; plus 100 one-off reviews of
+20,000–60,000 tokens (uniform). 1,115 requests: 100 session openings, 915
+steps, 100 reviews. Sessions reach 2.0M tokens in all, about the whole prefix
+cache, and the reviews push 3.9M more tokens through it, so entries are
+evicted. Arrivals are one Poisson stream over a random interleaving of all
+requests; a session's steps keep their order. Latency is also reported by
+kind (`first`, `step`, `review`); `step` is per-action monitoring.
+
+**Rates.** x as before (calibrated, everything at once), measured for this
+workload. Passes at 0.5, 0.6, 0.7, 0.8, 0.9 and 1.0 x, seeds 0 and 1, all
+three policies, the 4B only.
+
+**Selection rule.** Adopt `calibrated` as the image's scheduling option if,
+averaged over seeds:
+
+1. at some rate of 0.5–0.9 x it lowers mean latency against `fcfs` by at
+   least 10%, and
+2. at no rate of 0.5–1.0 x does it raise P99 latency against `fcfs` by more
+   than 10%.
+
+`srjf` separates cache awareness from shortest-job-first; the per-kind
+latencies show who gains and who waits.
+
+**Stop condition.** If `calibrated` is within 5% of `fcfs` in mean latency at
+every rate of 0.5–0.9 x, no scheduler goes into the image.
+
 ## Running
 
-Runs on a Lambda `gpu_1x_h100_sxm5` in us-southeast-1 with the
-`gleipnir-h100` filesystem, set up as in [`h100_serving`](../h100_serving/).
-`calibrated` runs first on each model, because it measures x:
+Runs on a Lambda `gpu_1x_h100_sxm5` with a persistent filesystem, set up as
+in [`h100_serving`](../h100_serving/) (see the
+[Lambda notes](../../../docs/infrastructure/lambda_cloud.md) for
+`GLEIPNIR_H100_FS` and the driver's CUDA compatibility package).
+`calibrated` runs first, because it measures x:
 
 ```bash
 experiments/serving/prefill_scheduling/driver.sh s01 "4b:calibrated 4b:srjf 4b:fcfs"
+experiments/serving/prefill_scheduling/driver.sh s02 "4b:calibrated 4b:srjf 4b:fcfs" \
+    --workloads agent_sessions --fractions 0.5 0.6 0.7 0.8 0.9 1.0
 ```
 
 Results go to `results/prefill_scheduling/<session>/<model>_<policy>/`

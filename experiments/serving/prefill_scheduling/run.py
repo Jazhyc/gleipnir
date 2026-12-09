@@ -39,6 +39,8 @@ PORT = h100.PORT
 POLICIES = ("calibrated", "srjf", "fcfs")
 FRACTIONS = (0.25, 0.5, 1.0, 2.0, 3.0, 4.0)
 SEEDS = (0, 1)
+REUSE = ("post_recommendation", "agent_sessions")  # must hit the prefix cache
+WARM_ROWS = 20
 LAMBDA = 500.0
 MAX_MODEL_LEN = 65536
 SCHEDULER = "gleipnir.serving.prefill_scheduler.PrefillScheduler"
@@ -93,10 +95,24 @@ def percentile(values: list[float], q: float) -> float:
     return ordered[min(len(ordered) - 1, math.ceil(q * len(ordered)) - 1)]
 
 
+def latency_summary(latency: list[float]) -> dict:
+    return {
+        "requests": len(latency),
+        "mean_latency_seconds": statistics.fmean(latency),
+        "p50_latency_seconds": percentile(latency, 0.50),
+        "p99_latency_seconds": percentile(latency, 0.99),
+    }
+
+
 def summarize(rows: list[dict], seconds: float, cache: dict) -> dict:
     latency = [r["latency_seconds"] for r in rows]
     tokens = sum(r["prompt_tokens"] for r in rows)
+    kinds: dict[str, list[float]] = {}
+    for r in rows:
+        if r.get("kind"):
+            kinds.setdefault(r["kind"], []).append(r["latency_seconds"])
     return {
+        "by_kind": {k: latency_summary(v) for k, v in sorted(kinds.items())},
         "requests": len(rows),
         "makespan_seconds": seconds,
         "requests_per_second": len(rows) / seconds,
@@ -144,6 +160,7 @@ async def replay(
         return {
             "id": item["id"],
             "user": item["user"],
+            "kind": item.get("kind"),
             "prompt_tokens": item["prompt_tokens"],
             "arrival_seconds": offset,
             "done_seconds": done - start,
@@ -187,27 +204,34 @@ async def sweep(
 
     summaries = {}
     async with client() as http:
-        # Warm-up: one user's posts and one credit request, then discard.
-        warm = loads["post_recommendation"][: workload.POSTS_PER_USER]
-        await replay(http, warm, list(range(len(warm))), [0.0] * len(warm))
-        credit = loads["credit_verification"][:1]
-        await replay(http, credit, [0], [0.0])
+        # Warm-up: each workload's first rows, sent at once and discarded.
+        for rows in loads.values():
+            warm = rows[:WARM_ROWS]
+            await replay(http, warm, list(range(len(warm))), [0.0] * len(warm))
         calibration = calibration_path(session, model)
-        if policy == "calibrated" and not calibration.exists():
-            x = {}
-            for name, rows in loads.items():
-                order, offsets = workload.schedule(len(rows), None, 0)
-                found, seconds, cache = await replay(http, rows, order, offsets)
-                write_json(out / f"{name}_burst.json", {"rows": found, "cache": cache})
-                x[name] = len(rows) / seconds
-                print(f"{name} burst: x = {x[name]:.3f} req/s", flush=True)
+        x = (
+            json.loads(calibration.read_text())["x_requests_per_second"]
+            if calibration.exists()
+            else {}
+        )
+        missing = [name for name in loads if name not in x]
+        if missing and policy != "calibrated":
+            raise FileNotFoundError(f"no burst throughput x for {missing}")
+        for name in missing:
+            rows = loads[name]
+            order, offsets = workload.schedule(len(rows), None, 0)
+            order = workload.session_order(order, rows)
+            found, seconds, cache = await replay(http, rows, order, offsets)
+            write_json(out / f"{name}_burst.json", {"rows": found, "cache": cache})
+            x[name] = len(rows) / seconds
+            print(f"{name} burst: x = {x[name]:.3f} req/s", flush=True)
             write_json(calibration, {"policy": policy, "x_requests_per_second": x})
-        x = json.loads(calibration.read_text())["x_requests_per_second"]
         for name, rows in loads.items():
             for seed in seeds:
                 for fraction in fractions:
                     rate = fraction * x[name]
                     order, offsets = workload.schedule(len(rows), rate, seed)
+                    order = workload.session_order(order, rows)
                     found, seconds, cache = await replay(http, rows, order, offsets)
                     summary = summarize(found, seconds, cache)
                     key = f"{name}_seed{seed}_x{fraction:g}"
@@ -232,6 +256,7 @@ def run(
     session: str,
     fractions: tuple[float, ...] = FRACTIONS,
     seeds: tuple[int, ...] = SEEDS,
+    workloads: tuple[str, ...] = workload.WORKLOADS,
 ) -> Path:
     from transformers import AutoTokenizer
 
@@ -247,7 +272,7 @@ def run(
     write_json(out / "hardware.json", h100.hardware())
     model_path = h100.stage_model(model)
     tokenizer = AutoTokenizer.from_pretrained(model_path)
-    loads = {name: workload.build(name, tokenizer) for name in workload.WORKLOADS}
+    loads = {name: workload.build(name, tokenizer) for name in workloads}
     write_json(
         out / "workloads.json",
         {
@@ -286,9 +311,10 @@ def run(
             found["scheduler"] = scheduler
             if scheduler.get("policy") != policy or scheduler.get("orderings", 0) < 1:
                 problems.append("custom scheduler never reordered the queue")
-        posts = [s for k, s in summaries.items() if k.startswith("post_recommendation")]
-        if not posts or min(s["prefix_cache"]["hit_rate"] for s in posts) <= 0:
-            problems.append("post recommendation never hit the prefix cache")
+        for name in set(REUSE) & set(loads):
+            hits = [s for k, s in summaries.items() if k.startswith(name)]
+            if not hits or min(s["prefix_cache"]["hit_rate"] for s in hits) <= 0:
+                problems.append(f"{name} never hit the prefix cache")
         write_json(
             out / "summary.json",
             {
@@ -324,9 +350,18 @@ def main() -> None:
         help="rates as multiples of the burst throughput x",
     )  # fmt: skip
     parser.add_argument("--seeds", type=int, nargs="+", default=list(SEEDS))
+    parser.add_argument(
+        "--workloads", nargs="+", default=list(workload.WORKLOADS),
+        choices=sorted(workload.BUILDERS),
+    )  # fmt: skip
     args = parser.parse_args()
     out = run(
-        args.model, args.policy, args.session, tuple(args.fractions), tuple(args.seeds)
+        args.model,
+        args.policy,
+        args.session,
+        tuple(args.fractions),
+        tuple(args.seeds),
+        tuple(args.workloads),
     )
     print("PREFILL_SCHEDULING_DONE", out, flush=True)
 
