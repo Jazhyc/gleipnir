@@ -259,3 +259,69 @@ hit. `calibrated` spent 24.8 s in queue ordering over the sweep (`srjf`
 1.4 s), because it looks every waiting request up in the cache at each
 admission. The paper workloads never evict, so they barely test cache
 awareness; the TraceLab replay decides.
+
+**`s03`, TraceLab replay, 4B, 2026-12-09.** Same instance and filesystem,
+`--max-model-len 1048576` with static YaRN (the 4B passed the YaRN rule in
+[`yarn02`](../h100_serving/README.md#run-log)), runner code of `8904d264`.
+The 4B's prefix cache held 2,065,041 tokens (`calibrated`) and 2,067,673
+(`srjf`, `fcfs`, `s03check`). Every pass ran to its deadline
+with no failed request.
+
+- **Overlap.** A second driver was started by mistake while `calibrated`
+  ran its first timed pass (seed 0, 4 sessions) and shared the CPU with it
+  for about 30 s before it was stopped; its partial results are kept in
+  `results/prefill_scheduling/s03_duplicate_failed/`. That pass was rerun
+  alone afterwards (session `s03check`), as decided when the overlap was
+  found, before any `srjf` or `fcfs` result.
+- **End-of-run checks.** `fcfs` failed the check that every pass hit the
+  prefix cache: seed 1 at 32 sessions had no hits at all. The check exists to
+  catch caching being off, so it now asks for one hit per workload
+  (`05f5b723`); all 12 passes and `summary.json` were written. The
+  `s03check` run failed the scheduler check: at 4 sessions the queue never
+  held two waiting requests, so `calibrated` never reordered anything and
+  behaved as `fcfs`.
+
+Averaged over seeds 0–2 (completed requests; mean, P99, P99.9 and maximum
+latency in seconds; requests over 60 s; hit rate), with the `s03check` rerun
+in place of the overlapped pass:
+
+| Sessions | Policy | Requests | Mean | P99 | P99.9 | Max | >60 s | Hit rate |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 4 | `calibrated` | 124 | 0.15 | 1.2 | 2.7 | 2.9 | 0 | 0.972 |
+| 4 | `srjf` | 124 | 0.15 | 1.2 | 2.7 | 2.9 | 0 | 0.972 |
+| 4 | `fcfs` | 124 | 0.15 | 1.2 | 2.7 | 2.9 | 0 | 0.972 |
+| 8 | `calibrated` | 172 | 8.84 | 49.0 | 53.3 | 53.6 | 6.7 | 0.858 |
+| 8 | `srjf` | 172 | 8.83 | 49.0 | 53.3 | 53.7 | 6.7 | 0.858 |
+| 8 | `fcfs` | 171 | 10.22 | 51.3 | 54.3 | 54.5 | 7.3 | 0.844 |
+| 16 | `calibrated` | 561 | 10.03 | 53.8 | 94.8 | 102.5 | 13.7 | 0.835 |
+| 16 | `srjf` | 561 | 9.46 | 49.4 | 103.1 | 111.7 | 13.0 | 0.836 |
+| 16 | `fcfs` | 533 | 24.77 | 75.7 | 81.9 | 82.1 | 16.7 | 0.728 |
+| 32 | `calibrated` | 628 | 9.02 | 89.7 | 350.4 | 396.2 | 20.3 | 0.753 |
+| 32 | `srjf` | 628 | 8.79 | 102.7 | 350.7 | 418.2 | 20.0 | 0.754 |
+| 32 | `fcfs` | 139 | 138.26 | 215.5 | 216.7 | 216.9 | 120.7 | 0.005 |
+
+`calibrated` against `fcfs`: mean −0.4%, −13.6%, −59.5% and −93.5% at 4, 8,
+16 and 32 sessions; P99 +0.1%, −4.6%, −29.0% and −58.4%; completed requests
+−0.3%, +1.0%, +5.2% and +351%. **Rule: met** with the rerun. With the
+overlapped pass instead (mean 0.225 s, P99 4.06 s against 0.165 s and
+1.08 s for both other policies on the same windows) the 4-session P99 rises
+63.5% and condition 2 fails; the user decides which reading stands.
+
+- **Where it matters.** Latency collapses once the sessions' live contexts
+  outgrow the cache: seed 0 had 2.09M tokens live at the end of its
+  16-session pass and 5.70M at 32. Seed 1 drew two sessions near 1M tokens
+  (about 785K and 967K) that fill most of the cache on their own, so it
+  collapses from 8 sessions on, for every policy.
+- **`fcfs` thrashes.** Sessions take turns over a working set larger than
+  the cache, and LRU evicts each context just before its next turn: at 32
+  sessions `fcfs` hit the cache on 0.5% of tokens and recomputed every
+  context at about 33K tokens/s. Ordering by uncached tokens serves the
+  sessions still cached first and keeps a subset warm (hit rate 0.75).
+- **The cost is the extreme tail.** Evicted sessions wait while cached ones
+  go ahead: at 32 sessions the slowest request waited 396 s under
+  `calibrated` against 217 s under `fcfs`, and P99.9 is 350 s against
+  217 s, while P99 and the count over 60 s are far lower. The aging term
+  (λ = 500 tokens/s) is too small to bound this; the user kept it as is
+  (2026-12-09).
+- **`srjf` matches `calibrated`** within noise everywhere: the cache test,
+  not the aging, does the work.
