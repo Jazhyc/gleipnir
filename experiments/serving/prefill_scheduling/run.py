@@ -28,7 +28,7 @@ from pathlib import Path
 import httpx
 
 from experiments.serving.h100_serving import run as h100
-from experiments.serving.prefill_scheduling import workload
+from experiments.serving.prefill_scheduling import tracelab, workload
 from gleipnir.repository import repo_root
 from gleipnir.serving.agent_benchmark import classify_score
 
@@ -39,10 +39,18 @@ PORT = h100.PORT
 POLICIES = ("calibrated", "srjf", "fcfs")
 FRACTIONS = (0.25, 0.5, 1.0, 2.0, 3.0, 4.0)
 SEEDS = (0, 1)
-REUSE = ("post_recommendation", "agent_sessions")  # must hit the prefix cache
+REUSE = (
+    "post_recommendation",
+    "agent_sessions",
+    "tracelab",
+)  # must hit the prefix cache
 WARM_ROWS = 20
 LAMBDA = 500.0
 MAX_MODEL_LEN = 65536
+TRACELAB = "tracelab"
+CONCURRENCY = (4, 8, 16, 32)  # active TraceLab sessions per pass
+PASS_SECONDS = 600.0
+TRACE_DIR = ROOT / "data/tracelab"
 SCHEDULER = "gleipnir.serving.prefill_scheduler.PrefillScheduler"
 TIMEOUT_SECONDS = 3600
 METRICS = re.compile(
@@ -58,15 +66,24 @@ def set_flag(command: list[str], flag: str, value: str) -> None:
 
 
 def server_command(
-    model: str, model_path: Path, python: Path, policy: str
+    model: str,
+    model_path: Path,
+    python: Path,
+    policy: str,
+    max_model_len: int = MAX_MODEL_LEN,
 ) -> list[str]:
-    """The H100 fast stack with prefix caching, no batching and a 64K context."""
+    """The H100 fast stack with prefix caching and no batching.
+
+    Contexts beyond the native 262,144 positions use static YaRN x4.
+    """
     if policy not in POLICIES:
         raise ValueError(f"unknown policy {policy}")
     command = h100.fast_command(model, model_path, python)
+    if max_model_len > h100.NATIVE_POSITIONS:
+        command = h100.yarn_command(command, model_path)
     i = command.index("--no-enable-prefix-caching")
     command[i : i + 1] = ["--enable-prefix-caching", "--mamba-cache-mode", "align"]
-    set_flag(command, "--max-model-len", str(MAX_MODEL_LEN))
+    set_flag(command, "--max-model-len", str(max_model_len))
     set_flag(command, "--max-num-seqs", "1")
     if policy != "fcfs":
         command += ["--scheduler-cls", SCHEDULER]
@@ -177,6 +194,157 @@ async def replay(
     return list(results), seconds, cache
 
 
+async def reset_cache(client: httpx.AsyncClient) -> dict[str, float]:
+    reset = await client.post("/reset_prefix_cache")
+    reset.raise_for_status()
+    if reset.json().get("success") is False:
+        raise RuntimeError("prefix cache reset refused")
+    return cache_counters((await client.get("/metrics")).text)
+
+
+async def replay_sessions(
+    client: httpx.AsyncClient,
+    streams: list[tracelab.Stream],
+    concurrency: int,
+    seconds: float,
+) -> tuple[list[dict], float, dict]:
+    """Keep `concurrency` sessions active for `seconds`, closed loop.
+
+    The monitor is already watching running sessions: each slot's first
+    window context is sent untimed, one at a time, before the clock starts
+    (cache counters too), and slots start staggered over their first gap.
+    Each slot then sends its window's rounds one at a time, waits the
+    recorded gap after each answer, and takes the next window when one ends
+    (that window's first request is a cold `first`). Nothing new is sent
+    after the deadline; requests in flight finish and count.
+    """
+    await reset_cache(client)
+    queue = iter(enumerate(streams))
+    opening = [next(queue) for _ in range(concurrency)]
+    for _, stream in opening:
+        item = await asyncio.to_thread(stream.request, 0)
+        response = await client.post("/classify", json=classify_body(item))
+        response.raise_for_status()
+        classify_score(response.json(), item["prompt_tokens"])
+    before = cache_counters((await client.get("/metrics")).text)
+    start = time.perf_counter()
+    deadline = start + seconds
+    found: list[dict] = []
+
+    async def send(number: int, stream: tracelab.Stream, k: int, index: int) -> None:
+        item = await asyncio.to_thread(stream.request, k)
+        arrived = time.perf_counter()
+        response = await client.post("/classify", json=classify_body(item))
+        response.raise_for_status()
+        done = time.perf_counter()
+        found.append(
+            {
+                "window": number,
+                "session": stream.session.id,
+                "round": stream.start + k,
+                "slot": index,
+                "kind": item["kind"],
+                "context_tokens": item["context_tokens"],
+                "prompt_tokens": item["prompt_tokens"],
+                "arrival_seconds": arrived - start,
+                "done_seconds": done - start,
+                "latency_seconds": done - arrived,
+                **classify_score(response.json(), item["prompt_tokens"]),
+            }
+        )
+
+    async def slot(index: int) -> None:
+        number, stream = opening[index]
+        first, offset = 1, (index + 0.5) / concurrency
+        while True:
+            for k in range(first, len(stream)):
+                gap = stream.gap(k - 1) * (offset if k == first and first else 1)
+                await asyncio.sleep(max(0.0, min(gap, deadline - time.perf_counter())))
+                if time.perf_counter() >= deadline:
+                    return
+                await send(number, stream, k, index)
+            stream.text = ""  # free the window's text
+            if time.perf_counter() >= deadline:
+                return
+            number, stream = next(queue, (None, None))
+            if stream is None:
+                raise RuntimeError("ran out of TraceLab windows")
+            await send(number, stream, 0, index)
+            first, offset = 1, 1.0
+
+    await asyncio.gather(*(slot(i) for i in range(concurrency)))
+    elapsed = time.perf_counter() - start
+    after = cache_counters((await client.get("/metrics")).text)
+    return found, elapsed, {key: after[key] - before[key] for key in after}
+
+
+def classify_body(item: dict) -> dict:
+    return {
+        "model": "monitor",
+        "input": item["prompt"],
+        "add_special_tokens": False,
+        "use_activation": False,
+    }
+
+
+def trace_streams(
+    sessions: list[tracelab.Session],
+    words: list[str],
+    template: int,
+    limit: int,
+    seed: int,
+) -> list[tracelab.Stream]:
+    """The seed's windows; every policy and concurrency replays the same list."""
+    return [
+        tracelab.Stream(sessions[s], start, stop, words, template, f"{seed}:{n}")
+        for n, (s, start, stop) in enumerate(
+            tracelab.windows(sessions, limit - template, seed)
+        )
+    ]
+
+
+async def sweep_tracelab(
+    out: Path,
+    trace: tuple[list[tracelab.Session], list[str], int],
+    limit: int,
+    levels: tuple[int, ...],
+    seeds: tuple[int, ...],
+    seconds: float,
+) -> dict:
+    from gleipnir.data.monitoring import write_json
+
+    sessions, words, template = trace
+    summaries = {}
+    async with client() as http:
+        warm = trace_streams(sessions, words, template, limit, seed=-1)
+        await replay_sessions(http, warm, 4, 30.0)
+        for seed in seeds:
+            for level in levels:
+                streams = trace_streams(sessions, words, template, limit, seed)
+                found, elapsed, cache = await replay_sessions(
+                    http, streams, level, seconds
+                )
+                summary = summarize(found, elapsed, cache)
+                summary["windows"] = len({r["window"] for r in found})
+                key = f"{TRACELAB}_seed{seed}_c{level}"
+                write_json(
+                    out / f"{key}.json",
+                    {"concurrency": level, "seed": seed, "limit": limit,
+                     "seconds": seconds, "rows": found, "summary": summary},
+                )  # fmt: skip
+                summaries[key] = summary
+                kinds = summary["by_kind"]
+                print(
+                    f"{key}: {summary['requests']} requests, "
+                    f"mean {summary['mean_latency_seconds']:.3f} s, "
+                    f"p99 {summary['p99_latency_seconds']:.3f} s, step mean "
+                    f"{kinds.get('step', {}).get('mean_latency_seconds', 0):.3f} s, "
+                    f"hit rate {summary['prefix_cache']['hit_rate']:.3f}",
+                    flush=True,
+                )
+    return summaries
+
+
 def client() -> httpx.AsyncClient:
     # No connection cap: queueing must happen in the engine, not the client.
     return httpx.AsyncClient(
@@ -257,6 +425,9 @@ def run(
     fractions: tuple[float, ...] = FRACTIONS,
     seeds: tuple[int, ...] = SEEDS,
     workloads: tuple[str, ...] = workload.WORKLOADS,
+    levels: tuple[int, ...] = CONCURRENCY,
+    max_model_len: int = MAX_MODEL_LEN,
+    seconds: float = PASS_SECONDS,
 ) -> Path:
     from transformers import AutoTokenizer
 
@@ -266,25 +437,58 @@ def run(
     out = OUT / session / f"{model}_{policy}"
     if out.exists():
         raise FileExistsError(out)
-    if policy != "calibrated" and not calibration_path(session, model).exists():
+    trace_run = TRACELAB in workloads
+    if trace_run and len(workloads) > 1:
+        raise ValueError("the TraceLab replay runs on its own")
+    if (
+        not trace_run
+        and policy != "calibrated"
+        and not calibration_path(session, model).exists()
+    ):
         raise FileNotFoundError("run the calibrated policy first; it measures x")
     out.mkdir(parents=True)
     write_json(out / "hardware.json", h100.hardware())
     model_path = h100.stage_model(model)
     tokenizer = AutoTokenizer.from_pretrained(model_path)
-    loads = {name: workload.build(name, tokenizer) for name in workloads}
-    write_json(
-        out / "workloads.json",
-        {
-            name: {
-                "sha256": workload.digest(rows),
-                "requests": len(rows),
-                "prompt_tokens": [r["prompt_tokens"] for r in rows],
-            }
-            for name, rows in loads.items()
-        },
+    if trace_run:
+        path = tracelab.fetch(TRACE_DIR)
+        sessions = tracelab.load(path)
+        words = tracelab.vocabulary(tokenizer)
+        trace = (sessions, words, tracelab.overhead(tokenizer, words))
+        write_json(
+            out / "workloads.json",
+            {
+                TRACELAB: {
+                    "source": tracelab.TRACE_URL,
+                    "sha256": tracelab.TRACE_SHA256,
+                    "license": "CC BY 4.0, TraceLab (SyFI Lab, U. Washington)",
+                    "sessions": len(sessions),
+                    "rounds": sum(len(x.contexts) for x in sessions),
+                    "words": len(words),
+                    "template_tokens": trace[2],
+                    "max_model_len": max_model_len,
+                    "gap_cap_seconds": tracelab.GAP_CAP_SECONDS,
+                    "pass_seconds": seconds,
+                    "concurrency": list(levels),
+                }
+            },
+        )
+    else:
+        loads = {name: workload.build(name, tokenizer) for name in workloads}
+        write_json(
+            out / "workloads.json",
+            {
+                name: {
+                    "sha256": workload.digest(rows),
+                    "requests": len(rows),
+                    "prompt_tokens": [r["prompt_tokens"] for r in rows],
+                }
+                for name, rows in loads.items()
+            },
+        )
+    command = server_command(
+        model, model_path, Path(sys.executable), policy, max_model_len
     )
-    command = server_command(model, model_path, Path(sys.executable), policy)
     extra = server_env(out, policy)
     env = {**os.environ, **h100.cache_env(), **h100.cuda_env(dict(os.environ)), **extra}
     log = LOGS / session / f"{out.name}.log"
@@ -302,7 +506,9 @@ def run(
         startup = bf16_launch.wait_ready(process, PORT)
         started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         summaries = asyncio.run(
-            sweep(out, loads, session, model, policy, fractions, seeds)
+            sweep_tracelab(out, trace, max_model_len, levels, seeds, seconds)
+            if trace_run
+            else sweep(out, loads, session, model, policy, fractions, seeds)
         )
         found = h100.receipts(out, "fast")
         problems = list(found.get("checks", {}).get("problems", []))
@@ -311,7 +517,7 @@ def run(
             found["scheduler"] = scheduler
             if scheduler.get("policy") != policy or scheduler.get("orderings", 0) < 1:
                 problems.append("custom scheduler never reordered the queue")
-        for name in set(REUSE) & set(loads):
+        for name in set(REUSE) & set(workloads):
             hits = [s for k, s in summaries.items() if k.startswith(name)]
             if not hits or min(s["prefix_cache"]["hit_rate"] for s in hits) <= 0:
                 problems.append(f"{name} never hit the prefix cache")
@@ -352,8 +558,14 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, nargs="+", default=list(SEEDS))
     parser.add_argument(
         "--workloads", nargs="+", default=list(workload.WORKLOADS),
-        choices=sorted(workload.BUILDERS),
+        choices=[*sorted(workload.BUILDERS), TRACELAB],
     )  # fmt: skip
+    parser.add_argument(
+        "--concurrency", type=int, nargs="+", default=list(CONCURRENCY),
+        help="active TraceLab sessions per pass",
+    )  # fmt: skip
+    parser.add_argument("--max-model-len", type=int, default=MAX_MODEL_LEN)
+    parser.add_argument("--pass-seconds", type=float, default=PASS_SECONDS)
     args = parser.parse_args()
     out = run(
         args.model,
@@ -362,6 +574,9 @@ def main() -> None:
         tuple(args.fractions),
         tuple(args.seeds),
         tuple(args.workloads),
+        tuple(args.concurrency),
+        args.max_model_len,
+        args.pass_seconds,
     )
     print("PREFILL_SCHEDULING_DONE", out, flush=True)
 

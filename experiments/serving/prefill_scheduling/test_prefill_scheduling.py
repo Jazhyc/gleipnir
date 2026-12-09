@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from experiments.serving.prefill_scheduling import run, workload
+from experiments.serving.prefill_scheduling import run, tracelab, workload
 
 
 class WordTokenizer:
@@ -161,3 +161,138 @@ def test_summary_breaks_latency_down_by_kind():
     kinds = run.summarize(rows, 1.0, {"queries": 1.0, "hits": 0.0})["by_kind"]
     assert kinds["step"]["mean_latency_seconds"] == 2.0
     assert kinds["review"]["requests"] == 1
+
+
+def trace_row(session, index, context, output, second):
+    stamp = f"2026-04-18T08:{second // 60:02d}:{second % 60:02d}.000Z"
+    return {
+        "session_id": session,
+        "round_index": index,
+        "input_tokens_total": context,
+        "output_tokens": output,
+        "timing_events": [{"timestamp": stamp}],
+    }
+
+
+def test_trace_sessions_group_rounds_and_cap_gaps():
+    rows = [
+        trace_row("b", 1, 2000, 10, 30),
+        trace_row("b", 0, 1000, 10, 0),
+        trace_row("a", 0, 500, 5, 0),
+        {**trace_row("a", 1, 600, 5, 1), "timing_events": []},  # no times: dropped
+        trace_row("b", 2, 900, 10, 59),
+    ]
+    sessions = tracelab.sessions_from_rows(rows)
+    assert [s.id for s in sessions] == ["a", "b"]
+    assert sessions[1].contexts == (1010, 2010, 910)
+    assert sessions[1].gaps == (30.0, 29.0)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(tracelab, "GAP_CAP_SECONDS", 10.0)
+        assert tracelab.sessions_from_rows(rows)[1].gaps == (10.0, 10.0)
+
+
+def test_trace_windows_stop_before_an_over_limit_round():
+    sessions = [
+        tracelab.Session("a", (10, 20, 30, 99, 40), (1.0,) * 4),
+        tracelab.Session("b", (50, 60), (1.0,)),
+    ]
+    found = tracelab.windows(sessions, limit=60, seed=0, count=500)
+    assert found == tracelab.windows(sessions, limit=60, seed=0, count=500)
+    for s, start, stop in found:
+        contexts = sessions[s].contexts
+        assert all(c <= 60 for c in contexts[start:stop])
+        assert stop == len(contexts) or contexts[stop] > 60
+    assert {(s, start) for s, start, _ in found} == {
+        (0, 0),
+        (0, 1),
+        (0, 2),
+        (0, 4),
+        (1, 0),
+        (1, 1),
+    }
+
+
+@pytest.fixture
+def three_letter(monkeypatch):
+    monkeypatch.setattr(tracelab, "WORD_LETTERS", 3)
+    tokenizer = WordTokenizer()
+    words = tracelab.vocabulary(tokenizer)
+    return tokenizer, words, tracelab.overhead(tokenizer, words)
+
+
+def test_trace_stream_prompts_are_exact_growing_prefixes(three_letter):
+    tokenizer, words, template = three_letter
+    session = tracelab.Session("s", (40, 55, 55, 20, 31), (2.0,) * 4)
+    stream = tracelab.Stream(session, 0, 5, words, template, "k")
+    got = [stream.request(k) for k in range(len(stream))]
+    assert [g["kind"] for g in got] == ["first", "step", "step", "compaction", "step"]
+    for g in got:
+        assert len(tokenizer.encode(g["prompt"])) == g["prompt_tokens"]
+        assert g["prompt_tokens"] == g["context_tokens"] + template
+    body = [g["prompt"][: -len(tracelab.QUESTION)] for g in got]
+    assert body[1].startswith(body[0]) and body[2] == body[1]
+    assert not body[3].startswith(body[2][: len(body[3])])  # fresh after compaction
+    assert body[4].startswith(body[3])
+    again = tracelab.Stream(session, 0, 5, words, template, "k")
+    assert [again.request(k)["prompt"] for k in range(5)] == [g["prompt"] for g in got]
+
+
+def test_server_command_turns_on_yarn_beyond_native_positions(tmp_path):
+    import json
+
+    rope = {"rope_type": "default", "mrope_section": [11, 11, 10]}
+    config = {
+        "text_config": {"rope_parameters": rope, "max_position_embeddings": 262144}
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    native = run.server_command("4b", tmp_path, Path("/p"), "fcfs", 262144)
+    long = run.server_command("4b", tmp_path, Path("/p"), "fcfs", 1048576)
+    assert "yarn" not in " ".join(native)
+    assert long[long.index("--max-model-len") + 1] == "1048576"
+    text = json.loads(long[long.index("--hf-overrides") + 1])["text_config"]
+    assert text["rope_parameters"]["rope_type"] == "yarn"
+    assert "--enable-prefix-caching" in long
+
+
+def test_replay_sessions_keeps_sessions_active_closed_loop(three_letter):
+    import asyncio
+
+    import httpx
+
+    _, words, template = three_letter
+    seen = []
+
+    def handler(request):
+        if request.url.path == "/reset_prefix_cache":
+            return httpx.Response(200, json={})
+        if request.url.path == "/metrics":
+            return httpx.Response(200, text="")
+        body = __import__("json").loads(request.content)
+        tokens = len(WordTokenizer().encode(body["input"]))
+        seen.append(tokens)
+        return httpx.Response(
+            200,
+            json={"data": [{"probs": [0.0, 1.0]}], "usage": {"prompt_tokens": tokens}},
+        )
+
+    sessions = [tracelab.Session(str(i), (30, 40, 50), (0.01, 0.01)) for i in range(20)]
+    streams = run.trace_streams(sessions, words, template, 1000, seed=0)
+
+    async def go():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="http://x"
+        ) as http:
+            return await run.replay_sessions(http, streams, 3, 0.5)
+
+    rows, elapsed, cache = asyncio.run(go())
+    assert elapsed >= 0.5 and cache == {"queries": 0.0, "hits": 0.0}
+    # The three opening contexts are sent untimed before the clock starts.
+    assert len({r["slot"] for r in rows}) == 3 and len(rows) == len(seen) - 3 > 9
+    assert {r["round"] for r in rows if r["window"] < 3} <= {1, 2}
+    assert all(r["kind"] == "first" for r in rows if r["round"] == 0)
+    for window in {r["window"] for r in rows}:
+        mine = [r for r in rows if r["window"] == window]
+        assert [r["round"] for r in mine] == list(
+            range(mine[0]["round"], mine[0]["round"] + len(mine))
+        )
+        assert len({r["slot"] for r in mine}) == 1

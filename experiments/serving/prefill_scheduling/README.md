@@ -125,6 +125,51 @@ latencies show who gains and who waits.
 **Stop condition.** If `calibrated` is within 5% of `fcfs` in mean latency at
 every rate of 0.5–0.9 x, no scheduler goes into the image.
 
+## TraceLab replay contract (frozen 2026-12-09, before its runs)
+
+The mixed workload above was cancelled before it ran (user, 2026-12-09):
+production agent contexts are far longer. Monitor traffic is instead
+replayed from TraceLab's released coding-agent trace (4,265 Claude Code and
+Codex sessions, 357,161 rounds; token counts and timestamps, no text;
+CC BY 4.0, TraceLab, SyFI Lab, University of Washington,
+https://tracelab.cs.washington.edu, arXiv 2606.30560; release `v0.0.1`,
+SHA-256 `9d265eae…b4e6b`). See [`tracelab.py`](tracelab.py).
+
+**Requests.** Each agent round is one monitor request over the round's input
+and output. A session's requests extend one another; a shrinking context
+(compaction) starts a fresh one. Per round, the trace's monitor context is a
+median 124,536 tokens (P90 257,628; 9.8% over 262,144; none over 1M); a
+round adds a median 621 tokens (P99 16,774).
+
+**Pacing.** Closed loop, as a gating monitor: after each answer the session
+waits the recorded time to the end of its next round (median 7.8 s between
+agent steps, 153 s after a human message), capped at 300 s.
+
+**Load.** A fixed number of active sessions: 4, 8, 16 and 32 (the 4B's
+1.98M-token prefix cache holds about 16 median contexts). Each slot replays
+a window from a round drawn uniformly over the trace, so contexts follow the
+trace's mix, and takes another window when one ends. Each slot's opening
+context is sent untimed before the clock starts. Passes last 600 s; requests
+in flight at the deadline count. Seeds 0, 1 and 2 draw different windows;
+every policy and level replays the same windows per seed. Latency is
+reported overall and by kind (`step`; `first`, a window's cold opening;
+`compaction`), with completed requests and the prefix-cache hit rate.
+
+**Context limit.** 1,048,576 tokens with static YaRN if the
+[YaRN rule](../h100_serving/README.md#yarn-by-default-contract-2026-12-09-before-running)
+passes for the 4B, so no round is dropped; otherwise 262,144 tokens, where
+windows stop before an over-limit round.
+
+**Selection rule.** Adopt `calibrated` as the image's scheduling option if,
+averaged over seeds:
+
+1. at some level it lowers mean latency against `fcfs` by at least 10%;
+2. at no level does it raise P99 latency by more than 10%; and
+3. at no level does it complete more than 5% fewer requests.
+
+**Stop condition.** If `calibrated` is within 5% of `fcfs` in mean latency at
+every level, no scheduler goes into the image.
+
 ## Running
 
 Runs on a Lambda `gpu_1x_h100_sxm5` with a persistent filesystem, set up as
@@ -135,9 +180,12 @@ in [`h100_serving`](../h100_serving/) (see the
 
 ```bash
 experiments/serving/prefill_scheduling/driver.sh s01 "4b:calibrated 4b:srjf 4b:fcfs"
-experiments/serving/prefill_scheduling/driver.sh s02 "4b:calibrated 4b:srjf 4b:fcfs" \
-    --workloads agent_sessions --fractions 0.5 0.6 0.7 0.8 0.9 1.0
+experiments/serving/prefill_scheduling/driver.sh s03 "4b:calibrated 4b:srjf 4b:fcfs" \
+    --workloads tracelab --seeds 0 1 2 --max-model-len 1048576
 ```
+
+The trace is downloaded once to `data/tracelab/` and checked against its
+hash.
 
 Results go to `results/prefill_scheduling/<session>/<model>_<policy>/`
 (`<workload>_seed<s>_x<f>.json` per pass, `summary.json`, `workloads.json`
