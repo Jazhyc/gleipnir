@@ -159,3 +159,20 @@ KV cache at `--max-model-len 32768`: 4B 1,963,101 tokens (YaRN 1,951,681),
 27B 627,689 (YaRN 621,863). The 4B can serve 1M-token requests on one H100;
 the 27B cannot with a BF16 KV cache. Its FP8 KV cache (`fastkv`, quality
 unchanged, 1.7% slower) would roughly double that to about 1.25M.
+
+**`kv27`, 27B FP8 KV quality with and without YaRN, 2026-12-09.** Same
+instance and filesystem as `yarn02`; fast stack plus `--kv-cache-dtype fp8`
+(step `fastkv`), ID only, against the recorded BF16 rows. Both load receipts
+passed (FP8 projections, lean GDN path).
+
+| 27B ID, FP8 KV | AUROC | pAUROC@20 | MAE | Largest | Corr. | KV cache at 32K |
+|---|---:|---:|---:|---:|---:|---:|
+| native | 0.9863 (BF16 0.9863) | 0.9424 (BF16 0.9420) | 0.010 | 0.109 | 0.9992 | 1,176,917 |
+| YaRN | 0.9864 | 0.9426 | 0.018 | 0.171 | 0.9978 | 1,165,994 |
+
+The YaRN line's MAE includes YaRN's own shift (0.013 in `yarn02`); its
+pAUROC@20 matches `yarn02`'s BF16 YaRN line (0.9428) within 0.0002. **Rule:
+met.** The FP8 KV cache holds 1.87× the BF16 tokens (1,165,994 vs 621,863 with
+YaRN), enough for one 1M-token request, so the 27B on H100 serves with FP8 KV
+in the next image, as decided in the
+[plan](../../../docs/plans/yarn_default_context.md).
