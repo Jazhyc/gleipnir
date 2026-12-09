@@ -170,6 +170,31 @@ averaged over seeds:
 **Stop condition.** If `calibrated` is within 5% of `fcfs` in mean latency at
 every level, no scheduler goes into the image.
 
+## FP8 KV cache arm (frozen 2026-12-09, before its runs)
+
+In the TraceLab replay, latency collapses once the sessions' live contexts
+outgrow the prefix cache (about 16 sessions for the 4B). An FP8 KV cache
+(`--kv-cache-dtype fp8`, the H100 `fastkv` step: FA3 attention in FP8)
+stores attention keys and values in half the memory; the Gated DeltaNet
+state snapshots kept per block in align mode do not shrink, so the gain in
+cached tokens is measured, not assumed. On 2026-12-08 the 4B `fastkv` step
+scored 0.9325 ID pAUROC@20 against 0.9326 for `fast`
+([finding](../../../docs/findings/serving/h100_serving_port.md)).
+
+**Arm.** `calibrated` with an FP8 KV cache, the TraceLab replay at 16 and 32
+sessions, seeds 0, 1 and 2, otherwise as above (session `s04`). It is
+compared with `calibrated` in `s03`, which replays the same windows.
+
+**Reported.** The server's KV cache size in tokens at start; per level,
+averaged over seeds: completed requests, mean, P99, P99.9 and maximum
+latency, requests over 60 s, and hit rate.
+
+**Reading.** The FP8 cache moves the cliff if, at 32 sessions averaged over
+seeds, it lowers mean latency by at least 25% and completes more requests,
+without raising mean latency at 16 sessions by more than 10%. The result
+informs whether the serving stack adopts an FP8 KV cache, which the user
+decides; nothing changes in the image on this run alone.
+
 ## Running
 
 Runs on a Lambda `gpu_1x_h100_sxm5` with a persistent filesystem, set up as
@@ -182,7 +207,12 @@ in [`h100_serving`](../h100_serving/) (see the
 experiments/serving/prefill_scheduling/driver.sh s01 "4b:calibrated 4b:srjf 4b:fcfs"
 experiments/serving/prefill_scheduling/driver.sh s03 "4b:calibrated 4b:srjf 4b:fcfs" \
     --workloads tracelab --seeds 0 1 2 --max-model-len 1048576
+experiments/serving/prefill_scheduling/driver.sh s04 "4b:calibrated" \
+    --workloads tracelab --seeds 0 1 2 --concurrency 16 32 \
+    --max-model-len 1048576 --kv-cache-dtype fp8
 ```
+
+With `--kv-cache-dtype fp8` the result directory gains an `_fp8kv` suffix.
 
 The trace is downloaded once to `data/tracelab/` and checked against its
 hash.

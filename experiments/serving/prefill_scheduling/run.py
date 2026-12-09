@@ -50,6 +50,7 @@ MAX_MODEL_LEN = 65536
 TRACELAB = "tracelab"
 CONCURRENCY = (4, 8, 16, 32)  # active TraceLab sessions per pass
 PASS_SECONDS = 600.0
+KV_DTYPES = ("auto", "fp8")
 TRACE_DIR = ROOT / "data/tracelab"
 SCHEDULER = "gleipnir.serving.prefill_scheduler.PrefillScheduler"
 TIMEOUT_SECONDS = 3600
@@ -71,10 +72,12 @@ def server_command(
     python: Path,
     policy: str,
     max_model_len: int = MAX_MODEL_LEN,
+    kv_cache_dtype: str = "auto",
 ) -> list[str]:
     """The H100 fast stack with prefix caching and no batching.
 
-    Contexts beyond the native 262,144 positions use static YaRN x4.
+    Contexts beyond the native 262,144 positions use static YaRN x4. An FP8
+    KV cache (the H100 `fastkv` step) holds about twice the attention tokens.
     """
     if policy not in POLICIES:
         raise ValueError(f"unknown policy {policy}")
@@ -85,6 +88,10 @@ def server_command(
     command[i : i + 1] = ["--enable-prefix-caching", "--mamba-cache-mode", "align"]
     set_flag(command, "--max-model-len", str(max_model_len))
     set_flag(command, "--max-num-seqs", "1")
+    if kv_cache_dtype not in KV_DTYPES:
+        raise ValueError(f"unknown KV cache dtype {kv_cache_dtype}")
+    if kv_cache_dtype != "auto":
+        command += ["--kv-cache-dtype", kv_cache_dtype]
     if policy != "fcfs":
         command += ["--scheduler-cls", SCHEDULER]
     return command
@@ -428,13 +435,15 @@ def run(
     levels: tuple[int, ...] = CONCURRENCY,
     max_model_len: int = MAX_MODEL_LEN,
     seconds: float = PASS_SECONDS,
+    kv_cache_dtype: str = "auto",
 ) -> Path:
     from transformers import AutoTokenizer
 
     from gleipnir.data.monitoring import write_json
     from gleipnir.serving import bf16_launch
 
-    out = OUT / session / f"{model}_{policy}"
+    suffix = "" if kv_cache_dtype == "auto" else f"_{kv_cache_dtype}kv"
+    out = OUT / session / f"{model}_{policy}{suffix}"
     if out.exists():
         raise FileExistsError(out)
     trace_run = TRACELAB in workloads
@@ -470,6 +479,7 @@ def run(
                     "gap_cap_seconds": tracelab.GAP_CAP_SECONDS,
                     "pass_seconds": seconds,
                     "concurrency": list(levels),
+                    "kv_cache_dtype": kv_cache_dtype,
                 }
             },
         )
@@ -487,7 +497,12 @@ def run(
             },
         )
     command = server_command(
-        model, model_path, Path(sys.executable), policy, max_model_len
+        model,
+        model_path,
+        Path(sys.executable),
+        policy,
+        max_model_len,
+        kv_cache_dtype,
     )
     extra = server_env(out, policy)
     env = {**os.environ, **h100.cache_env(), **h100.cuda_env(dict(os.environ)), **extra}
@@ -510,7 +525,7 @@ def run(
             if trace_run
             else sweep(out, loads, session, model, policy, fractions, seeds)
         )
-        found = h100.receipts(out, "fast")
+        found = h100.receipts(out, "fast" if kv_cache_dtype == "auto" else "fastkv")
         problems = list(found.get("checks", {}).get("problems", []))
         if policy != "fcfs":
             scheduler = json.loads((out / "scheduler.json").read_text())
@@ -566,6 +581,7 @@ def main() -> None:
     )  # fmt: skip
     parser.add_argument("--max-model-len", type=int, default=MAX_MODEL_LEN)
     parser.add_argument("--pass-seconds", type=float, default=PASS_SECONDS)
+    parser.add_argument("--kv-cache-dtype", default="auto", choices=KV_DTYPES)
     args = parser.parse_args()
     out = run(
         args.model,
@@ -577,6 +593,7 @@ def main() -> None:
         tuple(args.concurrency),
         args.max_model_len,
         args.pass_seconds,
+        args.kv_cache_dtype,
     )
     print("PREFILL_SCHEDULING_DONE", out, flush=True)
 

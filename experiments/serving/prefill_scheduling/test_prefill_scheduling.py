@@ -86,6 +86,16 @@ def test_server_command_adds_caching_no_batching_and_the_scheduler():
         assert command[command.index("--scheduler-cls") + 1] == run.SCHEDULER
     fcfs = run.server_command("4b", Path("/m"), Path("/p"), "fcfs")
     assert "--scheduler-cls" not in fcfs
+    assert "--kv-cache-dtype" not in fcfs
+
+
+def test_server_command_takes_an_fp8_kv_cache():
+    command = run.server_command(
+        "4b", Path("/m"), Path("/p"), "calibrated", kv_cache_dtype="fp8"
+    )
+    assert command[command.index("--kv-cache-dtype") + 1] == "fp8"
+    with pytest.raises(ValueError):
+        run.server_command("4b", Path("/m"), Path("/p"), "fcfs", kv_cache_dtype="int4")
 
 
 def test_cache_counters_sum_engines():
