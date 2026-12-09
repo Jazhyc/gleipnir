@@ -129,8 +129,8 @@ them.
   at a 1M context decides.
 - **YaRN by default:** static YaRN x4 left frozen-ID AUROC within 0.0003
   for both models on the H100 stack; a
-  [plan](plans/yarn_default_context.md) makes 1M tokens the image default,
-  to ship with the scheduling result.
+  [plan](plans/yarn_default_context.md) makes 1M tokens the image default
+  and adds H100 support, to ship with the scheduling result.
 
 ## Open items
 

@@ -319,7 +319,7 @@ Findings:
 
 ## Plans and designs
 
-- [YaRN on by default: 1M-token contexts in the serving image](plans/yarn_default_context.md) (2026-12-09): evidence (H100 ID within 0.0003 for both models), the image change with a `--native-rope` switch, B200 quality gate, card numbers and threshold, smoke and cache rebuild; ships with the admission-scheduling result.
+- [Next serving image: YaRN by default, H100 support](plans/yarn_default_context.md) (2026-12-09): evidence (H100 ID within 0.0003 for both models), the H100 stack in the image, the 1M default with a `--native-rope` switch, B200 and H100 quality gates, native card figures kept, smoke and cache rebuild; ships with the admission-scheduling result.
 - [Porting the optimized serving stack to an H100](plans/h100_serving_port.md) (2026-12-08): what carries over from the B200 stack, Lambda H100 SXM5 compute, the agent-benchmark contract, B200 break-even targets and a cumulative rung ladder from stock BF16; run 2026-12-08 ([finding](findings/serving/h100_serving_port.md)).
 - [Adversarial stress tests of the released monitors](plans/adversarial_stress_testing.md) (2026-10-20): threat model, low-FPR metrics and the phase-1 attack plan for the released monitors.
 - [Adversarial stress tests: run queue](plans/adversarial_run_queue.md) (2026-10-20): One list of what is running, what's next and what's parked.

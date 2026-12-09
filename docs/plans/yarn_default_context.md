@@ -1,8 +1,13 @@
-# YaRN on by default: 1M-token contexts in the serving image
+# Next serving image: YaRN by default, H100 support
 
 Status: plan, not started. Ships together with the admission-scheduling
 result on the TraceLab replay (user, 2026-12-09); the text records any
 progress.
+
+User decisions, 2026-12-09: YaRN becomes the default; the image gains H100
+support; the cards keep their native-RoPE figures, and the release notes say
+YaRN was found to change them insignificantly; validation uses a Runpod B200
+for the B200 stack and a Lambda or Runpod H100 for the H100 stack.
 Date: 2026-12-09.
 
 ## Why
@@ -34,6 +39,19 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
 
 ## Change
 
+0. **H100 support.** `serve.py` picks the stack from the GPU `nvidia-smi`
+   names: the B200 stack as today (B300 through the existing hook), and on an
+   H100 the [H100 fast stack](../../experiments/serving/h100_serving/README.md)
+   (FP8 per-channel projections, lean GDN worker, Gigatoken, CUDA graphs,
+   32K chunks, BF16 FA3 attention). It moves from the experiment into
+   `src/gleipnir/serving/` with the launch code it needs, and the image
+   carries SM90 compiler caches. Its quality against BF16 was measured on
+   2026-12-08 (4B ID 0.9326 vs 0.9332, OOD 0.8035 vs 0.8039; 27B ID 0.9419 vs
+   0.9420 pAUROC@20). On an H100 the 27B's BF16 KV cache holds about 622K
+   tokens, so it either serves with an FP8 KV cache (about 1.25M tokens;
+   1.7% slower at c1, quality measured for the 4B only) or defaults to a
+   524,288-token limit. Recommended: FP8 KV for the 27B on H100, after an ID
+   check.
 1. **Image (`experiments/release_serving/serve.py`, `targets.py`).** The
    default limit becomes 1,048,576 with the YaRN override, built as in
    `h100_serving.run.yarn_command`: the checkpoint's own RoPE parameters with
@@ -51,27 +69,26 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
 4. **Stock route.** The `-BF16` cards' `vllm serve` recipe stays at 32,768
    tokens and gains the YaRN override as the documented way past 262,144.
 
-## Validation (B200, before release)
+## Validation (before release)
 
-The image is B200-only. Lambda lists `gpu_1x_b200_sxm6` at $7.99/h (no
-capacity on 2026-12-09); Runpod is the fallback.
+B200 stack on a Runpod B200; H100 stack on a Lambda or Runpod H100.
 
-- **Quality gate.** Frozen ID for both models on the image stack, YaRN
-  against native on the same Pod: neither macro AUROC nor pAUROC@20 may drop
-  by more than 0.01. This is the H100 rule, repeated because the image's
-  precision (NVFP4, MXFP8) differs.
-- **Card numbers and threshold.** The cards quote OOD pAUROC@20 and a
-  threshold at 1% FPR on 3,189 benign trajectories (4B: 0.836), all from
-  native-RoPE scores. Either rescore OOD for both models with YaRN and
-  update them (27B OOD is the long part), or keep them and state that they
-  are native-RoPE figures, with the measured deltas. User's choice.
+- **Quality gate.** Frozen ID for both models on each GPU's image stack,
+  YaRN against native on the same machine: neither macro AUROC nor pAUROC@20
+  may drop by more than 0.01. On the H100 this is already met (`yarn02`); it
+  is repeated on the B200 because that stack's precision (NVFP4, MXFP8)
+  differs. The 27B FP8-KV H100 configuration, if chosen, gets its own ID
+  check against the BF16 rows (the plan's 0.01 rule).
+- **Card numbers and threshold.** Kept as measured with native RoPE (user,
+  2026-12-09); the release notes give the YaRN deltas. The cards gain H100
+  serving numbers from the H100 finding.
 - **Smoke.** Image `smoke.py` per model: finite short, 200K, 512K and 1M
   scores, a prefix-cached launch with hits, startup within the current
   bounds.
 - **Caches.** Rebuild the image's warm compiler caches: the rotary embedding
   changes, so the traced graphs change. Re-trace the receipt allowlist.
-- **Fresh-Pod check.** Pull and run the candidate on a second B200 with no
-  volume, as for images 0.2 and 1.0.
+- **Fresh-machine check.** Pull and run the candidate on a fresh B200 and a
+  fresh H100 with no volume, as for images 0.2 and 1.0.
 - **No speed run.** RoPE is a table lookup; the 1M-context timings stand
   (512K 11.7 s, 1M 43.1 s, 4B).
 
@@ -87,6 +104,4 @@ capacity on 2026-12-09); Runpod is the fallback.
 
 ## Not in scope
 
-The H100 stack is an experiment, not a release target. On an H100 the 27B
-needs an FP8 KV cache (about 1.25M tokens; tested 2026-12-08 at 1.7% slower,
-quality unchanged) or a second GPU to reach 1M.
+Other GPUs (A100, L40S, consumer cards) stay refused.
