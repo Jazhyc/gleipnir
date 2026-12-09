@@ -195,4 +195,37 @@ with prompt hashes and token counts, `scheduler.json`), x to
 
 ## Run log
 
-No runs yet.
+**`s01`, paper workloads, 4B, 2026-12-09.** Lambda `gpu_1x_h100_sxm5`,
+us-south-3 (driver 570.148.08 with `cuda-compat-13-0`), filesystem
+`gleipnir-h100-south3`, runner code of `e8d5de6d` (unchanged through `70e8cc6b`). Every pass
+passed its checks (scheduler receipts, fast-stack receipts, cache hits).
+x = 20.31 req/s (post recommendation, 1,000 requests in 49 s) and 1.309 req/s
+(credit verification). Post-recommendation hit rate 0.939 on every pass,
+the most the workload allows: the 20 profiles (about 275K tokens) never leave
+the 1.98M-token cache. Credit verification has no reuse (hit rate 0).
+
+Mean / P99 latency in seconds, two seeds averaged, and `calibrated` against
+`fcfs`:
+
+| Workload | Rate | `calibrated` | `srjf` | `fcfs` | Mean | P99 |
+|---|---:|---:|---:|---:|---:|---:|
+| Posts | 0.25x | 0.058 / 0.29 | 0.058 / 0.29 | 0.059 / 0.32 | −1.5% | −10% |
+| Posts | 0.5x | 0.090 / 0.88 | 0.094 / 1.14 | 0.104 / 1.04 | −13.5% | −16% |
+| Posts | 1x | 0.586 / 9.47 | 0.561 / 10.15 | 0.715 / 3.36 | −18.0% | +182% |
+| Posts | 2x | 10.51 / 40.5 | 9.53 / 38.5 | 11.19 / 18.1 | −6.1% | +124% |
+| Posts | 4x | 16.92 / 42.5 | 15.44 / 39.8 | 17.58 / 30.0 | −3.8% | +42% |
+| Credit | 0.25x | 0.913 / 2.48 | 0.913 / 2.49 | 0.920 / 2.27 | −0.7% | +9% |
+| Credit | 0.5x | 1.134 / 3.87 | 1.133 / 3.87 | 1.166 / 2.68 | −2.8% | +45% |
+| Credit | 1x | 2.739 / 14.6 | 2.720 / 20.6 | 2.963 / 6.15 | −7.5% | +137% |
+| Credit | 2x | 10.11 / 32.7 | 10.03 / 42.2 | 11.41 / 23.1 | −11.4% | +42% |
+| Credit | 4x | 15.53 / 40.3 | 15.47 / 42.8 | 17.32 / 34.3 | −10.3% | +17% |
+
+(3x is in `summary.json`.) **Rule: not met.** The mean condition holds for
+posts (−13.5% at 0.5x, −18% at 1x) but not for credit (best −7.5% in
+0.25–1x), and P99 rises far past 10% at 1x on both. Shortest-first lowers the
+mean a little and holds the longest requests back: at λ = 500 tokens/s a
+14K-token uncached profile waits about 28 s before it outranks a fresh cache
+hit. `calibrated` spent 24.8 s in queue ordering over the sweep (`srjf`
+1.4 s), because it looks every waiting request up in the cache at each
+admission. The paper workloads never evict, so they barely test cache
+awareness; the TraceLab replay decides.
