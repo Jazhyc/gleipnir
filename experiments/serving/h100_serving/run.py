@@ -39,6 +39,8 @@ STEPS = ("stock", "fast", "fastkv")
 GIGATOKEN = "0.10.0"
 TOKENIZER_HOOK = ROOT / "experiments/release_serving/tokenizer_hook"
 FAST_CHUNK_TOKENS = 32768
+NATIVE_POSITIONS = 262144
+YARN_FACTOR = 4
 H100_WORKER = "gleipnir.serving.h100_worker.H100Worker"
 BACKEND_LINES = re.compile(
     r"(Using \S+(?: \S+)? GDN prefill kernel[^\n]*"
@@ -215,6 +217,35 @@ def condition(
     raise ValueError(f"unknown step {step}")
 
 
+def yarn_command(command: list[str], model_path: Path) -> list[str]:
+    """Qwen's static YaRN x4 over the native 262,144 positions (1,048,576).
+
+    Only the context limit and RoPE change. The checkpoint's own RoPE
+    parameters (mRoPE sections, partial rotary) are kept and extended, and
+    vLLM 0.31 wants the scaled limit as `max_position_embeddings`, as in
+    `experiments/b200_context_million`.
+    """
+    text = json.loads((model_path / "config.json").read_text())["text_config"]
+    rope = dict(text["rope_parameters"])
+    if rope.get("rope_type") != "default" or (
+        text["max_position_embeddings"] != NATIVE_POSITIONS
+    ):
+        raise ValueError("checkpoint RoPE contract changed")
+    rope.update(
+        rope_type="yarn",
+        factor=float(YARN_FACTOR),
+        original_max_position_embeddings=NATIVE_POSITIONS,
+    )
+    command = command.copy()
+    limit = NATIVE_POSITIONS * YARN_FACTOR
+    command[command.index("--max-model-len") + 1] = str(limit)
+    index = command.index("--hf-overrides") + 1
+    overrides = json.loads(command[index])
+    overrides["text_config"].update(rope_parameters=rope, max_position_embeddings=limit)
+    command[index] = json.dumps(overrides)
+    return command
+
+
 def receipts(out: Path, step: str) -> dict:
     """Load-time receipts; the fast step must show every layer it adds ran."""
     found = {
@@ -312,7 +343,13 @@ def summarize(out: Path, levels: tuple[int, ...], repeats: int) -> dict:
 
 
 def run(
-    model: str, step: str, session: str, repeats: int, evaluate: bool = False
+    model: str,
+    step: str,
+    session: str,
+    repeats: int,
+    evaluate: bool = False,
+    yarn: bool = False,
+    splits: tuple[str, ...] = (),
 ) -> Path:
     from gleipnir.data.monitoring import write_json
     from gleipnir.serving import bf16_launch
@@ -320,13 +357,16 @@ def run(
 
     if SETTINGS["port"] != PORT:
         raise ValueError("benchmark port changed")
-    out = OUT / session / f"{model}_{step}{'_quality' if evaluate else ''}"
+    suffix = ("_yarn" if yarn else "") + ("_quality" if evaluate else "")
+    out = OUT / session / f"{model}_{step}{suffix}"
     if out.exists():
         raise FileExistsError(out)
     out.mkdir(parents=True)
     write_json(out / "hardware.json", hardware())
     model_path = stage_model(model)
     command, extra = condition(model, step, model_path, out)
+    if yarn:
+        command = yarn_command(command, model_path)
     env = {**os.environ, **cache_env(), **cuda_env(dict(os.environ)), **extra}
     log = LOGS / session / f"{out.name}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -353,6 +393,9 @@ def run(
                     str(PORT),
                     "--output",
                     str(out / "quality.json"),
+                    "--rows",
+                    str(out / "rows"),
+                    *(["--splits", *splits] if splits else []),
                 ],
                 cwd=ROOT,
                 env={**os.environ, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT}"},
@@ -367,6 +410,7 @@ def run(
                 "model": model,
                 "step": step,
                 "evaluate": evaluate,
+                "yarn": yarn,
                 "command": command,
                 "extra_env": extra,
                 "cache_env": cache_env(),
@@ -399,11 +443,23 @@ def main() -> None:
     parser.add_argument(
         "--evaluate", action="store_true", help="score frozen ID/OOD, not timing"
     )
+    parser.add_argument(
+        "--yarn", action="store_true", help="static YaRN x4 to 1,048,576 tokens"
+    )
+    parser.add_argument("--splits", nargs="+", choices=("id", "ood"), default=[])
     args = parser.parse_args()
     if args.stage_only:
         print(stage_model(args.model), flush=True)
         return
-    out = run(args.model, args.step, args.session, args.repeats, args.evaluate)
+    out = run(
+        args.model,
+        args.step,
+        args.session,
+        args.repeats,
+        args.evaluate,
+        args.yarn,
+        tuple(args.splits),
+    )
     summary = json.loads((out / "summary.json").read_text())
     for level, values in summary["levels"].items():
         print(

@@ -31,6 +31,39 @@ python -m experiments.serving.h100_serving.run --model 4b --step stock --session
 Results go to `results/h100_serving/<session>/<model>_<step>/`, server logs to
 `logs/lambda/h100_serving/<session>/`.
 
+## YaRN by default (contract, 2026-12-09, before running)
+
+Question (user, 2026-12-09): can the stack serve 1,048,576-token contexts by
+default, that is with Qwen's static YaRN x4 always on, without hurting
+ranking quality? Static YaRN rescales every position, so short scores move
+too (B200 4B canary MAE 0.028; 27B leaderboard parity MAE 0.011–0.053,
+[finding](../../../docs/findings/evaluation/control_leaderboard_trajectory_mode.md#yarn)).
+The frozen ID set has never been scored with it.
+
+**Conditions.** The fast stack, scored on the frozen sets (`--evaluate`), with
+and without `--yarn`, on the same node in one session. `--yarn` changes only
+`--max-model-len` (32,768 to 1,048,576) and the RoPE override: the
+checkpoint's own parameters (mRoPE sections, partial rotary) with
+`rope_type: yarn`, factor 4 over 262,144 native positions, and the scaled
+`max_position_embeddings` vLLM 0.31 expects. Per-row scores are kept
+(`rows/<split>.jsonl`).
+
+**Scope.** ID for the 4B and the 27B (the user's question); OOD for the 4B
+only, as a diagnostic, because it is cheap and holds the longest inputs.
+
+**Rule.** For each model, compare YaRN with the matched native run on ID:
+macro AUROC and macro pAUROC@20 (the release metrics). The difference is
+minimal, and the stack may switch to YaRN by default, if neither metric drops
+by more than 0.01 for either model (the plan's FP8 rule). Score MAE,
+correlation and decisions flipped at 0.5 against the native run are
+reported beside it. Quality beyond 262,144 tokens stays unmeasured: nothing
+was trained there.
+
+```bash
+experiments/serving/h100_serving/driver.sh yarn01 \
+    "4b:fast:evaluate 4b:fast:evaluate:yarn 27b:fast:evaluate:id 27b:fast:evaluate:yarn:id"
+```
+
 ## Run log
 
 **`base01`, stock vLLM 0.31 BF16 (rung 0), 2026-12-08.** H100 80GB HBM3

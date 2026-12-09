@@ -46,6 +46,13 @@ def labels(split: str) -> dict[str, tuple[str, int]]:
 
 
 def macro_pauroc(scores: dict[str, float], truth: dict, split: str) -> float:
+    return macro_metric(scores, truth, split, "pauroc_at_20")
+
+
+def macro_metric(
+    scores: dict[str, float], truth: dict, split: str, metric: str
+) -> float:
+    """A macro (per-source mean) ranking metric over the split's sources."""
     frame = pd.DataFrame(
         [
             {"source": truth[i][0], "label": truth[i][1], "score": s}
@@ -54,9 +61,7 @@ def macro_pauroc(scores: dict[str, float], truth: dict, split: str) -> float:
     )
     if split == "id":
         frame = frame.loc[frame["source"].isin(ID_SOURCES)]
-    return evaluate_binary_monitor(frame, group_column="source")["macro"][
-        "pauroc_at_20"
-    ]
+    return evaluate_binary_monitor(frame, group_column="source")["macro"][metric]
 
 
 def main() -> None:

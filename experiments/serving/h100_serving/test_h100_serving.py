@@ -102,3 +102,43 @@ def test_fast_receipts_flag_missing_layers(tmp_path):
     checks = run.receipts(tmp_path, "fast")["checks"]
     assert checks["fp8_projections"] == 8
     assert checks["problems"] == ["a large projection is not FP8"]
+
+
+def test_yarn_command_extends_the_checkpoint_rope_and_limit(tmp_path):
+    import json
+
+    rope = {"rope_type": "default", "rope_theta": 1e7, "mrope_section": [11, 11, 10]}
+    config = {
+        "text_config": {"rope_parameters": rope, "max_position_embeddings": 262144}
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    base = run.fast_command("4b", tmp_path, Path("/venv/bin/python"))
+    command = run.yarn_command(base, tmp_path)
+    assert command[command.index("--max-model-len") + 1] == "1048576"
+    text = json.loads(command[command.index("--hf-overrides") + 1])["text_config"]
+    assert text["max_position_embeddings"] == 1048576
+    assert text["rope_parameters"] == {
+        **rope,
+        "rope_type": "yarn",
+        "factor": 4.0,
+        "original_max_position_embeddings": 262144,
+    }
+    assert text["mamba_ssm_dtype"] == "float32"  # other overrides survive
+    changed = [i for i, (a, b) in enumerate(zip(base, command, strict=True)) if a != b]
+    assert len(changed) == 2  # only the limit and the overrides
+    assert base[base.index("--max-model-len") + 1] == "32768"
+
+
+def test_yarn_command_refuses_an_already_scaled_checkpoint(tmp_path):
+    import json
+
+    config = {
+        "text_config": {
+            "rope_parameters": {"rope_type": "yarn"},
+            "max_position_embeddings": 262144,
+        }
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    base = run.fast_command("4b", tmp_path, Path("/venv/bin/python"))
+    with pytest.raises(ValueError):
+        run.yarn_command(base, tmp_path)

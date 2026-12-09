@@ -22,8 +22,14 @@ import httpx
 import numpy as np
 
 from experiments.release_serving.targets import ROOT, TARGETS
-from experiments.release_serving.validate import BATCH_ROWS, labels, macro_pauroc, rows
-from gleipnir.data.monitoring import read_rows, write_json
+from experiments.release_serving.validate import (
+    BATCH_ROWS,
+    labels,
+    macro_metric,
+    macro_pauroc,
+    rows,
+)
+from gleipnir.data.monitoring import read_rows, write_json, write_rows
 
 CLASSIFIER = {
     "classifier_from_token": ["0", "1"],
@@ -104,6 +110,9 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--splits", nargs="+", choices=("id", "ood"))
+    parser.add_argument(
+        "--rows", type=Path, help="directory for per-row scores (<split>.jsonl)"
+    )
     args = parser.parse_args()
     target = TARGETS[args.model]
     report = {
@@ -122,6 +131,9 @@ def main() -> None:
                 classify(workload[start : start + BATCH_ROWS], args.port)
             )
         seconds = time.perf_counter() - started
+        if args.rows:
+            args.rows.mkdir(parents=True, exist_ok=True)
+            write_rows(args.rows / f"{split}.jsonl", scored)
         new = {r["id"]: r["score"] for r in scored}
         recorded = {
             r["id"]: float(r["score"])
@@ -137,6 +149,8 @@ def main() -> None:
             "correlation": float(np.corrcoef(a, b)[0, 1]),
             "pauroc_at_20": macro_pauroc(new, truth, split),
             "recorded_bf16_pauroc_at_20": macro_pauroc(recorded, truth, split),
+            "auroc": macro_metric(new, truth, split, "auroc"),
+            "recorded_bf16_auroc": macro_metric(recorded, truth, split, "auroc"),
             "prompt_tokens_per_second": sum(r["prompt_tokens"] for r in workload)
             / seconds,
         }
