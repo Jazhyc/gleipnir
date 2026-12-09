@@ -123,8 +123,14 @@ them.
   cheaper per token.
 - **Admission scheduling:** PrefillOnly's cache-aware shortest-job-first
   admission against FCFS, with prefix caching and one request at a time, on
-  the paper's two workloads on a Lambda H100
-  ([experiment](../experiments/serving/prefill_scheduling/README.md)).
+  a Lambda H100 ([experiment](../experiments/serving/prefill_scheduling/README.md)).
+  On the paper's workloads it cut mean latency up to 18% but raised P99
+  1.4–2.8x near capacity (rule not met); the TraceLab agent-session replay
+  at a 1M context decides.
+- **YaRN by default:** static YaRN x4 left frozen-ID AUROC within 0.0003
+  for both models on the H100 stack; a
+  [plan](plans/yarn_default_context.md) makes 1M tokens the image default,
+  to ship with the scheduling result.
 
 ## Open items
 
