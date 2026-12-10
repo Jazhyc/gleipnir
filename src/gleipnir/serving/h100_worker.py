@@ -8,7 +8,8 @@ state is read from a flag the GDN metadata builder sets from CPU tensors, so
 it works with vLLM's V2 model runner, which keeps no per-step batch on the
 runner. It writes a receipt to
 `GLEIPNIR_H100_RECEIPT`: the GDN prefill backend, the quantization method of
-every large projection, and whether the lean path has run.
+every large projection, the GEMM kernel of each FP8 one, and whether the lean
+path has run.
 
 The FP8 recipe (`gleipnir.serving.h100_server.FP8_TARGETS`) is applied by
 vLLM's own online quantization; this worker only records its coverage.
@@ -116,15 +117,20 @@ class H100Worker(Worker):
 
         gdn_fast.install(layers, fresh)
         methods = Counter()
+        kernels = Counter()
         for name, module in model.named_modules():
             kind = projection_kind(name)
             if kind is not None:
                 methods[f"{kind}:{type(module.quant_method).__name__}"] += 1
+                linear = getattr(module.quant_method, "fp8_linear", None)
+                if linear is not None:
+                    kernels[type(linear).__name__] += 1
         self.h100_receipt = {
             "worker_pid": os.getpid(),
             "gdn_layers": len(layers),
             "gdn_prefill_backend": "flashinfer",
             "projection_methods": dict(sorted(methods.items())),
+            "fp8_kernels": dict(sorted(kernels.items())),
             "lean_gdn_calls": 0,
             "fresh_branch_seen": False,
         }

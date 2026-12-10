@@ -631,6 +631,19 @@ from the case list, and the 27B auto case checks it launches and reloads.
   projections: [finding](../../docs/findings/serving/h100_fp8_warm_start_race.md).
   rc2 is not pushed; the instance was terminated after the results were
   copied to the Storage Box.
+- `h100race02`–`08` (campaign `race-h100`, us-southeast-1, user request):
+  bisection of that race with an 8-prompt probe (`h100race02/scripts`). FP8
+  on attention, GDN or MLP `down_proj` alone was exact over cold + 3 warm
+  starts; FP8 on MLP `gate_up_proj` alone drifted in 3 of 3. Parameter
+  checksums after load and warmup were identical across runs, so weights are
+  not at fault. Disabling vLLM's `CutlassFP8ScaledMMLinearKernel` (torch
+  rowwise `_scaled_mm` instead) was exact in 4 of 4 and as fast (200K
+  prefill 29.6 s vs 29.9 s; BF16 weights 34.5 s). The server now disables it
+  (`gleipnir.serving.h100_server`); with the edited sources mounted into rc2,
+  the baked CUTLASS-era caches were recompiled (66.5 s) and a fresh volume
+  gave cold + 5 warm starts with identical probe and smoke scores (new smoke
+  reference 0.518555 / 0.443329, extended 0.451253). Instance terminated
+  after the results were copied to the Storage Box.
 
 ## Deferred image features
 

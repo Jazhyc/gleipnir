@@ -142,10 +142,12 @@ them.
 
 ## Open items
 
-- The 27B on H100 drifts run to run when it starts with warm compile caches: a
-  race in vLLM's online FP8 projections
-  ([finding](findings/serving/h100_fp8_warm_start_race.md)). Fix it before
-  shipping 27B caches in 1.3, and recheck warm-cache H100 27B quality numbers.
+- The 27B on H100 drifted run to run when it started with warm compile
+  caches: vLLM's CUTLASS FP8 GEMM races on the MLP gate_up projection
+  ([finding](findings/serving/h100_fp8_warm_start_race.md)). The server now
+  uses torch's rowwise FP8 GEMM (exact across warm starts, same speed). Still
+  to do: rebuild the 1.3 image and recapture its caches with the fix, rerun
+  the 27B H100 ID parity and serving benchmark on the new kernel.
 - Build a new `gleipnir-serve` image from the promoted stack.
 - Released adapters never adapted the Gated DeltaNet projections. Include them,
   or ablate them, in future training.

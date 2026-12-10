@@ -2,11 +2,12 @@
 
 The stock pooling recipe (`experiments/release_serving/stock_vllm.py`) plus:
 FP8 per-channel projections through vLLM's online quantization
-(`gleipnir.serving.h100_server.FP8_TARGETS`), the lean GDN prefill host path
-(`gleipnir.serving.h100_worker.H100Worker`), Gigatoken tokenization, CUDA
-graphs to 4,096 (4B) / 2,048 (27B) tokens and 32,768-token chunks, with BF16
-FA3 attention. Measured in `experiments/serving/h100_serving`; the release
-image serves it on an H100 (`experiments/release_serving/serve.py`).
+(`gleipnir.serving.h100_server.FP8_TARGETS`, on torch's rowwise FP8 GEMM), the
+lean GDN prefill host path (`gleipnir.serving.h100_worker.H100Worker`),
+Gigatoken tokenization, CUDA graphs to 4,096 (4B) / 2,048 (27B) tokens and
+32,768-token chunks, with BF16 FA3 attention. Measured in
+`experiments/serving/h100_serving`; the release image serves it on an H100
+(`experiments/release_serving/serve.py`).
 
 Callers pass the stock command, so the recipe stays defined in one place.
 """
@@ -98,8 +99,11 @@ def yarn_command(command: list[str], model_path: Path) -> list[str]:
 
 def receipt_problems(h100: dict, tokenizer: dict) -> tuple[int, list[str]]:
     """FP8 projection count and what the stack's load receipts show missing."""
+    from gleipnir.serving.h100_server import FP8_KERNEL
+
     methods = h100.get("projection_methods", {})
     fp8 = sum(n for k, n in methods.items() if k.endswith("Fp8PtpcOnlineLinearMethod"))
+    kernels = h100.get("fp8_kernels", {})
     gates = sum(n for k, n in methods.items() if ":in_proj_ba:" in k)
     problems = [
         message
@@ -108,6 +112,10 @@ def receipt_problems(h100: dict, tokenizer: dict) -> tuple[int, list[str]]:
             (not h100.get("fresh_branch_seen"), "fresh GDN branch never ran"),
             (tokenizer.get("native", 0) < 1, "Gigatoken never tokenized"),
             (fp8 != sum(methods.values()) - gates, "a large projection is not FP8"),
+            (
+                fp8 > 0 and kernels != {FP8_KERNEL: fp8},
+                f"FP8 projections not all on {FP8_KERNEL}: {kernels}",
+            ),
         )
         if failed
     ]

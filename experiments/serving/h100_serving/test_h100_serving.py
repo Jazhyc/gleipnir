@@ -95,6 +95,7 @@ def test_fast_receipts_flag_missing_layers(tmp_path):
                     "gdn:in_proj_ba:UnquantizedLinearMethod": 24,
                     "mlp:down_proj:UnquantizedLinearMethod": 32,
                 },
+                "fp8_kernels": {"ChannelWiseTorchFP8ScaledMMLinearKernel": 8},
             }
         )
     )
@@ -102,6 +103,39 @@ def test_fast_receipts_flag_missing_layers(tmp_path):
     checks = run.receipts(tmp_path, "fast")["checks"]
     assert checks["fp8_projections"] == 8
     assert checks["problems"] == ["a large projection is not FP8"]
+
+
+def test_fast_receipts_flag_the_racing_cutlass_kernel():
+    from gleipnir.serving.h100_stack import receipt_problems
+
+    h100 = {
+        "lean_gdn_calls": 1,
+        "fresh_branch_seen": True,
+        "projection_methods": {"mlp:gate_up_proj:Fp8PtpcOnlineLinearMethod": 2},
+        "fp8_kernels": {
+            "ChannelWiseTorchFP8ScaledMMLinearKernel": 1,
+            "CutlassFP8ScaledMMLinearKernel": 1,
+        },
+    }
+    fp8, problems = receipt_problems(h100, {"native": 1})
+    assert fp8 == 2
+    assert len(problems) == 1 and "ChannelWiseTorch" in problems[0]
+    h100["fp8_kernels"] = {"ChannelWiseTorchFP8ScaledMMLinearKernel": 2}
+    assert receipt_problems(h100, {"native": 1}) == (2, [])
+
+
+def test_server_disables_the_racing_kernel_and_keeps_others():
+    from gleipnir.serving.h100_server import disable_racing_kernel
+
+    env = {"VLLM_DISABLED_KERNELS": "MarlinFP8ScaledMMLinearKernel"}
+    disable_racing_kernel(env)
+    disable_racing_kernel(env)
+    assert env["VLLM_DISABLED_KERNELS"] == (
+        "MarlinFP8ScaledMMLinearKernel,CutlassFP8ScaledMMLinearKernel"
+    )
+    empty = {}
+    disable_racing_kernel(empty)
+    assert empty["VLLM_DISABLED_KERNELS"] == "CutlassFP8ScaledMMLinearKernel"
 
 
 def test_yarn_command_extends_the_checkpoint_rope_and_limit(tmp_path):
