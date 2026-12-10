@@ -221,12 +221,14 @@ models.
 
 **Arm.** 150 GiB of host memory (of the host's 221 GB), about 4.9M tokens
 at the 4B's 32.9 KB per token; the server log's tier size is recorded.
-`fcfs` and `calibrated` (unchanged: it counts GPU hits only), BF16 KV cache,
-the TraceLab replay at 8, 16 and 32 sessions, seeds 0, 1 and 2, otherwise as
-`s03` (session `s05`). Each pass starts with both tiers empty. Each policy is
-compared with itself in `s03`, which replays the same windows.
+`calibrated` only (unchanged: it counts GPU hits only; the user dropped the
+`fcfs` arm before the runs, 2026-12-10, since `calibrated` is the adopted
+scheduler), BF16 KV cache, the TraceLab replay at 8, 16 and 32 sessions,
+seeds 0, 1 and 2, otherwise as `s03` (session `s05`). Each pass starts with
+both tiers empty. It is compared with `calibrated` in `s03`, which replays
+the same windows.
 
-**Reported.** The tier size; per policy and level, averaged over seeds:
+**Reported.** The tier size; per level, averaged over seeds:
 completed requests, mean, P99, P99.9 and maximum latency, requests over
 60 s, the GPU hit rate and the host hit rate (offload-tier tokens over all
 prompt tokens); skipped tail stores.
@@ -234,10 +236,7 @@ prompt tokens); skipped tail stores.
 **Reading.** Offloading moves the cliff if, for `calibrated` at 32 sessions
 averaged over seeds, mean latency falls by at least 25% against `s03` and
 more requests complete, without raising mean latency at 8 or 16 sessions by
-more than 10%. The same test is reported for `fcfs`, and `calibrated`
-against `fcfs` under offloading by the selection rule's three conditions,
-for information (the scheduler is already adopted). An engine crash fails
-the arm. Adopting offloading in the image is the user's decision; a
+more than 10%. An engine crash fails the arm. Adopting offloading in the image is the user's decision; a
 `calibrated` cost that prices host hits at their copy time comes after, and
 only if offloading helps.
 
@@ -256,7 +255,7 @@ experiments/serving/prefill_scheduling/driver.sh s03 "4b:calibrated 4b:srjf 4b:f
 experiments/serving/prefill_scheduling/driver.sh s04 "4b:calibrated" \
     --workloads tracelab --seeds 0 1 2 --concurrency 16 32 \
     --max-model-len 1048576 --kv-cache-dtype fp8
-experiments/serving/prefill_scheduling/driver.sh s05 "4b:calibrated 4b:fcfs" \
+experiments/serving/prefill_scheduling/driver.sh s05 "4b:calibrated" \
     --workloads tracelab --seeds 0 1 2 --concurrency 8 16 32 \
     --max-model-len 1048576 --offload-gib 150
 ```
