@@ -37,6 +37,9 @@ from experiments.release_serving.targets import ROOT
 PORT = 8000
 STATE = Path("/tmp/gleipnir-release")
 LENGTHS = ["200000", "512000", "1000000"]
+# Rebuilds that copy validated runtime trees unchanged (user, 2026-12-10): the
+# 200K prompt with exact score identity; release and B200 checks keep LENGTHS.
+REBUILD_LENGTHS = ["200000"]
 FP8_PROJECTIONS = {"4b": 128, "27b": 256}
 BURST = (40, 4000, 400, 20000, 2000, 80)  # smoke lines per request, mixed lengths
 REFUSE_SECONDS = 1200  # the image entrypoint verifies the weights first
@@ -56,7 +59,9 @@ class Case:
     receipts: dict = field(default_factory=dict)
 
 
-def cases(offload_gib: float, too_big_gib: float) -> list[Case]:
+def cases(
+    offload_gib: float, too_big_gib: float, lengths: list[str] = LENGTHS
+) -> list[Case]:
     tier = f"{offload_gib:g}"
     return [
         Case(
@@ -71,7 +76,7 @@ def cases(offload_gib: float, too_big_gib: float) -> list[Case]:
             ("--prefix-caching", "--kv-offload-gib", f"{too_big_gib:g}"),
             refuse="/dev/shm",
         ),
-        Case("4b_default", "4b", smoke=("--long-tokens", *LENGTHS)),
+        Case("4b_default", "4b", smoke=("--long-tokens", *lengths)),
         Case(
             "4b_calibrated_offload",
             "4b",
@@ -79,7 +84,7 @@ def cases(offload_gib: float, too_big_gib: float) -> list[Case]:
             ("--prefix-caching", "--offload"),
             burst=True,
         ),
-        Case("27b_default", "27b", smoke=("--long-tokens", *LENGTHS)),
+        Case("27b_default", "27b", smoke=("--long-tokens", *lengths)),
         Case(
             "27b_calibrated",
             "27b",
@@ -395,6 +400,11 @@ def main() -> None:
         help="run the `--kv-offload-gib auto` cases instead of the frozen set",
     )
     parser.add_argument("--shm-gib", type=int, default=200, help="--shm-size, auto")
+    parser.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="200K prompts only, for rebuilds of unchanged runtime trees",
+    )
     args = parser.parse_args()
     out = ROOT / "results/release_serving" / args.session
     logs = ROOT / "logs" / args.platform / "release_serving" / args.session
@@ -405,7 +415,8 @@ def main() -> None:
         (state / model).mkdir(parents=True, exist_ok=True)
     machine = host()
     (out / "host.json").write_text(json.dumps(machine, indent=2) + "\n")
-    selected = cases(args.offload_gib, machine["shm_free_gib"] + 16)
+    lengths = REBUILD_LENGTHS if args.rebuild else LENGTHS
+    selected = cases(args.offload_gib, machine["shm_free_gib"] + 16, lengths)
     if args.auto_cases:
         selected = auto_cases(args.docker is not None, args.shm_gib)
     elif args.docker:

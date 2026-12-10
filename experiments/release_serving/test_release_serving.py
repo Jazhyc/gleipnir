@@ -422,3 +422,15 @@ def test_auto_offload_leaves_the_reserve_and_respects_shm(
         serve.auto_offload_gib(meminfo=meminfo)
     assert serve.parse_offload("auto") == "auto"
     assert serve.parse_offload("64") == 64.0
+
+
+def test_rebuild_checks_keep_only_the_200k_prompt():
+    from experiments.release_serving.image import h100_check
+
+    def lengths(case_list):
+        return {c.name: c.smoke for c in case_list if c.name.endswith("_default")}
+
+    full = lengths(h100_check.cases(64.0, 300.0))
+    rebuild = lengths(h100_check.cases(64.0, 300.0, h100_check.REBUILD_LENGTHS))
+    assert all(s[-3:] == ("200000", "512000", "1000000") for s in full.values())
+    assert all(s == ("--long-tokens", "200000") for s in rebuild.values())
