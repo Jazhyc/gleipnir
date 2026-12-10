@@ -221,24 +221,29 @@ models.
 
 **Arm.** 150 GiB of host memory (of the host's 221 GB), about 4.9M tokens
 at the 4B's 32.9 KB per token; the server log's tier size is recorded.
-`calibrated` only (unchanged: it counts GPU hits only; the user dropped the
-`fcfs` arm before the runs, 2026-12-10, since `calibrated` is the adopted
-scheduler), BF16 KV cache, the TraceLab replay at 8, 16 and 32 sessions,
-seeds 0, 1 and 2, otherwise as `s03` (session `s05`). Each pass starts with
+`calibrated` only (the user dropped the `fcfs` arm before the runs,
+2026-12-10, since `calibrated` is the adopted scheduler), with a host-aware
+cost the user asked for before the runs: GPU hits cost nothing, tokens in
+the host tier beyond them cost 0.05 of a recomputed token
+(`GLEIPNIR_SCHEDULER_HOST_COST`; copying 32.9 KB per token at 25-50 GB/s is
+about 20-50x cheaper than recomputing at about 33K tokens/s), the rest cost
+one, minus 500 tokens/s of waiting as before. The lookup reads the host
+tier's index without changing it. BF16 KV cache, the TraceLab replay at
+8, 16 and 32 sessions, seeds 0, 1 and 2, otherwise as `s03` (session `s05`). Each pass starts with
 both tiers empty. It is compared with `calibrated` in `s03`, which replays
 the same windows.
 
 **Reported.** The tier size; per level, averaged over seeds:
 completed requests, mean, P99, P99.9 and maximum latency, requests over
 60 s, the GPU hit rate and the host hit rate (offload-tier tokens over all
-prompt tokens); skipped tail stores.
+prompt tokens); skipped tail stores; how often the scheduler found host
+tokens to price.
 
 **Reading.** Offloading moves the cliff if, for `calibrated` at 32 sessions
 averaged over seeds, mean latency falls by at least 25% against `s03` and
 more requests complete, without raising mean latency at 8 or 16 sessions by
-more than 10%. An engine crash fails the arm. Adopting offloading in the image is the user's decision; a
-`calibrated` cost that prices host hits at their copy time comes after, and
-only if offloading helps.
+more than 10%. An engine crash fails the arm. Offloading and the host-aware
+cost are tested together, so a gain is credited to both; adopting them in the image is the user's decision.
 
 ## Running
 

@@ -48,6 +48,7 @@ REUSE = (
 )  # must hit the prefix cache
 WARM_ROWS = 20
 LAMBDA = 500.0
+HOST_COST = 0.05  # a host-tier token against a recomputed one (offload runs)
 MAX_MODEL_LEN = 65536
 TRACELAB = "tracelab"
 CONCURRENCY = (4, 8, 16, 32)  # active TraceLab sessions per pass
@@ -119,6 +120,8 @@ def server_env(out: Path, policy: str, offload: bool = False) -> dict[str, str]:
         env["GLEIPNIR_SCHEDULER_POLICY"] = policy
         env["GLEIPNIR_SCHEDULER_LAMBDA"] = str(LAMBDA)
         env["GLEIPNIR_SCHEDULER_RECEIPT"] = str(out / "scheduler.json")
+        if offload:
+            env["GLEIPNIR_SCHEDULER_HOST_COST"] = str(HOST_COST)
     return env
 
 
@@ -574,6 +577,8 @@ def run(
             found["scheduler"] = scheduler
             if scheduler.get("policy") != policy or scheduler.get("orderings", 0) < 1:
                 problems.append("custom scheduler never reordered the queue")
+            if offload_gib and not scheduler.get("host_tier"):
+                problems.append("the scheduler did not price the offload tier")
         for name in set(REUSE) & set(workloads):
             # Caching must be on; one overloaded pass may thrash to no hits.
             hits = [s for k, s in summaries.items() if k.startswith(name)]

@@ -75,3 +75,44 @@ def test_settings_validate_policy_and_lambda(scheduler):
         scheduler.settings({"GLEIPNIR_SCHEDULER_POLICY": "fcfs"})
     with pytest.raises(ValueError, match="LAMBDA"):
         scheduler.settings({"GLEIPNIR_SCHEDULER_LAMBDA": "-1"})
+
+
+def chunked(tokens, hashes):
+    return SimpleNamespace(
+        num_tokens=tokens, block_hashes=[bytes([i]) for i in range(hashes)]
+    )
+
+
+def test_host_hits_count_consecutive_offloaded_chunks(scheduler):
+    # 10 chunks of 528 tokens; GPU holds 2, the host holds chunks 2-5.
+    req = chunked(5_300, 10)
+    host = {bytes([i]) for i in range(2, 6)}
+    found = scheduler.host_hit_tokens(req, 1_056, host.__contains__, bytes, 528, 1)
+    assert found == 4 * 528
+    # A gap ends the run; nothing past the GPU hits means no host tokens.
+    assert scheduler.host_hit_tokens(req, 0, host.__contains__, bytes, 528, 1) == 0
+    # The last prompt token is always recomputed.
+    full = chunked(5_280, 10)
+    every = {bytes([i]) for i in range(10)}
+    tail = scheduler.host_hit_tokens(full, 0, every.__contains__, bytes, 528, 1)
+    assert tail == 5_279
+
+
+def test_host_hits_discounted_in_the_calibrated_cost(scheduler):
+    # A 400K host hit should outrank a 30K-token cold request at r = 0.05.
+    queue = [request("cold", 30_000, 0.0), request("host", 400_000, 1.0)]
+    saved = {"cold": 0, "host": 0.95 * 399_000}
+    order = scheduler.ordered(queue, lambda r: saved[r.name], 1.0, "calibrated", 0.0)
+    assert names(order) == ["host", "cold"]
+
+
+def test_host_cost_is_a_fraction(scheduler):
+    assert scheduler.host_cost({}) == scheduler.DEFAULT_HOST_COST
+    assert scheduler.host_cost({"GLEIPNIR_SCHEDULER_HOST_COST": "0.1"}) == 0.1
+    with pytest.raises(ValueError):
+        scheduler.host_cost({"GLEIPNIR_SCHEDULER_HOST_COST": "2"})
+
+
+def test_no_offload_connector_means_no_host_tier(scheduler):
+    assert scheduler.host_lookup(None) is None
+    assert scheduler.host_lookup(SimpleNamespace(connector_scheduler=None)) is None
