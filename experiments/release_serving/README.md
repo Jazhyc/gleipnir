@@ -453,6 +453,50 @@ were ready after 230 s (4B) and 150 s (27B), downloads included. The
 cluster's default `.venv` (vLLM 0.24) returned NaN logits with this recipe
 (job 33132534).
 
+## Next image: H100 validation (frozen 2026-12-10, before its run)
+
+The [plan](../../docs/plans/yarn_default_context.md)'s H100 part, run first
+at the user's request (2026-12-10). `serve.py` now detects an
+`NVIDIA H100 80GB HBM3` and serves the H100 stack
+([`gleipnir.serving.h100_stack`](../../src/gleipnir/serving/h100_stack.py)):
+static YaRN x4 to 1,048,576 tokens (`--native-rope`: at most 262,144), the
+27B with an FP8 KV cache, `/v1/monitor/score` as on the B200, and, with
+`--prefix-caching`, `--scheduler calibrated` (one request at a time) and
+`--kv-offload-gib N` (4B only; refused before the model loads if `/dev/shm`
+or available memory is short). The B200 path is unchanged until its own
+session.
+
+**Quality is not rerun.** Unit tests show the image's H100 commands
+reproduce, flag for flag, the commands of `s05` (4B, `calibrated`, 150 GiB
+tier), `yarn02` (4B YaRN) and `kv27` (27B YaRN, FP8 KV), whose quality
+checks passed.
+
+**Cases** (`image/h100_check.py`; each starts the server, runs
+`image/smoke.py`, checks receipts, stops it). Pass conditions:
+
+- `4b_default`, `27b_default`: ready; finite scores at about 200K, 512K and
+  1M tokens with the expected token counts; every large projection FP8 (128
+  / 256), the lean GDN path and Gigatoken ran; YaRN to 1,048,576 tokens.
+- `4b_calibrated_offload` (64 GiB tier), `27b_calibrated`: as above at 200K,
+  plus prefix-cache hits; a burst of six mixed-length requests is reordered
+  (scheduler receipt: `calibrated`, one at a time, at least one ordering, a
+  host tier only with offload). With offload: clearing only the GPU cache and
+  scoring the extended prompt again gives host-tier hits and a score within
+  0.02 of the GPU-cached one (the prefix-caching canary's limit).
+- Refusals, which must exit with the named message before any server start:
+  offload without `--prefix-caching`, offload for the 27B, and a tier larger
+  than `/dev/shm`.
+
+**Phases.** (1) From the checkout with the locked environment. (2) In image
+1.2's runtime: its entrypoint, with this checkout mounted over
+`/workspace/gleipnir`, `--ipc=host`, plus a launch without it, which must
+refuse an 8 GiB tier with the `--ipc=host` hint (Docker's 64 MB
+`/dev/shm`). Phase 2 tells the build what 1.2's runtime lacks on SM90 (for
+example a CUDA 13 compiler for JIT builds); a failure there is recorded for
+the build, not a failed code path. Host RAM and default `/dev/shm` are
+recorded. One Lambda `gpu_1x_h100_sxm5`, terminated after the results are
+pulled.
+
 ## Deferred image features
 
 - **Optional persistent compile-cache mount**, mirroring

@@ -278,3 +278,108 @@ def test_tmp_layer_makes_tmp_world_writable_and_sticky(tmp_path: Path) -> None:
         "ghcr.io/jazhyc/gleipnir-serve:1.2-rc2",
         "ghcr.io/jazhyc/gleipnir-serve:1.2-rc2-zstd",
     }
+
+
+H100_RECORDED = {
+    # (case, recorded H100 run whose command the image must reproduce)
+    "s05": "results/prefill_scheduling/s05/4b_calibrated_offload150g/summary.json",
+    "yarn02": "results/h100_serving/yarn02/4b_fast_yarn_quality/summary.json",
+    "kv27": "results/h100_serving/kv27/27b_fastkv_yarn_quality/summary.json",
+}
+
+
+def flags(command: list[str]) -> tuple[list[str], dict[str, str | None]]:
+    """Positional arguments and flag values, ignoring flag order."""
+    positional, values, index = [], {}, 0
+    while index < len(command):
+        token = command[index]
+        if token.startswith("--"):
+            following = command[index + 1] if index + 1 < len(command) else "--"
+            values[token] = None if following.startswith("--") else following
+            index += 1 if following.startswith("--") else 2
+        else:
+            positional.append(token)
+            index += 1
+    return positional, values
+
+
+def native_checkpoint(recorded: list[str], directory: Path) -> Path:
+    """A config.json with the checkpoint's native RoPE, read back from YaRN."""
+    overrides = json.loads(recorded[recorded.index("--hf-overrides") + 1])
+    rope = dict(overrides["text_config"]["rope_parameters"])
+    for key in ("factor", "original_max_position_embeddings"):
+        rope.pop(key)
+    rope["rope_type"] = "default"
+    text = {"rope_parameters": rope, "max_position_embeddings": 262144}
+    directory.mkdir()
+    (directory / "config.json").write_text(json.dumps({"text_config": text}))
+    return directory
+
+
+@pytest.mark.parametrize(
+    ("run", "model", "options"),
+    [
+        ("s05", "4b", {"prefix_caching": True, "scheduler": "calibrated",
+                       "offload_gib": 150.0, "limit": 1048576}),
+        ("yarn02", "4b", {"limit": 32768}),
+        ("kv27", "27b", {"limit": 32768}),
+    ],
+)  # fmt: skip
+def test_h100_path_reproduces_the_recorded_h100_commands(
+    run: str, model: str, options: dict, tmp_path: Path, monkeypatch
+) -> None:
+    from experiments.release_serving import serve
+    from experiments.release_serving.targets import Target
+
+    summary = ROOT / H100_RECORDED[run]
+    if not summary.is_file():
+        pytest.skip("recorded H100 results are not mounted")
+    recorded = json.loads(summary.read_text())["command"]
+    checkpoint = native_checkpoint(recorded, tmp_path / "model")
+    monkeypatch.setattr(Target, "merged_path", property(lambda _: checkpoint))
+    monkeypatch.setattr(serve, "STATE", tmp_path / "state")
+    monkeypatch.setattr(serve, "check_offload_memory", lambda gib: None)
+    command, env = serve.prepare_h100(
+        TARGETS[model], "127.0.0.1", 8010, environ={"PYTHONPATH": "x"}, **options
+    )
+    got, want = flags(command[1:]), flags(recorded[1:])
+    # `-m gleipnir.serving.h100_server serve <model path>`; only the path differs
+    assert got[0][:3] == want[0][:3] and len(got[0]) == len(want[0]) == 4
+    assert got[1] == want[1]
+    if options.get("scheduler"):
+        assert env["GLEIPNIR_SCHEDULER_POLICY"] == "calibrated"
+        assert env["GLEIPNIR_SCHEDULER_LAMBDA"] == "500.0"
+
+
+def test_h100_options_refuse_unvalidated_combinations(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from experiments.release_serving import serve
+
+    monkeypatch.setattr(serve, "STATE", tmp_path)
+    for model, options, message in (
+        ("4b", {"offload_gib": 8.0}, "need --prefix-caching"),
+        ("4b", {"scheduler": "calibrated"}, "need --prefix-caching"),
+        ("27b", {"prefix_caching": True, "offload_gib": 8.0}, "validated for"),
+        ("4b", {"limit": 1048577}, "context limit"),
+        ("4b", {"limit": 262145, "native_rope": True}, "context limit"),
+    ):
+        with pytest.raises(SystemExit, match=message):
+            serve.prepare_h100(TARGETS[model], "0.0.0.0", 8000, environ={}, **options)
+
+
+def test_offload_memory_check_names_the_docker_fix(tmp_path: Path, monkeypatch) -> None:
+    from collections import namedtuple
+
+    from experiments.release_serving import serve
+
+    usage = namedtuple("usage", "total used free")
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemTotal: {200 << 20} kB\nMemAvailable: {100 << 20} kB\n")
+    monkeypatch.setattr(serve.shutil, "disk_usage", lambda _: usage(0, 0, 64 << 20))
+    with pytest.raises(SystemExit, match="--ipc=host"):
+        serve.check_offload_memory(8.0, meminfo=meminfo)
+    monkeypatch.setattr(serve.shutil, "disk_usage", lambda _: usage(0, 0, 150 << 30))
+    with pytest.raises(SystemExit, match="available host memory"):
+        serve.check_offload_memory(120.0, meminfo=meminfo)
+    serve.check_offload_memory(64.0, meminfo=meminfo)

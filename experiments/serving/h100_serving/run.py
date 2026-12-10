@@ -25,6 +25,8 @@ import time
 from pathlib import Path
 
 from gleipnir.repository import repo_root
+from gleipnir.serving import h100_stack
+from gleipnir.serving.h100_stack import yarn_command  # noqa: F401 (callers use it here)
 
 ROOT = repo_root(__file__)
 FS = Path(os.environ.get("GLEIPNIR_H100_FS", "/lambda/nfs/gleipnir-h100"))
@@ -38,10 +40,10 @@ REPEATS = 3
 STEPS = ("stock", "fast", "fastkv")
 GIGATOKEN = "0.10.0"
 TOKENIZER_HOOK = ROOT / "experiments/release_serving/tokenizer_hook"
-FAST_CHUNK_TOKENS = 32768
-NATIVE_POSITIONS = 262144
-YARN_FACTOR = 4
-H100_WORKER = "gleipnir.serving.h100_worker.H100Worker"
+FAST_CHUNK_TOKENS = h100_stack.CHUNK_TOKENS
+NATIVE_POSITIONS = h100_stack.NATIVE_POSITIONS
+YARN_FACTOR = h100_stack.YARN_FACTOR
+H100_WORKER = h100_stack.WORKER
 BACKEND_LINES = re.compile(
     r"(Using \S+(?: \S+)? GDN prefill kernel[^\n]*"
     r"|Using \S+ attention backend[^\n]*"
@@ -129,42 +131,13 @@ def graph_sizes(model: str) -> list[int]:
     """The release's CUDA graph sizes: to 4,096 tokens (4B), 2,048 (27B)."""
     from experiments.release_serving.targets import GRAPH_SIZES_4B
 
-    cap = 4096 if model == "4b" else 2048
-    return [n for n in GRAPH_SIZES_4B if n <= cap]
+    return h100_stack.graph_sizes(model, GRAPH_SIZES_4B)
 
 
 def fast_command(model: str, model_path: Path, python: Path) -> list[str]:
-    """The stock recipe plus the H100 stack (see the plan and the README)."""
-    from gleipnir.serving.h100_server import FP8_TARGETS
-
+    """The stock recipe plus the H100 stack (`gleipnir.serving.h100_stack`)."""
     stock = stock_command(model_path, "unused", python)
-    # vLLM 0.31 profiles graph memory with a scratch cache of
-    # min(max_num_seqs, largest capture size) blocks. A 27B block spans all
-    # 64 layers' GDN state, so 2,048-wide capture without a request cap ran out
-    # of memory on 80 GB (fast02, 2026-12-08). 128 is the evaluation
-    # client's concurrency (`validate.BATCH_ROWS`); outputs are unaffected.
-    requests = ["--max-num-seqs", "128"] if model == "27b" else []
-    compilation = {
-        "cudagraph_capture_sizes": graph_sizes(model),
-        "pass_config": {"fuse_norm_quant": True, "fuse_act_quant": True},
-    }
-    return [
-        str(python),
-        "-m",
-        "gleipnir.serving.h100_server",
-        *stock[1:],
-        "--max-num-batched-tokens",
-        str(FAST_CHUNK_TOKENS),
-        *requests,
-        "--compilation-config",
-        json.dumps(compilation),
-        "--worker-cls",
-        H100_WORKER,
-        "--quantization",
-        "online",
-        "--quantization-config",
-        json.dumps({"targets": FP8_TARGETS}),
-    ]
+    return h100_stack.fast_command(model, stock, graph_sizes(model))
 
 
 def gigatoken_dir(fs: Path = FS) -> Path:
@@ -217,35 +190,6 @@ def condition(
     raise ValueError(f"unknown step {step}")
 
 
-def yarn_command(command: list[str], model_path: Path) -> list[str]:
-    """Qwen's static YaRN x4 over the native 262,144 positions (1,048,576).
-
-    Only RoPE changes; `--max-model-len` is left to the caller (the quality
-    runs keep 32,768, which an H100's 27B KV cache can hold). The checkpoint's own RoPE
-    parameters (mRoPE sections, partial rotary) are kept and extended, and
-    vLLM 0.31 wants the scaled limit as `max_position_embeddings`, as in
-    `experiments/b200_context_million`.
-    """
-    text = json.loads((model_path / "config.json").read_text())["text_config"]
-    rope = dict(text["rope_parameters"])
-    if rope.get("rope_type") != "default" or (
-        text["max_position_embeddings"] != NATIVE_POSITIONS
-    ):
-        raise ValueError("checkpoint RoPE contract changed")
-    rope.update(
-        rope_type="yarn",
-        factor=float(YARN_FACTOR),
-        original_max_position_embeddings=NATIVE_POSITIONS,
-    )
-    command = command.copy()
-    limit = NATIVE_POSITIONS * YARN_FACTOR
-    index = command.index("--hf-overrides") + 1
-    overrides = json.loads(command[index])
-    overrides["text_config"].update(rope_parameters=rope, max_position_embeddings=limit)
-    command[index] = json.dumps(overrides)
-    return command
-
-
 def receipts(out: Path, step: str) -> dict:
     """Load-time receipts; the fast step must show every layer it adds ran."""
     found = {
@@ -254,22 +198,9 @@ def receipts(out: Path, step: str) -> dict:
         if (out / f"{name}.json").is_file()
     }
     if step in ("fast", "fastkv"):
-        h100, tokenizer = found.get("h100", {}), found.get("tokenizer", {})
-        methods = h100.get("projection_methods", {})
-        fp8 = sum(
-            n for k, n in methods.items() if k.endswith("Fp8PtpcOnlineLinearMethod")
+        fp8, problems = h100_stack.receipt_problems(
+            found.get("h100", {}), found.get("tokenizer", {})
         )
-        gates = sum(n for k, n in methods.items() if ":in_proj_ba:" in k)
-        problems = [
-            message
-            for failed, message in (
-                (h100.get("lean_gdn_calls") != 1, "lean GDN path never ran"),
-                (not h100.get("fresh_branch_seen"), "fresh GDN branch never ran"),
-                (tokenizer.get("native", 0) < 1, "Gigatoken never tokenized"),
-                (fp8 != sum(methods.values()) - gates, "a large projection is not FP8"),
-            )
-            if failed
-        ]
         found["checks"] = {"fp8_projections": fp8, "problems": problems}
     return found
 

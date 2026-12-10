@@ -5,7 +5,11 @@ path) with the environment the recorded run used, then supervises the server
 in the foreground. The intermittent CuTeDSL MXFP8 compile race
 (``TYPE_UNSTABLE_JOIN``) is retried; any other startup failure is fatal.
 On a B300 the same stack runs through ``hardware_hook`` after the attention
-kernel is compiled outside the server (``compile_attention``).
+kernel is compiled outside the server (``compile_attention``). On an H100 the
+image serves the H100 stack instead (``gleipnir.serving.h100_stack``, see
+``prepare_h100``): static YaRN x4 to 1,048,576 tokens by default, the 27B with
+an FP8 KV cache, and optionally the ``calibrated`` admission scheduler and a
+host-memory KV tier.
 Run with the serving interpreter, ``PYTHONPATH=src:.``, from the repository.
 """
 
@@ -14,6 +18,7 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import json
+import os
 import shutil
 import signal
 import subprocess
@@ -34,6 +39,7 @@ from experiments.release_serving.targets import (
     TARGETS,
     Target,
 )
+from gleipnir.serving.h100_stack import VALIDATED_GPUS as H100_GPUS
 
 STATE = Path("/tmp/gleipnir-release")
 GRAPHS = "--compilation-config"
@@ -48,6 +54,17 @@ COMPATIBLE_GPUS = ("NVIDIA B300 SXM6 AC",)
 # Query and key/value heads of the targets whose attention plan is derived
 # from the model config.
 ATTENTION_HEADS = {"27b": (24, 4)}
+# H100 stack options (docs/findings/serving/h100_tracelab_scheduling.md).
+SCHEDULERS = ("fcfs", "calibrated")
+SCHEDULER_CLS = "gleipnir.serving.prefill_scheduler.PrefillScheduler"
+SCHEDULER_LAMBDA = 500.0
+# Targets the host-memory KV tier was measured with (4B, TraceLab s05).
+OFFLOAD_TARGETS = ("4b",)
+# H100 targets that serve with an FP8 KV cache: the 27B's BF16 cache holds
+# only about 622K tokens on 80 GB (kv27 passed its ID check).
+H100_FP8_KV = ("27b",)
+GIGATOKEN = Path("/tmp/gleipnir-gigatoken-0.10.0")
+CUDA_13 = Path("/usr/local/cuda-13.0")
 
 
 def scheduler_binding(selection: dict) -> dict:
@@ -248,6 +265,124 @@ def prepare(
     return command, env
 
 
+def set_flag(command: list[str], flag: str, value: str) -> None:
+    if flag in command:
+        command[command.index(flag) + 1] = value
+    else:
+        command += [flag, value]
+
+
+def check_offload_memory(
+    gib: float, shm: Path = Path("/dev/shm"), meminfo: Path = Path("/proc/meminfo")
+) -> None:
+    """The tier is an mmap in ``/dev/shm``: refuse before loading the model."""
+    need = int(gib * (1 << 30))
+    free = shutil.disk_usage(shm).free
+    if free < need:
+        raise SystemExit(
+            f"--kv-offload-gib {gib:g} needs {gib:g} GiB free in {shm}, which has "
+            f"{free / (1 << 30):.1f} GiB: run the container with --ipc=host or a "
+            f"larger --shm-size, or remount {shm} larger on a host"
+        )
+    fields = dict(line.split(":", 1) for line in meminfo.read_text().splitlines())
+    available = int(fields["MemAvailable"].split()[0]) * 1024
+    if available < need:
+        raise SystemExit(
+            f"--kv-offload-gib {gib:g} exceeds the {available / (1 << 30):.1f} GiB "
+            "of available host memory"
+        )
+
+
+def h100_environment(state: Path, environ: dict) -> dict:
+    """Gigatoken through the tokenizer hook, CUDA 13 for JIT builds, receipts."""
+    env = dict(environ)
+    paths = [str(TOKENIZER_HOOK)]
+    if GIGATOKEN.is_dir():
+        paths.append(str(GIGATOKEN))
+    paths += [str(ROOT / "src"), str(ROOT)]
+    if environ.get("PYTHONPATH"):
+        paths.append(environ["PYTHONPATH"])
+    env.update(
+        PYTHONPATH=":".join(paths),
+        GLEIPNIR_TOKENIZER_HOOK="1",
+        GLEIPNIR_TOKENIZER_RECEIPT=str(state / "tokenizer.json"),
+        GLEIPNIR_GIGATOKEN_RECEIPT=str(state / "frontend.json"),
+        GLEIPNIR_H100_RECEIPT=str(state / "h100.json"),
+    )
+    if (CUDA_13 / "bin/nvcc").is_file():
+        env.update(
+            CUDA_HOME=str(CUDA_13), PATH=f"{CUDA_13 / 'bin'}:{env.get('PATH', '')}"
+        )
+    return env
+
+
+def prepare_h100(
+    target: Target,
+    host: str,
+    port: int,
+    limit: int | None = None,
+    native_rope: bool = False,
+    prefix_caching: bool = False,
+    scheduler: str = "fcfs",
+    offload_gib: float = 0.0,
+    environ: dict | None = None,
+) -> tuple[list[str], dict]:
+    """The H100 stack's command and environment for a release target."""
+    from experiments.release_serving.stock_vllm import serve_command
+    from experiments.release_serving.targets import GRAPH_SIZES_4B
+    from gleipnir.serving import h100_stack
+    from gleipnir.serving.offload_connector import RECEIPT, connector_config
+
+    if scheduler not in SCHEDULERS:
+        raise ValueError(f"scheduler must be one of {SCHEDULERS}")
+    if (scheduler != "fcfs" or offload_gib) and not prefix_caching:
+        raise SystemExit("--scheduler and --kv-offload-gib need --prefix-caching")
+    if offload_gib < 0:
+        raise SystemExit("--kv-offload-gib must be non-negative")
+    if offload_gib and target.key not in OFFLOAD_TARGETS:
+        raise SystemExit(
+            f"the host-memory KV tier is validated for {OFFLOAD_TARGETS} only"
+        )
+    ceiling = h100_stack.NATIVE_POSITIONS if native_rope else h100_stack.YARN_POSITIONS
+    limit = ceiling if limit is None else limit
+    if not 0 < limit <= ceiling:
+        raise SystemExit(f"context limit must be in (0, {ceiling}]")
+    if offload_gib:
+        check_offload_memory(offload_gib)
+    state = STATE / target.key
+    state.mkdir(parents=True, exist_ok=True)
+    model_path = target.merged_path
+    stock = serve_command(str(model_path), target.version, port)
+    i = stock.index("--revision")
+    del stock[i : i + 2]
+    stock[0] = sys.executable
+    sizes = h100_stack.graph_sizes(target.key, GRAPH_SIZES_4B)
+    command = h100_stack.fast_command(target.key, stock, sizes)
+    command += ["--host", host]
+    if not native_rope:
+        command = h100_stack.yarn_command(command, model_path)
+    set_flag(command, "--max-model-len", str(limit))
+    if target.key in H100_FP8_KV:
+        command += ["--kv-cache-dtype", "fp8"]
+    env = h100_environment(state, os.environ if environ is None else environ)
+    if prefix_caching:
+        index = command.index("--no-enable-prefix-caching")
+        command[index : index + 1] = PREFIX_CACHE_FLAGS
+    if scheduler != "fcfs":
+        set_flag(command, "--max-num-seqs", "1")
+        command += ["--scheduler-cls", SCHEDULER_CLS]
+        env.update(
+            GLEIPNIR_SCHEDULER_POLICY=scheduler,
+            GLEIPNIR_SCHEDULER_LAMBDA=str(SCHEDULER_LAMBDA),
+            GLEIPNIR_SCHEDULER_RECEIPT=str(state / "scheduler.json"),
+        )
+    if offload_gib:
+        config = connector_config(int(offload_gib * (1 << 30)))
+        command += ["--kv-transfer-config", json.dumps(config)]
+        env[RECEIPT] = str(state / "offload.json")
+    return command, env
+
+
 def stream(process: subprocess.Popen, log_path: Path) -> None:
     """Copy server output to stdout and the attempt log."""
     with log_path.open("w") as log:
@@ -282,8 +417,29 @@ def main() -> None:
     parser.add_argument(
         "--max-model-len",
         type=int,
-        default=CONTEXT_LIMIT,
-        help=f"{RECORDED_CONTEXT} replays the recorded command unchanged",
+        default=None,
+        help=f"B200: default {CONTEXT_LIMIT}, {RECORDED_CONTEXT} replays the "
+        "recorded command unchanged; H100: default 1048576 (YaRN), 262144 "
+        "with --native-rope",
+    )
+    parser.add_argument(
+        "--native-rope",
+        action="store_true",
+        help="H100: native RoPE (at most 262,144 tokens) instead of YaRN x4",
+    )
+    parser.add_argument(
+        "--scheduler",
+        choices=SCHEDULERS,
+        default="fcfs",
+        help="H100, with --prefix-caching: calibrated serves one request at a "
+        "time, cheapest uncached work first (aged at 500 tokens/s)",
+    )
+    parser.add_argument(
+        "--kv-offload-gib",
+        type=float,
+        default=0.0,
+        help="H100 4B, with --prefix-caching: a host-memory KV tier of this "
+        "many GiB in /dev/shm (Docker: --ipc=host or --shm-size)",
     )
     parser.add_argument(
         "--prefix-caching",
@@ -304,19 +460,48 @@ def main() -> None:
     )
     args = parser.parse_args()
     target = TARGETS[args.model]
+    gpu = gpu_name()
+    if gpu in H100_GPUS:
+        if args.recorded_graphs or args.transformers_tokenizer:
+            raise SystemExit("the H100 stack has no recorded-command options")
+        command, env = prepare_h100(
+            target,
+            args.host,
+            args.port,
+            args.max_model_len,
+            args.native_rope,
+            args.prefix_caching,
+            args.scheduler,
+            args.kv_offload_gib,
+        )
+        print(f"gleipnir_serve_gpu {gpu}: H100 stack", flush=True)
+        supervise(target, command, env, args)
+        return
+    if args.scheduler != "fcfs" or args.kv_offload_gib or args.native_rope:
+        raise SystemExit(
+            "--scheduler, --kv-offload-gib and --native-rope apply to the H100 "
+            "stack only in this image"
+        )
+    limit = CONTEXT_LIMIT if args.max_model_len is None else args.max_model_len
     command, env = prepare(
         target,
         args.host,
         args.port,
-        args.max_model_len,
+        limit,
         args.prefix_caching,
         graphs=not args.recorded_graphs,
         native_tokenizer=not args.transformers_tokenizer,
     )
-    gpu = gpu_name()
     if enable_compatible_gpu(env, gpu):
         print(f"gleipnir_serve_gpu {gpu} served as {VALIDATED_GPU[0]}", flush=True)
-        compile_attention(target, env, args.max_model_len)
+        compile_attention(target, env, limit)
+    supervise(target, command, env, args)
+
+
+def supervise(target: Target, command: list[str], env: dict, args) -> None:
+    """Start the server, retrying only the known compile race, then wait on it."""
+    receipt = STATE / target.key / "command.json"
+    receipt.write_text(json.dumps({"command": command}, indent=1) + "\n")
     for attempt in range(1, args.attempts + 1):
         log_path = STATE / target.key / f"server.{attempt}.log"
         print(

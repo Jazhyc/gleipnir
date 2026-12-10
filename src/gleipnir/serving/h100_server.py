@@ -5,6 +5,9 @@ takes effect only with `experiments/release_serving/tokenizer_hook` on
 `PYTHONPATH` and `GLEIPNIR_TOKENIZER_HOOK=1`, which route vLLM 0.31's
 `_tokenize_prompt` through it; the token IDs equal the Transformers ones.
 
+It also serves `/v1/monitor/score` (`gleipnir.serving.monitor_score`), the
+release image's scoring endpoint; vLLM's own routes are unchanged.
+
 `FP8_TARGETS` is the H100 precision recipe for `--quantization online`:
 per-channel weight and per-token activation scales (vLLM's `fp8_per_channel`,
 CUTLASS on Hopper) on attention qkv/o, MLP gate_up/down and GDN
@@ -26,6 +29,8 @@ if __name__ == "__main__":
     from vllm.entrypoints.cli.main import main
 
     from gleipnir.serving.gigatoken import install_native_encoder
+    from gleipnir.serving.monitor_score import install_score_api
 
     install_native_encoder()
+    install_score_api()
     main()

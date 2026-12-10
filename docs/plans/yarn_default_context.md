@@ -1,8 +1,9 @@
 # Next serving image: YaRN by default, H100 support
 
-Status: plan, not started. Ships together with the admission-scheduling
-result on the TraceLab replay (user, 2026-12-09); the text records any
-progress.
+Status: in progress: the H100 path is implemented and under validation
+([checks](../../experiments/release_serving/README.md#next-image-h100-validation-frozen-2026-12-10-before-its-run)).
+Ships together with the admission-scheduling result on the TraceLab replay
+(user, 2026-12-09); the text records any progress.
 
 User decisions, 2026-12-09: YaRN becomes the default; the image gains H100
 support; the cards keep their native-RoPE figures, and the release notes say
