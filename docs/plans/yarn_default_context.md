@@ -67,10 +67,13 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
 2. **Scheduling option.** The TraceLab replay adopted `calibrated` (user,
    2026-12-10; [finding](../findings/serving/h100_tracelab_scheduling.md)),
    so the image gains it as an option for one-request-at-a-time monitoring
-   with prefix caching, with λ = 500 tokens/s. Whether it also gains the
-   host-memory KV tier (with host-tier tokens priced at 0.05) is open with the
-   user; if it does, the image must check `/dev/shm` against the requested
-   tier and the container needs `--ipc=host` or a large `--shm-size`.
+   with prefix caching, with λ = 500 tokens/s. It also gains the host-memory
+   KV tier ([`offload_connector`](../../src/gleipnir/serving/offload_connector.py),
+   host-tier tokens priced at 0.05; user, 2026-12-10, after `s05`), sized
+   per host. The image checks `/dev/shm` against the requested tier before
+   starting the engine, and the container needs `--ipc=host` or a large
+   `--shm-size`. Validated on the 4B only; the 27B (FP8 KV) needs its own
+   check before the tier is offered for it.
 3. **Weights and checkpoints.** Unchanged. YaRN goes in the serving command,
    not in `config.json`, so the release hashes and fetch checks stay valid.
 4. **Stock route.** The `-BF16` cards' `vllm serve` recipe stays at 32,768

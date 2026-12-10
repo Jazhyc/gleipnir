@@ -453,4 +453,9 @@ regress. By seed at 32 sessions: seed 0 completes 683 → 906 requests (mean
   other sessions' blocks from the GPU cache. Copy time is not the cause; the
   replay does not isolate which ordering effect is.
 - Offloading and the host-aware cost were tested together, so the gains are
-  credited to both. Adopting them in the image is the user's call.
+  credited to both. Though the rule was not met, the user adopted the tier
+  for the image (2026-12-10), together with the host-aware cost, for the
+  bounded worst case at 32 sessions and the gains below it. At 32 sessions
+  the tier shifts latency rather than removing it: P50 2.5 → 1.6 s, P90
+  18.3 → 30.5 s, P95 42.1 → 45.9 s, P99 89.7 → 73.6 s; the slowest 1% of
+  requests carry 12% of total latency against 21%.

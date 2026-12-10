@@ -105,14 +105,18 @@ before reload their context instead of recomputing it, and every request
 finishes within 8 s. At 32 sessions more requests complete and the worst
 wait falls from 396 s to 106 s, but the mean holds; on one seed of three
 fewer requests complete, as reloads displace other sessions' blocks from the
-GPU cache. Copies ran at 54.7 GB/s and took at most 19 s of a 600 s pass.
+GPU cache. The tier redistributes latency at 32 sessions rather than removing
+it: P90 rises from 18 to 31 s while P99 falls from 90 to 74 s and P99.9 from
+350 to 101 s. Copies ran at 54.7 GB/s and took at most 19 s of a 600 s pass.
 The tier lives in `/dev/shm`, which must be large enough (Docker defaults to
-64 MB). The user decides whether the image adopts it.
+64 MB). Despite the failed rule, the user adopted the tier for the image
+(2026-12-10) for its bounded worst case and its gains up to 16 sessions.
 
 ## Consequences
 
 - `calibrated` goes into the next serving image as an option for one-request-at-a-time monitoring with
-  prefix caching ([image plan](../../plans/yarn_default_context.md), item 2).
+  prefix caching ([image plan](../../plans/yarn_default_context.md), item 2),
+  with the host-memory KV tier and its host-aware cost.
 - Scheduling only reorders what the cache can hold. Beyond the cliff, the
   remaining lever is a larger cache. FP8 KV doubles it but slows long-context
   attention; a host-memory tier keeps BF16 attention and removes the cliff

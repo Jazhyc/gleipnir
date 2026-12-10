@@ -132,8 +132,8 @@ them.
   slower at 100K–1M tokens); adoption for the 4B is open. A 150 GiB
   host-memory KV tier (vLLM's offloading connector, host-priced
   `calibrated`) cuts the mean 97% at 8–16 sessions and the worst wait at 32
-  from 396 s to 106 s, but not the 32-session mean; adoption is open
-  ([finding](findings/serving/h100_tracelab_scheduling.md)).
+  from 396 s to 106 s, but not the 32-session mean; the user adopted it for
+  the image anyway (2026-12-10) ([finding](findings/serving/h100_tracelab_scheduling.md)).
 - **YaRN by default:** static YaRN x4 left frozen-ID AUROC within 0.0003
   for both models on the H100 stack; a
   [plan](plans/yarn_default_context.md) makes 1M tokens the image default
