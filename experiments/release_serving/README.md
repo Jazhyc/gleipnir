@@ -556,6 +556,16 @@ from the case list, and the 27B auto case checks it launches and reloads.
   186 GiB tier took longer than Docker's 10 s default, which then killed it;
   the first 27B attempt failed to bind port 8000 while it was still stopping
   (kept in `failed_27b/`).
+- `h100dl01` (weight download, at the user's request): a cold 27B fetch
+  (55.6 GB, `hf_xet` 1.6.0 with `HF_XET_HIGH_PERFORMANCE=1`) into the
+  instance's local disk inside image 1.2, one sample each. Anonymous: 27.7 s
+  (2.0 GB/s); with `HF_TOKEN`: 45.2 s (1.2 GB/s) while the slim image was
+  building beside it; hash verification 5.6 s both times. The token raises
+  request limits, not bandwidth, so it stays optional. On Lambda the download
+  is no longer the bottleneck; the 175 s recorded for 0.1 was on Runpod with
+  an older client. A first token run reused the anonymous download because
+  the container's root-owned files survived cleanup (kept as
+  `27b_token_reused_cache.log`).
 
 ## Deferred image features
 
