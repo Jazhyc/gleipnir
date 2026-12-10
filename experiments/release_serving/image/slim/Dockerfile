@@ -1,7 +1,9 @@
 # Serving image 1.3 (plan item 6): 1.2's runtime trees, pruned, on NVIDIA's
 # CUDA 13 base instead of Runpod's PyTorch image, with this commit's code.
 #   git archive -o repository.tar HEAD   (copied into this directory)
-#   docker build --build-arg SOURCE=ghcr.io/jazhyc/gleipnir-serve:1.2 -t gleipnir-serve:1.3-rc1 .
+#   caches.tar from capture_caches.sh on each GPU the release serves (an empty
+#   `tar -cf caches.tar -T /dev/null` builds without them)
+#   docker build --build-arg SOURCE=ghcr.io/jazhyc/gleipnir-serve:1.2 -t gleipnir-serve:1.3-rc2 .
 ARG SOURCE=ghcr.io/jazhyc/gleipnir-serve:1.2
 FROM ${SOURCE} AS source
 
@@ -47,6 +49,9 @@ COPY --from=source /root/.cache /root/.cache
 COPY --from=repository /opt/gleipnir-release /opt/gleipnir-release
 COPY --from=repository /workspace/gleipnir /workspace/gleipnir
 COPY start.sh /start.sh
+# Compile/kernel caches and the bytecode serving imports compile, captured on
+# each GPU (last, so a recapture rebuilds only this layer).
+ADD caches.tar /
 ENV LIBRARY_PATH=/usr/local/cuda/lib64/stubs \
     PYTHONUNBUFFERED=True \
     HF_HOME=/workspace/.cache/huggingface/ \

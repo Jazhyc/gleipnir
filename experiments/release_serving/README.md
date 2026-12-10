@@ -577,7 +577,50 @@ from the case list, and the 27B auto case checks it launches and reloads.
   on 16, but Docker 29 rejects `huge=` on its tmpfs mounts, so they need a
   host tmpfs mounted with `huge=always` over the container's `/dev/shm`.
   The offload connector now populates the tier in parallel; huge pages stay
-  an optional host step.
+  an optional host step. Anonymous memory (`MAP_PRIVATE|MAP_ANONYMOUS` with
+  `MADV_HUGEPAGE`, which the host's THP `madvise` mode honours without any
+  mount) populated in 31.7 + 3.6 s on one thread and 7.1 + 3.5 s on 16, all
+  in huge pages; without them, 9.9 + 5.6 s on 16. That became the default tier
+  (`42429498`): a single-process server maps the tier anonymously and needs
+  no `/dev/shm`, `--ipc=host` or `--shm-size`; `GLEIPNIR_OFFLOAD_SHM=1` keeps
+  vLLM's shared-memory file, still populated in parallel.
+- `h100slim01`–`03` (slim image, user request: about a third of 1.2's size):
+  1.2's runtime trees on `nvidia/cuda:13.0.0-base-ubuntu24.04` with CUDA 13
+  development packages (static libraries removed) and the checkout baked in;
+  6.27 GB compressed against 15.19 GB. Two launch failures are kept:
+  `h100slim01_entrypoint_failed` (the CUDA base has no
+  `nvidia_entrypoint.sh`) and `h100slim01_no_python_headers` (Triton builds
+  its launcher against `Python.h`). `h100slim01`: 7 of 7, every score equal
+  to `h100img01b`'s at 200K, 512K and 1M; ready in 102 s (4B) and 148 s
+  (27B). `h100slim02`/`03` (auto tier, `--shm-size=200g`): 3 of 3 each;
+  parallel population cut ready time from 182/242 s to 160/194 s.
+- `h100trace02` (which runtime packages serving loads): imports and memory
+  maps of both models' servers, recorded by a `.pth` hook (`h100trace01`
+  failed with the hook's `NameError`, kept). The 19 distributions never
+  loaded (TokenSpeed kernels, bitsandbytes, the video codec, NCCL extras,
+  wandb and sentry, plotting, ruff, pytest, TRL, the Anthropic and MCP
+  clients) are removed in `image/slim/prune.txt` (788 MB, user-approved:
+  people who need other libraries can extend the image).
+- `h100rc01`/`02` (`gleipnir-serve:1.3-rc1`, `eaa652c5` baked in, run with
+  `--baked`; rebuild set at 200K, then the auto cases): 6 of 6 and 3 of 3,
+  scores equal to `h100img01b`'s. Ready in 110 s (4B) and 150 s (27B); with
+  the auto tier (186/185 GiB, Docker's default `/dev/shm`) 136 s and 192 s,
+  the anonymous tier populated by 24 threads in 14.5 s and 19.8 s with 97%
+  and 95% in huge pages. A 36 GiB `--memory` container was refused below the
+  8 GiB minimum. Pushed as `ghcr.io/jazhyc/gleipnir-serve:1.3-rc1`
+  (`sha256:438ad9d2…`, zstd layers, 5.61 GB).
+- `h100pull01` (cold pulls from GHCR on the H100 host, images and build cache
+  removed, page cache dropped): 1.3-rc1 pulled in 27.5 s and 1.2 (15.29 GB,
+  55 layers) in 57.3 s. A raw 16-way fetch of the layer blobs, run first,
+  took 49.4 and 70.2 s, so the pulls likely met a warmed CDN; the comparison
+  between images holds.
+- `h100cache01` (H100 compile caches, user request): 1.3-rc1 served each
+  configuration once (4B and 27B; default, prefix caching, prefix caching
+  with a 32 GiB tier) and the files it wrote were kept. torch.compile took
+  30–33 s (4B) and 59–61 s (27B) per configuration, each with its own vLLM
+  cache entry (88–162 MB); merged, 741 MB and 38 MB under zstd. The diffs
+  also showed about 390 bytecode files compiled at import and a TileLang
+  cache, so `image/slim/capture_caches.sh` now captures those too.
 
 ## Deferred image features
 
