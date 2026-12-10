@@ -104,7 +104,8 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
    trees; target about 5 GB compressed. Before the build, every shared
    library the runtimes load must resolve without the old base (`ldd` over
    their `.so` files); the fresh-machine checks on both GPUs and the
-   synthetic identity scores then decide it.
+   synthetic identity scores then decide it. One universal tag serves both
+   GPUs; per-GPU tags were ruled out as over-optimization (user, 2026-12-10).
 
 ## Validation (before release)
 
