@@ -11,6 +11,7 @@ import argparse
 import ast
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from experiments.release_serving.targets import ROOT, TARGETS
@@ -22,11 +23,14 @@ def expected_files(merged_artifact: str) -> dict[str, str]:
     return ast.literal_eval(value) if isinstance(value, str) else value
 
 
-def verified(directory: Path, expected: dict[str, str]) -> bool:
-    return all(
-        (directory / name).is_file() and file_hash(directory / name) == digest
-        for name, digest in expected.items()
-    )
+def verified(directory: Path, expected: dict[str, str], workers: int = 8) -> bool:
+    """Every file present with its release SHA-256, hashed in parallel."""
+    paths = [directory / name for name in expected]
+    if not all(path.is_file() for path in paths):
+        return False
+    with ThreadPoolExecutor(max_workers=workers) as pool:  # hashlib drops the GIL
+        digests = list(pool.map(file_hash, paths))
+    return digests == list(expected.values())
 
 
 def main() -> None:

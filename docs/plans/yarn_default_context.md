@@ -83,6 +83,16 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
    not in `config.json`, so the release hashes and fetch checks stay valid.
 4. **Stock route.** The `-BF16` cards' `vllm serve` recipe stays at 32,768
    tokens and gains the YaRN override as the documented way past 262,144.
+5. **Startup** (user, 2026-12-10). Image 1.2 on an H100 takes 104 s (4B) and
+   182 s (27B) to ready with the weights on disk: about 40 / 75 s before the
+   engine starts, 30 / 59 s `torch.compile`, 20 / 33 s CUDA graph capture.
+   - `fetch.py` hashes the checkpoint files in parallel (8 threads): the
+     27B's 55.6 GB check falls from 37 s to 6 s on the H100 host, with the
+     same per-file SHA-256 check.
+   - The image ships complete vLLM, Inductor and Triton compile caches for
+     each GPU, captured as whole directories after a clean start (0.1's
+     trace-selected copy missed the cubins and failed with
+     `KeyError: 'cubin'`); a fresh-machine start must hit them.
 
 ## Validation (before release)
 
