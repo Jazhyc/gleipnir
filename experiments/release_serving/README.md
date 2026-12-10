@@ -547,6 +547,15 @@ from the case list, and the 27B auto case checks it launches and reloads.
   reloaded about 200,700 tokens from the tier with unchanged scores, and the
   27B ran it with its FP8 KV cache. Allocating the 186 GiB tier lengthens
   startup to 176 s (4B) and 284 s (27B).
+- `h100mem01` (peak host memory, at the user's request): each model in image
+  1.2 with the checkout mounted, `--prefix-caching --kv-offload-gib auto`
+  (186 GiB) and `--shm-size=200g`, scoring a 1M-token prompt and a reload
+  from the tier, host memory sampled every 2 s from launch to stop. Beyond the
+  tier the server used at most 7.8 GiB (4B) and 9.5 GiB (27B), so the 30 GiB
+  reserve leaves about 20 GiB spare. Stopping a container that holds the
+  186 GiB tier took longer than Docker's 10 s default, which then killed it;
+  the first 27B attempt failed to bind port 8000 while it was still stopping
+  (kept in `failed_27b/`).
 
 ## Deferred image features
 
