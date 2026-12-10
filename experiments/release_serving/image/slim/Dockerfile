@@ -32,5 +32,5 @@ ENV LIBRARY_PATH=/usr/local/cuda/lib64/stubs \
     TZ=Etc/UTC
 WORKDIR /workspace/gleipnir
 EXPOSE 8000
-ENTRYPOINT ["/opt/nvidia/nvidia_entrypoint.sh", "/opt/gleipnir-release/entrypoint.sh"]
+ENTRYPOINT ["/opt/gleipnir-release/entrypoint.sh"]
 CMD ["4b"]
