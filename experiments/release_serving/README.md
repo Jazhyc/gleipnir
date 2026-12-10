@@ -464,8 +464,9 @@ static YaRN x4 to 1,048,576 tokens (`--native-rope`: at most 262,144), the
 `--prefix-caching`, the `calibrated` scheduler (one request at a time; the
 default with prefix caching since the user's ruling of 2026-12-10, after this
 check was frozen; its cases pass `--scheduler calibrated` explicitly;
-`--scheduler fcfs` keeps vLLM's order) and `--kv-offload-gib N` (4B only; refused before the model loads if `/dev/shm`
-or available memory is short). The B200 path is unchanged until its own
+`--scheduler fcfs` keeps vLLM's order) and `--kv-offload-gib N` (refused before the model loads if `/dev/shm`
+or available memory is short; 4B only when this check was frozen, both
+models since the user's ruling below). The B200 path is unchanged until its own
 session.
 
 **Quality is not rerun.** Unit tests show the image's H100 commands
@@ -509,12 +510,17 @@ At the user's request, `auto` sizes the tier as available host memory minus
 a 30 GiB reserve, in whole GiB, capped by free `/dev/shm`; under 8 GiB it
 refuses with the `--shm-size` that would fit. Cases (`h100_check.py
 --auto-cases`, in image 1.2 with the checkout mounted, after phase 2):
-`4b_offload_auto_shm_size` (`--prefix-caching --kv-offload-gib auto`, the
+`4b_offload_auto_shm_size` and `27b_offload_auto_shm_size`
+(`--prefix-caching --kv-offload-gib auto`, the
 default `calibrated` scheduler, `--shm-size=200g` and no `--ipc=host`): as
 `4b_calibrated_offload`, plus the logged size within 2 GiB of available
 memory minus 30 GiB measured just before launch and equal to the connector's
 size; `refuse_offload_auto_docker_default_shm`: Docker's 64 MB `/dev/shm`
-must refuse with a `--shm-size=` hint.
+must refuse with a `--shm-size=` hint. Before these cases ran the user
+allowed the tier for the 27B too (2026-12-10): the stack supports it and a
+larger host can use it, while its latency gain stays unmeasured until a 27B
+TraceLab arm; `refuse_offload_27b` (passed in phases 1 and 2) was removed
+from the case list, and the 27B auto case checks it launches and reloads.
 
 ## Deferred image features
 

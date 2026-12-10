@@ -74,9 +74,11 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
    host-tier tokens priced at 0.05; user, 2026-12-10, after `s05`), opt-in
    with a size in GiB and only together with prefix caching. The image checks
    `/dev/shm` against the requested tier before loading the model and
-   refuses with a message naming `--ipc=host` and `--shm-size`. Both were
-   measured on the H100 stack with the 4B only; the validation below covers
-   the B200 stack and the 27B.
+   refuses with a message naming `--shm-size`; `--kv-offload-gib auto` takes
+   available memory minus 30 GiB (user, 2026-12-10). Both were measured on
+   the H100 stack with the 4B only; the 27B gets the tier too (user,
+   2026-12-10), checked for launch and reload only, and the validation below
+   covers the B200 stack.
 3. **Weights and checkpoints.** Unchanged. YaRN goes in the serving command,
    not in `config.json`, so the release hashes and fetch checks stay valid.
 4. **Stock route.** The `-BF16` cards' `vllm serve` recipe stays at 32,768
@@ -110,10 +112,11 @@ B200 stack on a Runpod B200; H100 stack on a Lambda or Runpod H100.
     before loading the model;
   - the host's RAM and default `/dev/shm` recorded (Runpod Pods are
     containers, whose default may be small), so the docs can give a size.
-- **27B offload.** Untested: the 27B on an H100 uses FP8 KV and holds about
-  1.17M tokens. A 27B TraceLab arm (`calibrated`, FP8 KV, with and without
-  the tier) under a contract frozen before it runs decides whether the image
-  offers the tier for the 27B; until then it offers it for the 4B only.
+- **27B offload gains.** The image offers the tier for the 27B (user,
+  2026-12-10: supported, and useful on hosts with more memory) after a launch
+  and reload check only. Its latency gain is unmeasured: a 27B TraceLab arm
+  (`calibrated`, FP8 KV, with and without the tier, with a cached-versus-
+  uncached ranking check) would measure it; not on an H100 for now (user).
 - **Caches.** Re-trace the receipt allowlist and the native kernel caches
   (FlashInfer, cuDNN frontend, CuTe DSL) on both GPUs; the H100 stack adds
   SM90 entries. vLLM, Triton and Inductor caches stay out of the image.

@@ -378,7 +378,6 @@ def test_h100_options_refuse_unvalidated_combinations(
     for model, options, message in (
         ("4b", {"offload_gib": 8.0}, "need --prefix-caching"),
         ("4b", {"scheduler": "calibrated"}, "need --prefix-caching"),
-        ("27b", {"prefix_caching": True, "offload_gib": 8.0}, "validated for"),
         ("4b", {"limit": 1048577}, "context limit"),
         ("4b", {"limit": 262145, "native_rope": True}, "context limit"),
     ):

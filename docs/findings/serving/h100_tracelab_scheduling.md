@@ -82,7 +82,12 @@ does not move. FP8 attention computes uncached tokens about 30% slower at
 these 100K–1M-token contexts (about 19–25K tokens/s against 30–33K while
 busy; the 2026-12-08 port measured +7% above 16K tokens). Up to the point
 where the working set fits in 4.1M tokens the doubled cache wins by far; past
-it, the slower recompute dominates. The tail improves at both levels. The
+it, the slower recompute dominates. The tail improves at both levels. FA3's source (the commit vLLM 0.31
+builds, `9cd61de3`) records FP8 prefill at about 0.54x BF16 at head
+dimension 256, from its two-level FP8 accumulation; our FP8 pages (1,056
+tokens for the 4B, 1,568 for the 27B) are not multiples of its 128-token
+tile, so it also loads KV without TMA and without intra-warpgroup overlap
+(source reading, not profiled; the user set it aside, 2026-12-10). The
 user ruled out FP8 KV for the 4B (2026-12-10); the 27B keeps it, since BF16
 cannot hold a 1M-token request.
 
@@ -129,9 +134,11 @@ held every live context in these passes.
 
 ## Consequences
 
-- `calibrated` goes into the next serving image as an option for one-request-at-a-time monitoring with
-  prefix caching ([image plan](../../plans/yarn_default_context.md), item 2),
-  with the host-memory KV tier and its host-aware cost.
+- `calibrated` goes into the next serving image as the default whenever
+  prefix caching is on ([image plan](../../plans/yarn_default_context.md),
+  item 2), with the host-memory KV tier and its host-aware cost as an option
+  for both models (`--kv-offload-gib auto`: available memory minus 30 GiB;
+  the 27B's gain is unmeasured).
 - Scheduling only reorders what the cache can hold. Beyond the cliff, the
   remaining lever is a larger cache. FP8 KV doubles it but slows long-context
   attention; a host-memory tier keeps BF16 attention and removes the cliff

@@ -59,7 +59,6 @@ SCHEDULERS = ("fcfs", "calibrated")
 SCHEDULER_CLS = "gleipnir.serving.prefill_scheduler.PrefillScheduler"
 SCHEDULER_LAMBDA = 500.0
 # Targets the host-memory KV tier was measured with (4B, TraceLab s05).
-OFFLOAD_TARGETS = ("4b",)
 OFFLOAD_RESERVE_GIB = 30.0  # host memory `auto` leaves to the server (user)
 OFFLOAD_MIN_GIB = 8
 # H100 targets that serve with an FP8 KV cache: the 27B's BF16 cache holds
@@ -381,10 +380,6 @@ def prepare_h100(
         raise SystemExit("--scheduler and --kv-offload-gib need --prefix-caching")
     if offload_gib != "auto" and offload_gib < 0:
         raise SystemExit("--kv-offload-gib must be non-negative")
-    if offload_gib and target.key not in OFFLOAD_TARGETS:
-        raise SystemExit(
-            f"the host-memory KV tier is validated for {OFFLOAD_TARGETS} only"
-        )
     ceiling = h100_stack.NATIVE_POSITIONS if native_rope else h100_stack.YARN_POSITIONS
     limit = ceiling if limit is None else limit
     if not 0 < limit <= ceiling:
@@ -483,7 +478,7 @@ def main() -> None:
         "--kv-offload-gib",
         type=parse_offload,
         default=0.0,
-        help="H100 4B, with --prefix-caching: a host-memory KV tier of this "
+        help="H100, with --prefix-caching: a host-memory KV tier of this "
         "many GiB in /dev/shm, or auto: available memory minus 30 GiB "
         "(Docker: --shm-size)",
     )

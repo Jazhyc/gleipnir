@@ -66,12 +66,6 @@ def cases(offload_gib: float, too_big_gib: float) -> list[Case]:
             refuse="need --prefix-caching",
         ),
         Case(
-            "refuse_offload_27b",
-            "27b",
-            ("--prefix-caching", "--kv-offload-gib", tier),
-            refuse="validated for",
-        ),
-        Case(
             "refuse_offload_over_shm",
             "4b",
             ("--prefix-caching", "--kv-offload-gib", f"{too_big_gib:g}"),
@@ -126,6 +120,15 @@ def auto_cases(docker: bool, shm_gib: int) -> list[Case]:
                 docker_shm=f"{shm_gib}g",
             ),
             Case(
+                "27b_offload_auto_shm_size",
+                "27b",
+                serve,
+                smoke,
+                burst=True,
+                docker_ipc=False,
+                docker_shm=f"{shm_gib}g",
+            ),
+            Case(
                 "refuse_offload_auto_docker_default_shm",
                 "4b",
                 serve,
@@ -133,7 +136,10 @@ def auto_cases(docker: bool, shm_gib: int) -> list[Case]:
                 docker_ipc=False,
             ),
         ]
-    return [Case("4b_offload_auto_host", "4b", serve, smoke, burst=True)]
+    return [
+        Case(f"{model}_offload_auto_host", model, serve, smoke, burst=True)
+        for model in ("4b", "27b")
+    ]
 
 
 def auto_size(log: Path) -> int | None:
