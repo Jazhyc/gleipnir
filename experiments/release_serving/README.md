@@ -497,12 +497,10 @@ the build, not a failed code path. Host RAM and default `/dev/shm` are
 recorded. One Lambda `gpu_1x_h100_sxm5`, terminated after the results are
 pulled.
 
-**Host change (2026-12-10, before any case ran).** Lambda had no H100 in any
-region, so the run moved to a Runpod Secure Cloud H100 SXM Pod created from
-image 1.2, with this checkout synced over its repository: that is phase 2 on
-the platform the image targets. Phase 1 and the Docker-flag case are
-dropped; the Pod's own `/dev/shm` takes the over-size refusal, and the tier
-size is set from it if it is below 64 GiB.
+**Host (2026-12-10, before any case ran).** Lambda had no H100 in any
+region, so a Runpod H100 Pod from image 1.2 was created; the user asked for
+Lambda instead, and it was terminated before anything ran on it. The check
+runs on Lambda as above, launched when capacity appears.
 
 ## Deferred image features
 

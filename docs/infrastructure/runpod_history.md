@@ -752,3 +752,10 @@ Terminated at 10:57 UTC (`podTerminate`; lookup null, `myself.pods` empty)
 after verified collection of 71 monitored logs and 97 record files
 (`logs/runpod/control_leaderboard/`); about $29.50. No Pod remains.
 
+For the [next image's H100 check](../../experiments/release_serving/README.md#next-image-h100-validation-frozen-2026-12-10-before-its-run)
+(2026-12-10), with Lambda out of H100 capacity: `m3v8hkeh87cyqj`
+(`gleipnir-image-h100`, Secure Cloud H100 SXM, AP-IN-1, $4.39/hour, image
+`1.2`, created through GraphQL `podFindAndDeployOnDemand`). It was created at
+09:17 UTC and was reachable over SSH about half an hour later. The user then
+asked for a Lambda H100, and it was terminated at 09:54 UTC with nothing run
+on it (`podTerminate`; `myself.pods` empty), about $2.70. No Pod remains.
