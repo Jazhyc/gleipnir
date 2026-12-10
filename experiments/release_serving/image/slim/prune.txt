@@ -1,2 +1,25 @@
 # Runtime distributions neither model's H100 path imports or maps (import
-# trace h100trace01); the B200 validation checks the other path.
+# trace h100trace02) and that vLLM, FlashInfer, Transformers, torch and Triton
+# import only from paths the monitors never take (benchmark plots, video
+# decoding, bitsandbytes quantization, MLA models) or not at all. Kept although
+# unused on the H100 path: CuTe DSL libraries, quack, instanttensor and the
+# pip CUDA toolchain (B200 kernels and JIT builds), hf-xet (downloads only).
+tokenspeed-triton    # 285 MB, imported by nothing
+tokenspeed-mla       # MLA attention backends only
+bitsandbytes         # a quantization method the stacks never select
+pynvvideocodec       # video decoding
+nccl-extensions      # multi-GPU communication; the image serves one GPU
+nccl4py
+wandb                # experiment tracking
+sentry-sdk
+matplotlib           # plotting (vLLM benchmark scripts)
+seaborn
+fonttools
+kiwisolver
+contourpy
+ruff                 # development tools
+pytest
+trl                  # training
+anthropic            # API clients
+jiter
+mcp
