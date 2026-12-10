@@ -64,9 +64,10 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
    at most 262,144 tokens) for exact comparison with the recorded runs.
    `--prefix-caching` keeps working; the TraceLab replay runs YaRN with
    align-mode caching.
-2. **Scheduling option.** If the TraceLab replay adopts `calibrated`, the image
-   gains it as an option for one-request-at-a-time monitoring with prefix
-   caching. Otherwise nothing is added.
+2. **Scheduling option.** The TraceLab replay adopted `calibrated` (user,
+   2026-12-10; [finding](../findings/serving/h100_tracelab_scheduling.md)),
+   so the image gains it as an option for one-request-at-a-time monitoring
+   with prefix caching, with λ = 500 tokens/s.
 3. **Weights and checkpoints.** Unchanged. YaRN goes in the serving command,
    not in `config.json`, so the release hashes and fetch checks stay valid.
 4. **Stock route.** The `-BF16` cards' `vllm serve` recipe stays at 32,768

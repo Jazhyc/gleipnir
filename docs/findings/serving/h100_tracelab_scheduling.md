@@ -44,9 +44,12 @@ Averaged over seeds, `calibrated` against `fcfs`:
 At 32 sessions `calibrated` answered 628 requests with a mean of 9.0 s;
 `fcfs` answered 139 with a mean of 138 s. The selection rule (mean −10% at
 some level, P99 no more than +10% and completions no more than −5% at every
-level) is met, using the clean rerun of one pass that a second driver
-overlapped for 30 s; with the overlapped pass the 4-session P99 rises 63.5%
-and the rule fails. `srjf` matched `calibrated` within noise.
+level) is met. One 4-session pass was overlapped for 30 s by a second
+driver started by mistake; it was rerun alone, and the user ruled
+(2026-12-10) that the rerun stands (the overlapped pass alone would raise
+that level's P99 63.5%). `calibrated` lowers P99 at every level with a
+queue; only P99.9 and the maximum rise. `srjf` matched `calibrated` within
+noise.
 
 - **The cache cliff.** Latency collapses once the sessions' live contexts
   outgrow the cache, at about 16 sessions of typical 100–150K-token
@@ -84,8 +87,7 @@ user decides whether the 4B adopts FP8 KV.
 
 ## Consequences
 
-- If the user accepts the rerun reading, `calibrated` goes into the next
-  serving image as an option for one-request-at-a-time monitoring with
+- `calibrated` goes into the next serving image as an option for one-request-at-a-time monitoring with
   prefix caching ([image plan](../../plans/yarn_default_context.md), item 2).
 - Scheduling only reorders what the cache can hold. Beyond the cliff, the
   remaining lever is a larger cache. FP8 KV doubles it but slows long-context

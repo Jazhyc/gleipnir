@@ -305,7 +305,9 @@ in place of the overlapped pass:
 −0.3%, +1.0%, +5.2% and +351%. **Rule: met** with the rerun. With the
 overlapped pass instead (mean 0.225 s, P99 4.06 s against 0.165 s and
 1.08 s for both other policies on the same windows) the 4-session P99 rises
-63.5% and condition 2 fails; the user decides which reading stands.
+63.5% and condition 2 fails. User decision (2026-12-10): the overlap was
+an operator error, not part of the protocol, so the rerun stands and
+`calibrated` is adopted as the image's scheduling option.
 
 - **Where it matters.** Latency collapses once the sessions' live contexts
   outgrow the cache: seed 0 had 2.09M tokens live at the end of its
