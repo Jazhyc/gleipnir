@@ -200,3 +200,7 @@ SCP stalled without transferring data, whereas MSS-capped rsync transferred a
 matched its remote SHA-256. The same path transferred a 116 MiB LoRA adapter in
 15 seconds with a matching checksum. The proxy uses only the Python standard
 library and is applied automatically to SSH, rsync, push, pull, and code sync.
+From the OVH VPS (2026-12-10) the stall does not occur and the proxy halves
+throughput: 200 MB from an H100 instance took 12 s over plain SSH and 22 s
+through the proxy, and a 5.3 GB image copy took 284 s over plain SSH. Use plain
+`ssh`/`scp` with the campaign key and known-hosts file for bulk copies there.
