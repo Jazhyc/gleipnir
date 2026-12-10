@@ -401,3 +401,25 @@ def test_offload_memory_check_names_the_docker_fix(tmp_path: Path, monkeypatch) 
     with pytest.raises(SystemExit, match="available host memory"):
         serve.check_offload_memory(120.0, meminfo=meminfo)
     serve.check_offload_memory(64.0, meminfo=meminfo)
+
+
+def test_auto_offload_leaves_the_reserve_and_respects_shm(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from collections import namedtuple
+
+    from experiments.release_serving import serve
+
+    usage = namedtuple("usage", "total used free")
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemTotal: {221 << 20} kB\nMemAvailable: {203 << 20} kB\n")
+    monkeypatch.setattr(serve.shutil, "disk_usage", lambda _: usage(0, 0, 190 << 30))
+    assert serve.auto_offload_gib(meminfo=meminfo) == 173
+    monkeypatch.setattr(serve.shutil, "disk_usage", lambda _: usage(0, 0, 110 << 30))
+    assert serve.auto_offload_gib(meminfo=meminfo) == 110
+    assert "--shm-size=173g" in capsys.readouterr().out
+    monkeypatch.setattr(serve.shutil, "disk_usage", lambda _: usage(0, 0, 64 << 20))
+    with pytest.raises(SystemExit, match="--shm-size=173g"):
+        serve.auto_offload_gib(meminfo=meminfo)
+    assert serve.parse_offload("auto") == "auto"
+    assert serve.parse_offload("64") == 64.0

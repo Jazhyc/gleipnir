@@ -245,6 +245,28 @@ more requests complete, without raising mean latency at 8 or 16 sessions by
 more than 10%. An engine crash fails the arm. Offloading and the host-aware
 cost are tested together, so a gain is credited to both; adopting them in the image is the user's decision.
 
+## Larger host tier at 32 sessions (frozen 2026-12-10, before its run)
+
+**Question.** The `s05` records show the sessions' live contexts at 32
+sessions peak at 5.0–6.9M tokens, beyond the 150 GiB tier's 4.9M, and that
+at least 2.3–3.3M tokens per pass (seeds 0 and 1) were recomputed after being
+lost from both tiers ([finding](../../../docs/findings/serving/h100_tracelab_scheduling.md)).
+Does the largest tier the image would choose remove that recomputation?
+
+**Arm.** As `s05` at 32 sessions only, seeds 0, 1 and 2, with the tier the
+image's `--kv-offload-gib auto` picks on the host (available memory minus a
+30 GiB reserve, the user's choice of 2026-12-10; `/dev/shm` remounted so it
+does not cap the tier), on the image check's instance after its cases
+(session `s06`).
+
+**Reported.** As `s05`, plus tokens recomputed per pass against the `s05`
+pass with the same seed, and the server's peak host memory.
+
+**Reading.** Descriptive; the tier is already adopted. The larger tier helps
+if, averaged over seeds, mean latency at 32 sessions falls by at least 10%
+against `s05` and more requests complete. An engine crash or host memory
+exhaustion fails the arm and is recorded against the 30 GiB reserve.
+
 ## Running
 
 Runs on a Lambda `gpu_1x_h100_sxm5` with a persistent filesystem, set up as

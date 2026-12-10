@@ -60,6 +60,8 @@ SCHEDULER_CLS = "gleipnir.serving.prefill_scheduler.PrefillScheduler"
 SCHEDULER_LAMBDA = 500.0
 # Targets the host-memory KV tier was measured with (4B, TraceLab s05).
 OFFLOAD_TARGETS = ("4b",)
+OFFLOAD_RESERVE_GIB = 30.0  # host memory `auto` leaves to the server (user)
+OFFLOAD_MIN_GIB = 8
 # H100 targets that serve with an FP8 KV cache: the 27B's BF16 cache holds
 # only about 622K tokens on 80 GB (kv27 passed its ID check).
 H100_FP8_KV = ("27b",)
@@ -272,25 +274,63 @@ def set_flag(command: list[str], flag: str, value: str) -> None:
         command += [flag, value]
 
 
+def host_memory(
+    shm: Path = Path("/dev/shm"), meminfo: Path = Path("/proc/meminfo")
+) -> tuple[int, int]:
+    """Bytes free in ``shm`` and the kernel's MemAvailable."""
+    fields = dict(line.split(":", 1) for line in meminfo.read_text().splitlines())
+    available = int(fields["MemAvailable"].split()[0]) * 1024
+    return shutil.disk_usage(shm).free, available
+
+
 def check_offload_memory(
     gib: float, shm: Path = Path("/dev/shm"), meminfo: Path = Path("/proc/meminfo")
 ) -> None:
     """The tier is an mmap in ``/dev/shm``: refuse before loading the model."""
     need = int(gib * (1 << 30))
-    free = shutil.disk_usage(shm).free
+    free, available = host_memory(shm, meminfo)
     if free < need:
         raise SystemExit(
             f"--kv-offload-gib {gib:g} needs {gib:g} GiB free in {shm}, which has "
-            f"{free / (1 << 30):.1f} GiB: run the container with --ipc=host or a "
-            f"larger --shm-size, or remount {shm} larger on a host"
+            f"{free / (1 << 30):.1f} GiB: run the container with a larger "
+            f"--shm-size (or --ipc=host), or remount {shm} larger on a host"
         )
-    fields = dict(line.split(":", 1) for line in meminfo.read_text().splitlines())
-    available = int(fields["MemAvailable"].split()[0]) * 1024
     if available < need:
         raise SystemExit(
             f"--kv-offload-gib {gib:g} exceeds the {available / (1 << 30):.1f} GiB "
             "of available host memory"
         )
+
+
+def auto_offload_gib(
+    shm: Path = Path("/dev/shm"), meminfo: Path = Path("/proc/meminfo")
+) -> int:
+    """Available host memory minus the reserve, whole GiB, capped by ``shm``."""
+    free, available = host_memory(shm, meminfo)
+    want = int(available / (1 << 30) - OFFLOAD_RESERVE_GIB)
+    gib = min(want, int(free / (1 << 30)))
+    note = (
+        f"available {available / (1 << 30):.1f} GiB minus a "
+        f"{OFFLOAD_RESERVE_GIB:g} GiB reserve; {shm} {free / (1 << 30):.1f} GiB free"
+    )
+    if gib < OFFLOAD_MIN_GIB:
+        raise SystemExit(
+            f"--kv-offload-gib auto found {max(gib, 0)} GiB ({note}): run the "
+            f"container with --shm-size={max(want, OFFLOAD_MIN_GIB)}g, or remount "
+            f"{shm} larger on a host"
+        )
+    print(f"gleipnir_serve_offload auto: {gib} GiB ({note})", flush=True)
+    if gib < want:
+        print(
+            f"gleipnir_serve_offload capped by {shm}: --shm-size={want}g (or a "
+            f"larger {shm}) would give {want} GiB",
+            flush=True,
+        )
+    return gib
+
+
+def parse_offload(value: str) -> float | str:
+    return value if value == "auto" else float(value)
 
 
 def h100_environment(state: Path, environ: dict) -> dict:
@@ -324,7 +364,7 @@ def prepare_h100(
     native_rope: bool = False,
     prefix_caching: bool = False,
     scheduler: str | None = None,
-    offload_gib: float = 0.0,
+    offload_gib: float | str = 0.0,
     environ: dict | None = None,
 ) -> tuple[list[str], dict]:
     """The H100 stack's command and environment for a release target."""
@@ -339,7 +379,7 @@ def prepare_h100(
         raise ValueError(f"scheduler must be one of {SCHEDULERS}")
     if (scheduler != "fcfs" or offload_gib) and not prefix_caching:
         raise SystemExit("--scheduler and --kv-offload-gib need --prefix-caching")
-    if offload_gib < 0:
+    if offload_gib != "auto" and offload_gib < 0:
         raise SystemExit("--kv-offload-gib must be non-negative")
     if offload_gib and target.key not in OFFLOAD_TARGETS:
         raise SystemExit(
@@ -349,6 +389,8 @@ def prepare_h100(
     limit = ceiling if limit is None else limit
     if not 0 < limit <= ceiling:
         raise SystemExit(f"context limit must be in (0, {ceiling}]")
+    if offload_gib == "auto":
+        offload_gib = auto_offload_gib()
     if offload_gib:
         check_offload_memory(offload_gib)
     state = STATE / target.key
@@ -439,10 +481,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--kv-offload-gib",
-        type=float,
+        type=parse_offload,
         default=0.0,
         help="H100 4B, with --prefix-caching: a host-memory KV tier of this "
-        "many GiB in /dev/shm (Docker: --ipc=host or --shm-size)",
+        "many GiB in /dev/shm, or auto: available memory minus 30 GiB "
+        "(Docker: --shm-size)",
     )
     parser.add_argument(
         "--prefix-caching",

@@ -504,6 +504,18 @@ region, so a Runpod H100 Pod from image 1.2 was created; the user asked for
 Lambda instead, and it was terminated before anything ran on it. The check
 runs on Lambda as above, launched when capacity appears.
 
+**`--kv-offload-gib auto` addendum (frozen 2026-12-10, before its run).**
+At the user's request, `auto` sizes the tier as available host memory minus
+a 30 GiB reserve, in whole GiB, capped by free `/dev/shm`; under 8 GiB it
+refuses with the `--shm-size` that would fit. Cases (`h100_check.py
+--auto-cases`, in image 1.2 with the checkout mounted, after phase 2):
+`4b_offload_auto_shm_size` (`--prefix-caching --kv-offload-gib auto`, the
+default `calibrated` scheduler, `--shm-size=200g` and no `--ipc=host`): as
+`4b_calibrated_offload`, plus the logged size within 2 GiB of available
+memory minus 30 GiB measured just before launch and equal to the connector's
+size; `refuse_offload_auto_docker_default_shm`: Docker's 64 MB `/dev/shm`
+must refuse with a `--shm-size=` hint.
+
 ## Deferred image features
 
 - **Optional persistent compile-cache mount**, mirroring
