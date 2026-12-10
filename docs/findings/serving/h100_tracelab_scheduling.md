@@ -113,6 +113,20 @@ The tier lives in `/dev/shm`, which must be large enough (Docker defaults to
 64 MB). Despite the failed rule, the user adopted the tier for the image
 (2026-12-10) for its bounded worst case and its gains up to 16 sessions.
 
+**Why 32 sessions still recompute (analysis of the `s05` records).** The tier
+is write-through: every computed chunk is copied to the host as it is
+prefilled, and the GPU cache drops blocks without copying them, so the host
+holds a superset of the GPU's contents and the two tiers together hold about
+4.9M distinct tokens, not 7M. At 32 sessions the sessions' live contexts
+peak at 5.0, 6.9 and 5.0M tokens (seeds 0–2), beyond the tier, against
+2.4–4.2M at 16 sessions. Passes at 32 sessions recompute 12.1, 10.6 and
+5.4M tokens; the new content they bring (each session's first context,
+compactions and per-turn growth, an upper bound on what must be computed)
+is 8.8, 8.3 and 7.1M, so on seeds 0 and 1 at least 3.3M and 2.3M tokens
+(about 100 and 70 s of prefill at 33K tokens/s) were computed earlier and
+lost from both tiers. A host tier of about 7M tokens (230 GB) would have
+held every live context in these passes.
+
 ## Consequences
 
 - `calibrated` goes into the next serving image as an option for one-request-at-a-time monitoring with
