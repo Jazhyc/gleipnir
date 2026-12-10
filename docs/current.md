@@ -129,7 +129,10 @@ them.
   extreme tail. The rule is met, and `calibrated` is adopted as an image
   option (user, 2026-12-10). An FP8 KV cache doubles the
   cache and wins at 16 sessions but loses at 32 (FP8 attention is about 30%
-  slower at 100K–1M tokens); adoption for the 4B is open
+  slower at 100K–1M tokens); adoption for the 4B is open. A 150 GiB
+  host-memory KV tier (vLLM's offloading connector, host-priced
+  `calibrated`) cuts the mean 97% at 8–16 sessions and the worst wait at 32
+  from 396 s to 106 s, but not the 32-session mean; adoption is open
   ([finding](findings/serving/h100_tracelab_scheduling.md)).
 - **YaRN by default:** static YaRN x4 left frozen-ID AUROC within 0.0003
   for both models on the H100 stack; a

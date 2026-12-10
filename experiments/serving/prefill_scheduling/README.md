@@ -411,3 +411,46 @@ helps a lot: at 16 sessions seed 1 (the near-1M-token sessions) goes from a
 - **The tail improves at both levels.** P99.9 and the maximum fall (251 s
   against 396 s at 32 sessions), since more sessions stay cached.
 - Whether the stack adopts an FP8 KV cache for the 4B is the user's call.
+
+**`s05`, host-memory offloading arm, 4B `calibrated`, 2026-12-10.** Lambda
+`gpu_1x_h100_sxm5` in us-south-2 (campaign `offload-s05`) with no persistent
+filesystem: compiler caches were restored from the box archive into a local
+directory set as `GLEIPNIR_H100_FS`. Runner code of `a3ac21b3`, same windows
+as `s03`. The first start failed before any pass: `/dev/shm` holds the host
+tier and defaulted to 113 GiB free, below the 150 GiB asked (files kept in
+`results|logs/.../s05_shm_failed/`). After `mount -o remount,size=190G
+/dev/shm` the tier came up at 161.06 GB and the sweep ran. Every pass ran to
+its deadline with no failed request, every check passed, the guard skipped
+no tail store, and the scheduler priced host-tier tokens in every pass that
+had them. Copies ran at 54.7 GB/s: at most 1,043 GB were reloaded per pass,
+in 19 s of its 600 s.
+
+Averaged over seeds 0–2, `s03` (BF16, no tier) → `s05` (BF16 + 150 GiB host
+tier, host-aware cost):
+
+| Sessions | Requests | Mean | P99 | P99.9 | Max | >60 s | GPU / host hit rate |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 172 → 210 | 8.84 → 0.22 (−97.5%) | 49.0 → 1.7 | 53.3 → 5.4 | 54 → 6 | 6.7 → 0 | 0.858 → 0.920 / 0.052 |
+| 16 | 561 → 619 | 10.03 → 0.33 (−96.7%) | 53.8 → 3.9 | 94.8 → 6.9 | 102 → 7 | 13.7 → 0 | 0.835 → 0.894 / 0.076 |
+| 32 | 628 → 700 | 9.02 → 8.76 (−2.9%) | 89.7 → 73.6 | 350.4 → 101.1 | 396 → 106 | 20.3 → 36.0 | 0.753 → 0.612 / 0.290 |
+
+**Reading: not met.** At 32 sessions more requests complete (+11.5%), but
+the mean falls 2.9%, not the 25% the rule asks; 8 and 16 sessions do not
+regress. By seed at 32 sessions: seed 0 completes 683 → 906 requests (mean
+10.2 → 8.5 s), seed 2 582 → 696 (6.1 → 1.2 s), seed 1 620 → 499 (10.8 →
+16.6 s).
+
+- **Below 32 sessions the tier removes the cliff.** The cliffs at 8 and 16
+  sessions in `s03` came from seed 1 (its near-1M-token sessions); with the
+  tier, seed 1 at 16 sessions goes from 176 requests at a 28.6 s mean to 338
+  at 0.33 s, and recomputes 1.5M tokens instead of 10.9M. Seeds 0 and 2 were
+  already sub-second and stay there.
+- **At 32 sessions the tail closes but the mean does not move.** The maximum
+  falls from 396 s to 106 s, so requests that `s03` starved now finish,
+  many of them after 60 s (the count over 60 s rises). Seed 1 recomputes
+  half the tokens of `s03` (10.6M against 22.2M) yet completes fewer, larger
+  requests: its GPU hits halve (59M → 30M tokens) as host reloads displace
+  other sessions' blocks from the GPU cache. Copy time is not the cause; the
+  replay does not isolate which ordering effect is.
+- Offloading and the host-aware cost were tested together, so the gains are
+  credited to both. Adopting them in the image is the user's call.

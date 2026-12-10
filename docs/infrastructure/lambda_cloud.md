@@ -1,6 +1,6 @@
 # Lambda Cloud
 
-**Current (2026-12-09).** H100 serving work runs on Lambda
+**Current (2026-12-10).** H100 serving work runs on Lambda
 `gpu_1x_h100_sxm5` instances (`$4.89/h`, Ubuntu 24.04), each with
 a persistent filesystem in its region holding the uv cache (`~/.cache/uv`
 links to it), the Hugging Face cache, the release weights, every
@@ -37,6 +37,15 @@ python scripts/lambda_cloud.py cache-save --campaign prefill-scheduling \
 python scripts/lambda_cloud.py cache-restore --campaign <campaign> \
   --file-system <filesystem> --name h100-vllm031
 ```
+
+**Without a filesystem.** A region with free capacity but no filesystem
+works the same way with a local directory: create
+`/lambda/nfs/<name>` (owned by the login user), `cache-restore` into it with
+`--file-system <name>`, link `~/.cache/uv` to it and set `GLEIPNIR_H100_FS`
+(the 2026-12-10 offloading run, us-south-2, `h100-local`). It disappears
+with the instance. Host-memory KV offloading keeps its tier in `/dev/shm`,
+which defaults to half of RAM (113 GiB free on a 221 GB host); remount it
+larger (`sudo mount -o remount,size=190G /dev/shm`) before asking for more.
 
 **History.** On 2026-10-24 the user
 authorized one `gpu_1x_h100_pcie` instance (`gleipnir-probe-generalization`,

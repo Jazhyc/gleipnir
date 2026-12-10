@@ -6,8 +6,8 @@ Date: 2026-12-09.
 Question: when one H100 serves the Gleipnir 4B to many agent sessions with
 prefix caching on and one request at a time, does PrefillOnly's
 cache-aware admission order (Du et al., arXiv 2505.07203, §6) lower latency
-against vLLM's first-come-first-served order, and does an FP8 KV cache
-extend how many sessions fit? Contracts, commands and per-session receipts:
+against vLLM's first-come-first-served order, and do an FP8 KV cache or a
+host-memory KV tier extend how many sessions fit? Contracts, commands and per-session receipts:
 [`prefill_scheduling`](../../../experiments/serving/prefill_scheduling/README.md).
 
 ## Setup
@@ -85,16 +85,38 @@ where the working set fits in 4.1M tokens the doubled cache wins by far; past
 it, the slower recompute dominates. The tail improves at both levels. The
 user decides whether the 4B adopts FP8 KV.
 
+## Host-memory KV tier
+
+vLLM 0.31's native offloading connector with 150 GiB of host memory (about
+4.9M tokens behind the 2.07M on the GPU, BF16 attention kept; Gated DeltaNet
+state only at request boundaries), with `calibrated` pricing host-tier tokens
+at 0.05 of a recomputed one. Averaged over seeds, against `calibrated`
+without the tier:
+
+| Sessions | Mean | Max | Requests | GPU / host hit rate |
+|---:|---:|---:|---:|---:|
+| 8 | 8.8 → 0.22 s (−97%) | 54 → 6 s | 172 → 210 | 0.858 → 0.920 / 0.052 |
+| 16 | 10.0 → 0.33 s (−97%) | 102 → 7 s | 561 → 619 | 0.835 → 0.894 / 0.076 |
+| 32 | 9.0 → 8.8 s (−3%) | 396 → 106 s | 628 → 700 | 0.753 → 0.612 / 0.290 |
+
+The frozen test (32 sessions: mean −25% and more requests) fails. Up to 16
+sessions the tier removes the cliff: the near-1M-token sessions that starved
+before reload their context instead of recomputing it, and every request
+finishes within 8 s. At 32 sessions more requests complete and the worst
+wait falls from 396 s to 106 s, but the mean holds; on one seed of three
+fewer requests complete, as reloads displace other sessions' blocks from the
+GPU cache. Copies ran at 54.7 GB/s and took at most 19 s of a 600 s pass.
+The tier lives in `/dev/shm`, which must be large enough (Docker defaults to
+64 MB). The user decides whether the image adopts it.
+
 ## Consequences
 
 - `calibrated` goes into the next serving image as an option for one-request-at-a-time monitoring with
   prefix caching ([image plan](../../plans/yarn_default_context.md), item 2).
 - Scheduling only reorders what the cache can hold. Beyond the cliff, the
   remaining lever is a larger cache. FP8 KV doubles it but slows long-context
-  attention. vLLM 0.31's native KV offloading to host memory
-  (`--kv-offloading-size`, which supports align-mode Mamba state; the H100
-  host has 221 GB of RAM) would keep BF16 attention. Offloading was not
-  tested, nor how `calibrated` would count offloaded blocks.
+  attention; a host-memory tier keeps BF16 attention and removes the cliff
+  through 16 sessions, but neither moves it at 32.
 - The 27B on H100 serves with FP8 KV, since BF16 cannot hold a 1M-token
   request: its ID check passed (pAUROC@20 0.9424
   vs 0.9420 BF16) and the cache grows from 621,863 to 1,165,994 tokens with
