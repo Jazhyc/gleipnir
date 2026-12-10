@@ -464,6 +464,8 @@ def main() -> None:
     if gpu in H100_GPUS:
         if args.recorded_graphs or args.transformers_tokenizer:
             raise SystemExit("the H100 stack has no recorded-command options")
+        if not (GIGATOKEN / "gigatoken").is_dir():
+            raise SystemExit(f"the H100 stack tokenizes with Gigatoken at {GIGATOKEN}")
         command, env = prepare_h100(
             target,
             args.host,
