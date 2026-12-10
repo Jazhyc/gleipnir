@@ -12,7 +12,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # JIT builds link dynamically, so the packages' static libraries (except nvcc's default cudart) are
 # dropped, about 1.6 GB.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3.12 python3.12-dev libnuma1 openssh-server ca-certificates \
+        python3.12 python3.12-dev libnuma1 openssh-server ca-certificates tini \
         cuda-nvcc-13-0 cuda-cudart-dev-13-0 cuda-cccl-13-0 cuda-nvrtc-dev-13-0 \
         libcublas-dev-13-0 libcusparse-dev-13-0 libcusolver-dev-13-0 \
     && ln -s /usr/bin/python3.12 /usr/local/bin/python3.12 \
@@ -36,5 +36,7 @@ ENV LIBRARY_PATH=/usr/local/cuda/lib64/stubs \
     TZ=Etc/UTC
 WORKDIR /workspace/gleipnir
 EXPOSE 8000
-ENTRYPOINT ["/opt/gleipnir-release/entrypoint.sh"]
+# tini reaps the server's children, so stopping a container that holds a large
+# host tier does not leave a zombie that Docker cannot kill.
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/gleipnir-release/entrypoint.sh"]
 CMD ["4b"]
