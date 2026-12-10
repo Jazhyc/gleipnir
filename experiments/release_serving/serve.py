@@ -8,8 +8,8 @@ On a B300 the same stack runs through ``hardware_hook`` after the attention
 kernel is compiled outside the server (``compile_attention``). On an H100 the
 image serves the H100 stack instead (``gleipnir.serving.h100_stack``, see
 ``prepare_h100``): static YaRN x4 to 1,048,576 tokens by default, the 27B with
-an FP8 KV cache, and optionally the ``calibrated`` admission scheduler and a
-host-memory KV tier.
+an FP8 KV cache, the ``calibrated`` admission scheduler whenever prefix
+caching is on, and optionally a host-memory KV tier.
 Run with the serving interpreter, ``PYTHONPATH=src:.``, from the repository.
 """
 
@@ -323,7 +323,7 @@ def prepare_h100(
     limit: int | None = None,
     native_rope: bool = False,
     prefix_caching: bool = False,
-    scheduler: str = "fcfs",
+    scheduler: str | None = None,
     offload_gib: float = 0.0,
     environ: dict | None = None,
 ) -> tuple[list[str], dict]:
@@ -333,6 +333,8 @@ def prepare_h100(
     from gleipnir.serving import h100_stack
     from gleipnir.serving.offload_connector import RECEIPT, connector_config
 
+    if scheduler is None:
+        scheduler = "calibrated" if prefix_caching else "fcfs"
     if scheduler not in SCHEDULERS:
         raise ValueError(f"scheduler must be one of {SCHEDULERS}")
     if (scheduler != "fcfs" or offload_gib) and not prefix_caching:
@@ -430,9 +432,10 @@ def main() -> None:
     parser.add_argument(
         "--scheduler",
         choices=SCHEDULERS,
-        default="fcfs",
-        help="H100, with --prefix-caching: calibrated serves one request at a "
-        "time, cheapest uncached work first (aged at 500 tokens/s)",
+        default=None,
+        help="H100, with --prefix-caching (default there: calibrated): "
+        "calibrated serves one request at a time, cheapest uncached work first "
+        "(aged at 500 tokens/s); fcfs keeps vLLM's arrival order",
     )
     parser.add_argument(
         "--kv-offload-gib",
@@ -479,7 +482,7 @@ def main() -> None:
         print(f"gleipnir_serve_gpu {gpu}: H100 stack", flush=True)
         supervise(target, command, env, args)
         return
-    if args.scheduler != "fcfs" or args.kv_offload_gib or args.native_rope:
+    if args.scheduler is not None or args.kv_offload_gib or args.native_rope:
         raise SystemExit(
             "--scheduler, --kv-offload-gib and --native-rope apply to the H100 "
             "stack only in this image"

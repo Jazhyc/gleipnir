@@ -68,8 +68,8 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
    align-mode caching.
 2. **Scheduling option.** The TraceLab replay adopted `calibrated` (user,
    2026-12-10; [finding](../findings/serving/h100_tracelab_scheduling.md)),
-   so the image gains it as an option for one-request-at-a-time monitoring
-   with prefix caching, with λ = 500 tokens/s. It also gains the host-memory
+   so the image serves it, with λ = 500 tokens/s, by default whenever prefix
+   caching is on (`--scheduler fcfs` keeps vLLM's order; user, 2026-12-10). It also gains the host-memory
    KV tier ([`offload_connector`](../../src/gleipnir/serving/offload_connector.py),
    host-tier tokens priced at 0.05; user, 2026-12-10, after `s05`), opt-in
    with a size in GiB and only together with prefix caching. The image checks

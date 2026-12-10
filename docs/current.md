@@ -126,8 +126,8 @@ them.
   a Lambda H100 ([experiment](../experiments/serving/prefill_scheduling/README.md)).
   On TraceLab agent sessions it cuts mean latency 60–94% once contexts
   outgrow the 4B's prefix cache (16–32 sessions), at the cost of a longer
-  extreme tail. The rule is met, and `calibrated` is adopted as an image
-  option (user, 2026-12-10). An FP8 KV cache doubles the
+  extreme tail. The rule is met, and `calibrated` is adopted for the image,
+  as the default whenever prefix caching is on (user, 2026-12-10). An FP8 KV cache doubles the
   cache and wins at 16 sessions but loses at 32 (FP8 attention is about 30%
   slower at 100K–1M tokens); the user ruled it out for the 4B (2026-12-10). A 150 GiB
   host-memory KV tier (vLLM's offloading connector, host-priced

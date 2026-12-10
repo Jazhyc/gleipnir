@@ -351,6 +351,24 @@ def test_h100_path_reproduces_the_recorded_h100_commands(
         assert env["GLEIPNIR_SCHEDULER_LAMBDA"] == "500.0"
 
 
+def test_h100_prefix_caching_defaults_to_the_calibrated_scheduler(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from experiments.release_serving import serve
+
+    monkeypatch.setattr(serve, "STATE", tmp_path)
+    for options, policy in (
+        ({}, None),
+        ({"prefix_caching": True}, "calibrated"),
+        ({"prefix_caching": True, "scheduler": "fcfs"}, None),
+    ):
+        command, env = serve.prepare_h100(
+            TARGETS["4b"], "0.0.0.0", 8000, native_rope=True, environ={}, **options
+        )
+        assert env.get("GLEIPNIR_SCHEDULER_POLICY") == policy
+        assert ("--scheduler-cls" in command) == (policy is not None)
+
+
 def test_h100_options_refuse_unvalidated_combinations(
     tmp_path: Path, monkeypatch
 ) -> None:

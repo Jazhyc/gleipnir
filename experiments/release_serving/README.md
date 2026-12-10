@@ -461,8 +461,10 @@ at the user's request (2026-12-10). `serve.py` now detects an
 ([`gleipnir.serving.h100_stack`](../../src/gleipnir/serving/h100_stack.py)):
 static YaRN x4 to 1,048,576 tokens (`--native-rope`: at most 262,144), the
 27B with an FP8 KV cache, `/v1/monitor/score` as on the B200, and, with
-`--prefix-caching`, `--scheduler calibrated` (one request at a time) and
-`--kv-offload-gib N` (4B only; refused before the model loads if `/dev/shm`
+`--prefix-caching`, the `calibrated` scheduler (one request at a time; the
+default with prefix caching since the user's ruling of 2026-12-10, after this
+check was frozen; its cases pass `--scheduler calibrated` explicitly;
+`--scheduler fcfs` keeps vLLM's order) and `--kv-offload-gib N` (4B only; refused before the model loads if `/dev/shm`
 or available memory is short). The B200 path is unchanged until its own
 session.
 
