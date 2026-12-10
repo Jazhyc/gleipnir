@@ -93,6 +93,18 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
      each GPU, captured as whole directories after a clean start (0.1's
      trace-selected copy missed the cubins and failed with
      `KeyError: 'cubin'`); a fresh-machine start must hit them.
+6. **Slim base** (user, 2026-12-10). Image 1.2 is 15.3 GB compressed, about
+   10.5 GB of it Runpod's base image, which serving barely uses: its own
+   torch 2.9.1 (3.3 GB compressed; the runtime brings torch 2.13), the full
+   CUDA 13 development toolkit and cuDNN, Pythons 3.9–3.13, and DCGM,
+   Grafana and Prometheus. The next image starts from Ubuntu 24.04 with
+   Python 3.12.3 (the runtime venv's interpreter), only the CUDA 13 `nvcc`
+   packages the H100 path's JIT builds need, and its own SSH start for
+   `PUBLIC_KEY` (today the base's `/start.sh`), then copies the same runtime
+   trees; target about 5 GB compressed. Before the build, every shared
+   library the runtimes load must resolve without the old base (`ldd` over
+   their `.so` files); the fresh-machine checks on both GPUs and the
+   synthetic identity scores then decide it.
 
 ## Validation (before release)
 
