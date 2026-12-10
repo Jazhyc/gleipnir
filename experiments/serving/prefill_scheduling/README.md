@@ -325,3 +325,32 @@ overlapped pass instead (mean 0.225 s, P99 4.06 s against 0.165 s and
   (2026-12-09).
 - **`srjf` matches `calibrated`** within noise everywhere: the cache test,
   not the aging, does the work.
+
+**`s04`, FP8 KV cache arm, 4B `calibrated`, 2026-12-09.** Same instance,
+filesystem and windows as `s03`, runner code of `05f5b723`, step `fastkv`.
+Every pass ran to its deadline with no failed request, and every check passed.
+The FP8 KV cache held 4,117,681 tokens against 2,065,041 with BF16 (1.99×):
+the align-mode GDN snapshots did not limit the gain.
+
+Averaged over seeds 0–2, BF16 (`s03`) → FP8 (`s04`):
+
+| Sessions | Requests | Mean | P99 | P99.9 | Max | >60 s | Hit rate |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 561 → 597 | 10.03 → 2.26 (−77.4%) | 53.8 → 52.2 | 94.8 → 55.5 | 102 → 56 | 13.7 → 3.0 | 0.835 → 0.951 |
+| 32 | 628 → 555 | 9.02 → 14.33 (+58.9%) | 89.7 → 115.0 | 350.4 → 201.6 | 396 → 251 | 20.3 → 43.3 | 0.753 → 0.876 |
+
+**Reading: the cliff does not move** by the frozen test: at 32 sessions the
+mean rises 59% and 12% fewer requests complete. Below that, the larger cache
+helps a lot: at 16 sessions seed 1 (the near-1M-token sessions) goes from a
+28.6 s to a 5.8 s mean, and the other seeds stay sub-second.
+
+- **Why 32 sessions get worse.** The FP8 cache recomputes half as many tokens
+  (seed 1: 10.7M against 22.2M) yet serves fewer: from the server's 10 s
+  throughput lines, busy FP8 passes computed about 19–25K uncached tokens/s
+  against 30–33K for BF16. FP8 attention (FA3, head dimension 256) costs
+  about 30% at these 100K–1M-token contexts, extending the length trend in
+  [`kv01`](../h100_serving/README.md#run-log) (+7% above 16K). Once even
+  4.1M tokens are exceeded, the slower recompute dominates.
+- **The tail improves at both levels.** P99.9 and the maximum fall (251 s
+  against 396 s at 32 sessions), since more sessions stay cached.
+- Whether the stack adopts an FP8 KV cache for the 4B is the user's call.

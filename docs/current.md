@@ -124,13 +124,18 @@ them.
 - **Admission scheduling:** PrefillOnly's cache-aware shortest-job-first
   admission against FCFS, with prefix caching and one request at a time, on
   a Lambda H100 ([experiment](../experiments/serving/prefill_scheduling/README.md)).
-  On the paper's workloads it cut mean latency up to 18% but raised P99
-  1.4–2.8x near capacity (rule not met); the TraceLab agent-session replay
-  at a 1M context decides.
+  On TraceLab agent sessions it cuts mean latency 60–94% once contexts
+  outgrow the 4B's prefix cache (16–32 sessions), at the cost of a longer
+  extreme tail; the rule is met with the clean rerun of one overlapped pass,
+  and which reading stands is the user's call. An FP8 KV cache doubles the
+  cache and wins at 16 sessions but loses at 32 (FP8 attention is about 30%
+  slower at 100K–1M tokens); adoption for the 4B is open
+  ([finding](findings/serving/h100_tracelab_scheduling.md)).
 - **YaRN by default:** static YaRN x4 left frozen-ID AUROC within 0.0003
   for both models on the H100 stack; a
   [plan](plans/yarn_default_context.md) makes 1M tokens the image default
-  and adds H100 support, to ship with the scheduling result.
+  and adds H100 support, to ship with the scheduling result; the 27B on H100
+  uses an FP8 KV cache, which passed its ID check.
 
 ## Open items
 
