@@ -164,7 +164,17 @@ B200 stack on a Runpod B200; H100 stack on a Lambda or Runpod H100.
 
 - `experiments/release_serving/README.md`: an image section, the
   context-limit section, and the scheduling and offload switches with their
-  host requirements (RAM, `/dev/shm`, `--ipc=host`).
+  host requirements (RAM; the tier needs no `/dev/shm` since `42429498`).
+- Scaling out (user, 2026-12-10), in the image section and the project
+  README: one container per GPU, since both models fit on one GPU and the
+  validated stack, scheduler and anonymous tier assume a single worker; route
+  each session's requests to one replica (for example by hashing the session
+  ID) so its growing prefix stays in that replica's cache; on a shared host
+  give every container `--memory` or an explicit `--kv-offload-gib`, because
+  `auto` otherwise lets the first container take nearly all host memory; and
+  watch for one very long session dominating a replica (the open
+  reload-displacement item). No shared cross-replica KV store, and no tensor
+  or context parallelism: the user ruled TP out for the foreseeable future.
 - Cards (`model_releases/hf/gleipnir-{4b,27b}{,-bf16}/README.md`): input
   limit 1,048,576; scores past 262,144 unvalidated; the YaRN score shift;
   `--native-rope`.
