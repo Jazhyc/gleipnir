@@ -621,6 +621,16 @@ from the case list, and the 27B auto case checks it launches and reloads.
   cache entry (88–162 MB); merged, 741 MB and 38 MB under zstd. The diffs
   also showed about 390 bytecode files compiled at import and a TileLang
   cache, so `image/slim/capture_caches.sh` now captures those too.
+- `h100cache02` (`capture_caches.sh`, 1.3-rc1): the same six
+  configurations, all scores equal to the references; 785 MB of caches and
+  bytecode, 40 MB under zstd. `1.3-rc2` (rc1 plus that `caches.tar`, built in
+  319 s) skipped compilation: ready in 68 s (4B) and 86 s (27B), 106/118 s
+  with the auto tier (`h100rc03`/`04`, 9 of 9 passed). But `27b_calibrated`
+  scored 0.544794 / 0.435768 against 0.542728 / 0.412495, and repeats
+  (`h100rc05`–`20`) showed a warm-start race in the 27B's online FP8
+  projections: [finding](../../docs/findings/serving/h100_fp8_warm_start_race.md).
+  rc2 is not pushed; the instance was terminated after the results were
+  copied to the Storage Box.
 
 ## Deferred image features
 

@@ -15,7 +15,7 @@
 set -uo pipefail
 IMG=$1; OUT=$(realpath -m "$2"); MODELS=${3:-$HOME/models-release}
 ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)
-CAPTURED='^/(root/\.cache|root/\.triton|root/\.nv|root/\.tilelang|tmp/torchinductor_root|workspace/gleipnir/\.cache)/|^/(tmp/gleipnir-vllm031-runtime|tmp/gleipnir-serving-runtime|workspace/gleipnir/src)/.*\.pyc$'
+CAPTURED='^/(root/\.cache|root/\.triton|root/\.nv|root/\.tilelang|tmp/torchinductor_root|workspace/gleipnir/\.cache)/|^/(tmp/gleipnir-vllm031-runtime|tmp/gleipnir-serving-runtime|workspace/gleipnir/src|workspace/gleipnir/experiments)/.*\.pyc$'
 mkdir -p "$OUT/cases"; rm -f "$OUT/capture.jsonl"
 run() {
   name=$1; model=$2; smoke=$3; shift 3
