@@ -9,12 +9,15 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Python 3.12.3 is the runtime venv's interpreter (pyvenv.cfg home /usr/local/bin); its
 # headers and gcc build the C helper Triton compiles at startup.
 # The CUDA 13 compiler packages are what the H100 stack's JIT builds use on a bare host.
+# JIT builds link dynamically, so the packages' static libraries (except nvcc's default cudart) are
+# dropped, about 1.6 GB.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3.12 python3.12-dev libnuma1 openssh-server ca-certificates \
         cuda-nvcc-13-0 cuda-cudart-dev-13-0 cuda-cccl-13-0 cuda-nvrtc-dev-13-0 \
         libcublas-dev-13-0 libcusparse-dev-13-0 libcusolver-dev-13-0 \
     && ln -s /usr/bin/python3.12 /usr/local/bin/python3.12 \
     && ln -s /usr/bin/python3.12 /usr/local/bin/python3 \
+    && find /usr/local/cuda-13.0 \( -name '*_static*.a' -o -name '*.alt.*' \) ! -name libcudart_static.a -delete \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /run/sshd && chmod 1777 /tmp
 COPY --from=source /tmp/gleipnir-vllm031-runtime /tmp/gleipnir-vllm031-runtime
