@@ -83,7 +83,8 @@ these 100K–1M-token contexts (about 19–25K tokens/s against 30–33K while
 busy; the 2026-12-08 port measured +7% above 16K tokens). Up to the point
 where the working set fits in 4.1M tokens the doubled cache wins by far; past
 it, the slower recompute dominates. The tail improves at both levels. The
-user decides whether the 4B adopts FP8 KV.
+user ruled out FP8 KV for the 4B (2026-12-10); the 27B keeps it, since BF16
+cannot hold a 1M-token request.
 
 ## Host-memory KV tier
 

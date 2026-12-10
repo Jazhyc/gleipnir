@@ -410,7 +410,8 @@ helps a lot: at 16 sessions seed 1 (the near-1M-token sessions) goes from a
   4.1M tokens are exceeded, the slower recompute dominates.
 - **The tail improves at both levels.** P99.9 and the maximum fall (251 s
   against 396 s at 32 sessions), since more sessions stay cached.
-- Whether the stack adopts an FP8 KV cache for the 4B is the user's call.
+- The user ruled out an FP8 KV cache for the 4B (2026-12-10); the 4B keeps
+  BF16 KV with the host-memory tier (`s05`).
 
 **`s05`, host-memory offloading arm, 4B `calibrated`, 2026-12-10.** Lambda
 `gpu_1x_h100_sxm5` in us-south-2 (campaign `offload-s05`) with no persistent
