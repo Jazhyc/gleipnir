@@ -144,6 +144,15 @@ cache, not the tier's size, limits the worst seed
 
 ## Consequences
 
+- **Open: reload displacement.** On `s06` seed 1, the two sessions of
+  777–967K tokens get 7 requests (2, starved at 604 s, without the tier), and
+  each reload fills about 45% of the GPU cache; the other 34 sessions fall
+  from 618 requests at 8.9 s (`s03`) to 493 at 15.7 s (`s05`) and 393 at
+  24.9 s (`s06`). Throughput drops from 119K to 102K prompt tokens/s although
+  the copies account for about 22 s of the 600 s pass. `calibrated` does not
+  price the blocks an admission evicts; the user wants a better scheduler
+  before image 1.3 ([plan](../../plans/yarn_default_context.md), item 2).
+
 - `calibrated` goes into the next serving image as the default whenever
   prefix caching is on ([image plan](../../plans/yarn_default_context.md),
   item 2), with the host-memory KV tier and its host-aware cost as an option

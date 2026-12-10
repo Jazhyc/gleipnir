@@ -79,6 +79,15 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
    the H100 stack with the 4B only; the 27B gets the tier too (user,
    2026-12-10), checked for launch and reload only, and the validation below
    covers the B200 stack.
+   - **Better scheduler before 1.3** (user, 2026-12-10). `s06` showed that
+     `calibrated` prices only a request's own uncached work: on seed 1 the two
+     near-1M-token sessions, served instead of starved, displace the other 34
+     sessions' GPU blocks (their mean 15.7 → 24.9 s as the tier grew), and
+     reloads cost more time than their copies. A scheduler study, under a
+     contract frozen before its runs and with transfer times recorded, tries
+     displacement-aware costs, reload prices from measured time, overlapping
+     loads with compute, and an explicit bound on any session's wait; the
+     image ships whichever policy that study selects.
 3. **Weights and checkpoints.** Unchanged. YaRN goes in the serving command,
    not in `config.json`, so the release hashes and fetch checks stay valid.
 4. **Stock route.** The `-BF16` cards' `vllm serve` recipe stays at 32,768
