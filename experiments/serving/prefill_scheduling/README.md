@@ -195,6 +195,52 @@ without raising mean latency at 16 sessions by more than 10%. The result
 informs whether the serving stack adopts an FP8 KV cache, which the user
 decides; nothing changes in the image on this run alone.
 
+## Host-memory offloading arm (frozen 2026-12-10, before its runs)
+
+Past the cliff the 4B's 2.07M-token prefix cache cannot hold the sessions'
+live contexts; an FP8 cache doubled it but slowed long-context attention
+(`s04`). Here the GPU cache stays BF16 and a host-memory tier sits behind it.
+
+**Technique.** vLLM 0.31's native `OffloadingConnector` with its single CPU
+tier: each finished prompt block (528 tokens, every layer) is copied by the
+copy engine into pinned host memory as it is computed (write-through); the
+host tier evicts LRU. On admission, tokens missing from the GPU cache are
+looked up in the host tier, and a hit is copied back asynchronously before
+the request runs; a request waiting for its copy does not hold the running
+slot. Gated DeltaNet state is kept only at request boundaries (vLLM 0.31's
+default `prefix_cache_retention_interval` of 0), so the tier holds mostly
+attention KV. It loads through
+[`gleipnir.serving.offload_connector`](../../../src/gleipnir/serving/offload_connector.py),
+which is vLLM's connector with one guard: vLLM 0.31.0 kills the engine on an
+out-of-window partial-tail state store (vLLM issue 61970, resumed long
+conversations), and the guard skips that store, as the unmerged fix does,
+counting each skip. References: CachedAttention (Gao et al., USENIX ATC
+2024, arXiv 2403.19708) for session KV in host memory; Marconi (arXiv
+2411.19379) and HiState (arXiv 2610.41508) for recurrent state in hybrid
+models.
+
+**Arm.** 150 GiB of host memory (of the host's 221 GB), about 4.9M tokens
+at the 4B's 32.9 KB per token; the server log's tier size is recorded.
+`fcfs` and `calibrated` (unchanged: it counts GPU hits only), BF16 KV cache,
+the TraceLab replay at 8, 16 and 32 sessions, seeds 0, 1 and 2, otherwise as
+`s03` (session `s05`). Each pass starts with both tiers empty. Each policy is
+compared with itself in `s03`, which replays the same windows.
+
+**Reported.** The tier size; per policy and level, averaged over seeds:
+completed requests, mean, P99, P99.9 and maximum latency, requests over
+60 s, the GPU hit rate and the host hit rate (offload-tier tokens over all
+prompt tokens); skipped tail stores.
+
+**Reading.** Offloading moves the cliff if, for `calibrated` at 32 sessions
+averaged over seeds, mean latency falls by at least 25% against `s03` and
+more requests complete, without raising mean latency at 8 or 16 sessions by
+more than 10%. The same test is reported for `fcfs`, and `calibrated`
+against `fcfs` under offloading by the selection rule's three conditions,
+for information (the scheduler is already adopted). An engine crash fails
+the arm. Adopting offloading in the image is the user's decision; a
+`calibrated` cost that prices host hits at their copy time comes after, and
+only if offloading helps.
+
 ## Running
 
 Runs on a Lambda `gpu_1x_h100_sxm5` with a persistent filesystem, set up as
@@ -210,9 +256,14 @@ experiments/serving/prefill_scheduling/driver.sh s03 "4b:calibrated 4b:srjf 4b:f
 experiments/serving/prefill_scheduling/driver.sh s04 "4b:calibrated" \
     --workloads tracelab --seeds 0 1 2 --concurrency 16 32 \
     --max-model-len 1048576 --kv-cache-dtype fp8
+experiments/serving/prefill_scheduling/driver.sh s05 "4b:calibrated 4b:fcfs" \
+    --workloads tracelab --seeds 0 1 2 --concurrency 8 16 32 \
+    --max-model-len 1048576 --offload-gib 150
 ```
 
-With `--kv-cache-dtype fp8` the result directory gains an `_fp8kv` suffix.
+With `--kv-cache-dtype fp8` the result directory gains an `_fp8kv` suffix;
+with `--offload-gib N` an `_offloadNg` suffix and an `offload.json` receipt
+(skipped tail stores).
 
 The trace is downloaded once to `data/tracelab/` and checked against its
 hash.

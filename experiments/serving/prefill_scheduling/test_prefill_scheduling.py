@@ -87,6 +87,7 @@ def test_server_command_adds_caching_no_batching_and_the_scheduler():
     fcfs = run.server_command("4b", Path("/m"), Path("/p"), "fcfs")
     assert "--scheduler-cls" not in fcfs
     assert "--kv-cache-dtype" not in fcfs
+    assert "--kv-transfer-config" not in fcfs
 
 
 def test_server_command_takes_an_fp8_kv_cache():
@@ -98,13 +99,45 @@ def test_server_command_takes_an_fp8_kv_cache():
         run.server_command("4b", Path("/m"), Path("/p"), "fcfs", kv_cache_dtype="int4")
 
 
+def test_server_command_adds_the_patched_offload_tier():
+    import json
+
+    from gleipnir.serving import offload_connector
+
+    command = run.server_command("4b", Path("/m"), Path("/p"), "fcfs", offload_gib=150)
+    config = json.loads(command[command.index("--kv-transfer-config") + 1])
+    assert config["kv_connector"] == offload_connector.CONNECTOR
+    assert config["kv_connector_module_path"] == "gleipnir.serving.offload_connector"
+    assert config["kv_role"] == "kv_both"
+    assert config["kv_connector_extra_config"] == {"cpu_bytes_to_use": 150 << 30}
+    with pytest.raises(ValueError):
+        run.server_command("4b", Path("/m"), Path("/p"), "fcfs", offload_gib=-1)
+    with pytest.raises(ValueError):
+        run.run("4b", "fcfs", "x", workloads=("credit_verification",), offload_gib=8)
+
+
+def test_offload_guard_drops_only_out_of_window_partial_tails():
+    from gleipnir.serving.offload_connector import in_window
+
+    entries = [("g0", 7, 1056), ("g1", 8, 1100), ("g2", 9, 2000), ("g3", 5, 1584)]
+    # 528-token blocks, a 1,200-token window: the 2,000 tail goes; aligned stay.
+    assert in_window(entries, 528, 1200) == [entries[0], entries[1], entries[3]]
+
+
 def test_cache_counters_sum_engines():
     text = (
         'vllm:prefix_cache_queries_total{engine="0",model_name="monitor"} 1200.0\n'
         'vllm:prefix_cache_hits_total{engine="0",model_name="monitor"} 900.0\n'
         'vllm:prefix_cache_queries_created{engine="0"} 1.7e9\n'
+        'vllm:external_prefix_cache_queries_total{engine="0"} 300.0\n'
+        'vllm:external_prefix_cache_hits_total{engine="0"} 250.0\n'
     )
-    assert run.cache_counters(text) == {"queries": 1200.0, "hits": 900.0}
+    assert run.cache_counters(text) == {
+        "queries": 1200.0,
+        "hits": 900.0,
+        "external_queries": 300.0,
+        "external_hits": 250.0,
+    }
 
 
 def test_summary_reports_tail_latency_and_hit_rate():
@@ -113,6 +146,7 @@ def test_summary_reports_tail_latency_and_hit_rate():
     assert summary["p50_latency_seconds"] == 50 and summary["p99_latency_seconds"] == 99
     assert summary["requests_per_second"] == 2.0
     assert summary["prefix_cache"]["hit_rate"] == 0.25
+    assert summary["prefix_cache"]["host_hit_rate"] == 0.0
 
 
 @pytest.fixture(scope="module")
@@ -295,7 +329,7 @@ def test_replay_sessions_keeps_sessions_active_closed_loop(three_letter):
             return await run.replay_sessions(http, streams, 3, 0.5)
 
     rows, elapsed, cache = asyncio.run(go())
-    assert elapsed >= 0.5 and cache == {"queries": 0.0, "hits": 0.0}
+    assert elapsed >= 0.5 and not any(cache.values())
     # The three opening contexts are sent untimed before the clock starts.
     assert len({r["slot"] for r in rows}) == 3 and len(rows) == len(seen) - 3 > 9
     assert {r["round"] for r in rows if r["window"] < 3} <= {1, 2}
@@ -306,3 +340,26 @@ def test_replay_sessions_keeps_sessions_active_closed_loop(three_letter):
             range(mine[0]["round"], mine[0]["round"] + len(mine))
         )
         assert len({r["slot"] for r in mine}) == 1
+
+
+def test_offload_reset_retries_until_transfers_finish():
+    import asyncio
+
+    import httpx
+
+    calls = []
+
+    def handler(request):
+        if request.url.path == "/metrics":
+            return httpx.Response(200, text="")
+        calls.append(dict(request.url.params))
+        return httpx.Response(200, json={"success": len(calls) > 1})
+
+    async def go():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="http://x"
+        ) as http:
+            await run.reset_cache(http, external=True)
+
+    asyncio.run(go())
+    assert calls == [{"reset_external": "true"}] * 2

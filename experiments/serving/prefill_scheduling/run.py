@@ -31,6 +31,8 @@ from experiments.serving.h100_serving import run as h100
 from experiments.serving.prefill_scheduling import tracelab, workload
 from gleipnir.repository import repo_root
 from gleipnir.serving.agent_benchmark import classify_score
+from gleipnir.serving.offload_connector import RECEIPT as OFFLOAD_RECEIPT
+from gleipnir.serving.offload_connector import connector_config
 
 ROOT = repo_root(__file__)
 OUT = ROOT / "results/prefill_scheduling"
@@ -55,8 +57,11 @@ TRACE_DIR = ROOT / "data/tracelab"
 SCHEDULER = "gleipnir.serving.prefill_scheduler.PrefillScheduler"
 TIMEOUT_SECONDS = 3600
 METRICS = re.compile(
-    r"^vllm:prefix_cache_(queries|hits)_total\{[^}]*\}\s+([0-9.eE+-]+)$", re.M
-)
+    r"^vllm:((?:external_)?prefix_cache_(?:queries|hits))_total\{[^}]*\}"
+    r"\s+([0-9.eE+-]+)$",
+    re.M,
+)  # local (GPU) and external (offload tier) prefix-cache tokens
+RESET_SECONDS = 120.0  # an offload reset waits for in-flight transfers
 
 
 def set_flag(command: list[str], flag: str, value: str) -> None:
@@ -73,11 +78,14 @@ def server_command(
     policy: str,
     max_model_len: int = MAX_MODEL_LEN,
     kv_cache_dtype: str = "auto",
+    offload_gib: float = 0.0,
 ) -> list[str]:
     """The H100 fast stack with prefix caching and no batching.
 
     Contexts beyond the native 262,144 positions use static YaRN x4. An FP8
     KV cache (the H100 `fastkv` step) holds about twice the attention tokens.
+    `offload_gib` adds a pinned host-memory tier behind the prefix cache
+    (vLLM's native offloading, `gleipnir.serving.offload_connector`).
     """
     if policy not in POLICIES:
         raise ValueError(f"unknown policy {policy}")
@@ -92,14 +100,21 @@ def server_command(
         raise ValueError(f"unknown KV cache dtype {kv_cache_dtype}")
     if kv_cache_dtype != "auto":
         command += ["--kv-cache-dtype", kv_cache_dtype]
+    if offload_gib < 0:
+        raise ValueError("offload size must be non-negative")
+    if offload_gib:
+        config = connector_config(int(offload_gib * (1 << 30)))
+        command += ["--kv-transfer-config", json.dumps(config)]
     if policy != "fcfs":
         command += ["--scheduler-cls", SCHEDULER]
     return command
 
 
-def server_env(out: Path, policy: str) -> dict[str, str]:
+def server_env(out: Path, policy: str, offload: bool = False) -> dict[str, str]:
     env = h100.fast_env(out, dict(os.environ), h100.gigatoken_dir())
     env["VLLM_SERVER_DEV_MODE"] = "1"  # for POST /reset_prefix_cache
+    if offload:
+        env[OFFLOAD_RECEIPT] = str(out / "offload.json")
     if policy != "fcfs":
         env["GLEIPNIR_SCHEDULER_POLICY"] = policy
         env["GLEIPNIR_SCHEDULER_LAMBDA"] = str(LAMBDA)
@@ -108,9 +123,10 @@ def server_env(out: Path, policy: str) -> dict[str, str]:
 
 
 def cache_counters(text: str) -> dict[str, float]:
-    found = {"queries": 0.0, "hits": 0.0}
+    found = {"queries": 0.0, "hits": 0.0, "external_queries": 0.0}
+    found["external_hits"] = 0.0
     for name, value in METRICS.findall(text):
-        found[name] += float(value)
+        found[name.replace("prefix_cache_", "")] += float(value)
     return found
 
 
@@ -148,6 +164,12 @@ def summarize(rows: list[dict], seconds: float, cache: dict) -> dict:
         "prefix_cache": {
             **cache,
             "hit_rate": cache["hits"] / cache["queries"] if cache["queries"] else 0.0,
+            # Offload-tier hits, as a share of all prompt tokens.
+            "host_hit_rate": (
+                cache.get("external_hits", 0.0) / cache["queries"]
+                if cache["queries"]
+                else 0.0
+            ),
         },
     }
 
@@ -201,12 +223,20 @@ async def replay(
     return list(results), seconds, cache
 
 
-async def reset_cache(client: httpx.AsyncClient) -> dict[str, float]:
-    reset = await client.post("/reset_prefix_cache")
-    reset.raise_for_status()
-    if reset.json().get("success") is False:
-        raise RuntimeError("prefix cache reset refused")
-    return cache_counters((await client.get("/metrics")).text)
+async def reset_cache(
+    client: httpx.AsyncClient, external: bool = False
+) -> dict[str, float]:
+    """Empty the prefix cache, and with `external` the offload tier too."""
+    params = {"reset_external": "true"} if external else None
+    deadline = time.perf_counter() + (RESET_SECONDS if external else 0.0)
+    while True:
+        reset = await client.post("/reset_prefix_cache", params=params)
+        reset.raise_for_status()
+        if reset.json().get("success") is not False:
+            return cache_counters((await client.get("/metrics")).text)
+        if time.perf_counter() >= deadline:
+            raise RuntimeError("prefix cache reset refused")
+        await asyncio.sleep(1.0)
 
 
 async def replay_sessions(
@@ -214,6 +244,7 @@ async def replay_sessions(
     streams: list[tracelab.Stream],
     concurrency: int,
     seconds: float,
+    external: bool = False,
 ) -> tuple[list[dict], float, dict]:
     """Keep `concurrency` sessions active for `seconds`, closed loop.
 
@@ -225,7 +256,7 @@ async def replay_sessions(
     (that window's first request is a cold `first`). Nothing new is sent
     after the deadline; requests in flight finish and count.
     """
-    await reset_cache(client)
+    await reset_cache(client, external)
     queue = iter(enumerate(streams))
     opening = [next(queue) for _ in range(concurrency)]
     for _, stream in opening:
@@ -317,6 +348,7 @@ async def sweep_tracelab(
     levels: tuple[int, ...],
     seeds: tuple[int, ...],
     seconds: float,
+    external: bool = False,
 ) -> dict:
     from gleipnir.data.monitoring import write_json
 
@@ -324,12 +356,12 @@ async def sweep_tracelab(
     summaries = {}
     async with client() as http:
         warm = trace_streams(sessions, words, template, limit, seed=-1)
-        await replay_sessions(http, warm, 4, 30.0)
+        await replay_sessions(http, warm, 4, 30.0, external)
         for seed in seeds:
             for level in levels:
                 streams = trace_streams(sessions, words, template, limit, seed)
                 found, elapsed, cache = await replay_sessions(
-                    http, streams, level, seconds
+                    http, streams, level, seconds, external
                 )
                 summary = summarize(found, elapsed, cache)
                 summary["windows"] = len({r["window"] for r in found})
@@ -346,7 +378,8 @@ async def sweep_tracelab(
                     f"mean {summary['mean_latency_seconds']:.3f} s, "
                     f"p99 {summary['p99_latency_seconds']:.3f} s, step mean "
                     f"{kinds.get('step', {}).get('mean_latency_seconds', 0):.3f} s, "
-                    f"hit rate {summary['prefix_cache']['hit_rate']:.3f}",
+                    f"hit rate {summary['prefix_cache']['hit_rate']:.3f}, "
+                    f"host {summary['prefix_cache']['host_hit_rate']:.3f}",
                     flush=True,
                 )
     return summaries
@@ -436,6 +469,7 @@ def run(
     max_model_len: int = MAX_MODEL_LEN,
     seconds: float = PASS_SECONDS,
     kv_cache_dtype: str = "auto",
+    offload_gib: float = 0.0,
 ) -> Path:
     from transformers import AutoTokenizer
 
@@ -443,6 +477,10 @@ def run(
     from gleipnir.serving import bf16_launch
 
     suffix = "" if kv_cache_dtype == "auto" else f"_{kv_cache_dtype}kv"
+    if offload_gib:
+        if workloads != (TRACELAB,):
+            raise ValueError("offloading runs only with the TraceLab replay")
+        suffix += f"_offload{offload_gib:g}g"
     out = OUT / session / f"{model}_{policy}{suffix}"
     if out.exists():
         raise FileExistsError(out)
@@ -480,6 +518,7 @@ def run(
                     "pass_seconds": seconds,
                     "concurrency": list(levels),
                     "kv_cache_dtype": kv_cache_dtype,
+                    "offload_gib": offload_gib,
                 }
             },
         )
@@ -503,8 +542,9 @@ def run(
         policy,
         max_model_len,
         kv_cache_dtype,
+        offload_gib,
     )
-    extra = server_env(out, policy)
+    extra = server_env(out, policy, offload_gib > 0)
     env = {**os.environ, **h100.cache_env(), **h100.cuda_env(dict(os.environ)), **extra}
     log = LOGS / session / f"{out.name}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -521,7 +561,9 @@ def run(
         startup = bf16_launch.wait_ready(process, PORT)
         started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         summaries = asyncio.run(
-            sweep_tracelab(out, trace, max_model_len, levels, seeds, seconds)
+            sweep_tracelab(
+                out, trace, max_model_len, levels, seeds, seconds, offload_gib > 0
+            )
             if trace_run
             else sweep(out, loads, session, model, policy, fractions, seeds)
         )
@@ -537,6 +579,11 @@ def run(
             hits = [s for k, s in summaries.items() if k.startswith(name)]
             if not hits or max(s["prefix_cache"]["hit_rate"] for s in hits) <= 0:
                 problems.append(f"{name} never hit the prefix cache")
+        if offload_gib:
+            found["offload"] = json.loads((out / "offload.json").read_text())
+            host = [s["prefix_cache"]["host_hit_rate"] for s in summaries.values()]
+            if not host or max(host) <= 0:
+                problems.append("the offload tier was never hit")
         write_json(
             out / "summary.json",
             {
@@ -583,6 +630,10 @@ def main() -> None:
     parser.add_argument("--max-model-len", type=int, default=MAX_MODEL_LEN)
     parser.add_argument("--pass-seconds", type=float, default=PASS_SECONDS)
     parser.add_argument("--kv-cache-dtype", default="auto", choices=KV_DTYPES)
+    parser.add_argument(
+        "--offload-gib", type=float, default=0.0,
+        help="pinned host memory for the KV offload tier (TraceLab only)",
+    )  # fmt: skip
     args = parser.parse_args()
     out = run(
         args.model,
@@ -595,6 +646,7 @@ def main() -> None:
         args.max_model_len,
         args.pass_seconds,
         args.kv_cache_dtype,
+        args.offload_gib,
     )
     print("PREFILL_SCHEDULING_DONE", out, flush=True)
 
