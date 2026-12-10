@@ -482,3 +482,32 @@ regress. By seed at 32 sessions: seed 0 completes 683 → 906 requests (mean
   the tier shifts latency rather than removing it: P50 2.5 → 1.6 s, P90
   18.3 → 30.5 s, P95 42.1 → 45.9 s, P99 89.7 → 73.6 s; the slowest 1% of
   requests carry 12% of total latency against 21%.
+
+**`s06`, larger host tier at 32 sessions, 4B `calibrated`, 2026-12-10.**
+Lambda `gpu_1x_h100_sxm5` in us-southeast-1 (campaign `image-h100`,
+filesystem `gleipnir-h100`), after the image check, runner code of
+`556141b5`. `/dev/shm` was remounted at 200G; the image's `auto` sizing chose
+186 GiB (216.8 GiB available minus the 30 GiB reserve), about 6.1M tokens
+against `s05`'s 4.9M. Startup 170 s. Every pass ran to its deadline with no
+failed request; no tail store was skipped; the scheduler priced host tokens
+1,212 times. During seed 2 the server's private memory was 5.8 GiB and 22.5
+GiB stayed available (`host_memory_seed2.log`).
+
+At 32 sessions, `s05` (150 GiB) → `s06` (186 GiB):
+
+| Seed | Requests | Mean | P99 | Max | >60 s | GPU / host hit rate | Recomputed |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 906 → 1,313 | 8.48 → 3.23 | 102.3 → 79.2 | 112 → 110 | 45 → 18 | 0.706 / 0.209 → 0.752 / 0.193 | 12.1M → 11.8M |
+| 1 | 499 → 400 | 16.62 → 26.05 | 98.8 → 102.1 | 179 → 206 | 63 → 92 | 0.414 / 0.438 → 0.263 / 0.590 | 10.6M → 8.9M |
+| 2 | 696 → 722 | 1.19 → 0.37 | 19.5 → 5.4 | 27 → 7 | 0 → 0 | 0.717 / 0.223 → 0.715 / 0.256 | 5.4M → 2.8M |
+| Mean | 700 → 812 | 8.76 → 9.88 | 73.6 → 62.2 | 106 → 108 | 36.0 → 36.7 | 0.612 / 0.290 → 0.577 / 0.346 | 9.4M → 7.8M |
+
+**Reading: not met** (mean +12.8%, requests +15.9%; the rule asks −10% and
+more requests). The larger tier helps the two seeds whose live contexts fit
+in it or nearly do (seed 2 peaks at 5.0M tokens: every request under 7 s;
+seed 0 at 5.8M: 45% more requests at a third of the mean) and hurts seed 1,
+whose near-1M-token sessions peak at 6.9M: recomputation falls, but GPU hits
+fall further (29.8M → 16.0M tokens) as host reloads displace GPU blocks, and
+prompt throughput drops from 119K to 102K tokens/s. With three seeds this
+far apart, the seed mean mostly tracks seed 1. The tier size is not the
+limit for seed 1; how reloads compete for the GPU cache is.

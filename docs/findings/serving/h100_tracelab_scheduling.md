@@ -130,7 +130,17 @@ compactions and per-turn growth, an upper bound on what must be computed)
 is 8.8, 8.3 and 7.1M, so on seeds 0 and 1 at least 3.3M and 2.3M tokens
 (about 100 and 70 s of prefill at 33K tokens/s) were computed earlier and
 lost from both tiers. A host tier of about 7M tokens (230 GB) would have
-held every live context in these passes.
+held every live context in these passes. `s06` reran 32 sessions with the
+largest tier `auto` gives on this 221 GB host (186 GiB, about 6.1M tokens):
+seed 2 (peak 5.0M) answers every request within 7 s (mean 1.2 → 0.4 s), seed
+0 (peak 5.8M) completes 45% more requests at a third of the mean (8.5 → 3.2
+s), but seed 1 (peak 6.9M, near-1M-token sessions) loses (16.6 → 26.1 s,
+499 → 400 requests): it recomputes less, yet its GPU hits fall from 29.8M to
+16.0M tokens as reloads displace GPU blocks. Averaged over seeds the mean
+rises 13% with 16% more requests, so the frozen test (mean −10%) is not met;
+past a working set the tier mostly holds, how reloads compete for the GPU
+cache, not the tier's size, limits the worst seed
+([run log](../../../experiments/serving/prefill_scheduling/README.md#run-log)).
 
 ## Consequences
 
