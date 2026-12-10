@@ -18,6 +18,7 @@ names = [
 removed = 0
 for name in names:
     dist = metadata.distribution(name)  # raises PackageNotFoundError
+    version = dist.version  # read before RECORD and METADATA go
     root = Path(dist.locate_file(""))
     dirs = set()
     for entry in dist.files or []:
@@ -31,5 +32,5 @@ for name in names:
         while directory != root and directory.is_dir() and not any(directory.iterdir()):
             directory.rmdir()
             directory = directory.parent
-    print(f"pruned {name} {dist.version}")
+    print(f"pruned {name} {version}")
 print(f"pruned {len(names)} distributions, {removed / 1e6:.0f} MB")

@@ -169,7 +169,11 @@ B200 stack on a Runpod B200; H100 stack on a Lambda or Runpod H100.
   README: one container per GPU, since both models fit on one GPU and the
   validated stack, scheduler and anonymous tier assume a single worker; route
   each session's requests to one replica (for example by hashing the session
-  ID) so its growing prefix stays in that replica's cache; on a shared host
+  ID) so its growing prefix stays in that replica's cache, with the NGINX
+  example in [`image/router/`](../../experiments/release_serving/image/router/)
+  (consistent hashing on an `X-Session-ID` header; requests without it are
+  spread at random and still score, without cache reuse; user, 2026-12-10;
+  routing checked with `check_router.sh`); on a shared host
   give every container `--memory` or an explicit `--kv-offload-gib`, because
   `auto` otherwise lets the first container take nearly all host memory; and
   watch for one very long session dominating a replica (the open
