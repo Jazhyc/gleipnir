@@ -15,17 +15,29 @@ store instead. This module does the same: before vLLM builds the partial-tail
 store jobs, entries beyond the window are hidden from it for that call only,
 so nothing else changes. Each skip is counted in the receipt at
 `GLEIPNIR_OFFLOAD_RECEIPT`.
+
+It also pre-faults the host tier in parallel. vLLM populates the `/dev/shm`
+region with `MADV_POPULATE_WRITE` on one thread before `cudaHostRegister`,
+about 60 s for 186 GiB on an H100 host; split over threads, about 24 s
+(`h100tier01`). The ranges vLLM asks for are recorded during construction and
+populated afterwards by `GLEIPNIR_OFFLOAD_POPULATE_THREADS` threads (default:
+the CPU count, at most 24), before anything registers or uses the pages.
 """
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 CONNECTOR = "GleipnirOffloadingConnector"
 RECEIPT = "GLEIPNIR_OFFLOAD_RECEIPT"
+POPULATE_THREADS = "GLEIPNIR_OFFLOAD_POPULATE_THREADS"
+MADV_POPULATE_WRITE = 23
+PIECE_BYTES = 1 << 30
 
 
 def connector_config(cpu_bytes: int) -> dict[str, Any]:
@@ -88,6 +100,80 @@ def _guarded(original):
     return build
 
 
+def population_pieces(
+    ranges: list[tuple[int, int]], piece: int = PIECE_BYTES
+) -> list[tuple[int, int]]:
+    """Merge `(offset, length)` ranges that touch, then cut them into pieces."""
+    merged: list[list[int]] = []
+    for offset, length in sorted(ranges):
+        if merged and offset <= merged[-1][0] + merged[-1][1]:
+            end = max(merged[-1][0] + merged[-1][1], offset + length)
+            merged[-1][1] = end - merged[-1][0]
+        else:
+            merged.append([offset, length])
+    return [
+        (start, min(piece, offset + length - start))
+        for offset, length in merged
+        for start in range(offset, offset + length, piece)
+    ]
+
+
+def populate_threads() -> int:
+    value = os.environ.get(POPULATE_THREADS)
+    return max(1, int(value)) if value else min(os.cpu_count() or 1, 24)
+
+
+def populate_parallel(base: int, pieces: list[tuple[int, int]], threads: int) -> None:
+    """`MADV_POPULATE_WRITE` each piece; ctypes releases the GIL per call."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+
+    def one(piece: tuple[int, int]) -> None:
+        offset, length = piece
+        if libc.madvise(base + offset, length, MADV_POPULATE_WRITE) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, f"madvise(MADV_POPULATE_WRITE): {os.strerror(error)}")
+
+    with ThreadPoolExecutor(threads) as pool:
+        list(pool.map(one, pieces))
+
+
+def _parallel_population(module) -> None:
+    """Defer the region's own population, then do it on several threads."""
+    region_class = module.SharedOffloadRegion
+    if getattr(region_class, "_gleipnir_parallel", False):
+        return
+    original_init = region_class.__init__
+    original_fn = module._get_populate_write_fn
+
+    def init(self, *args, **kwargs):
+        if kwargs.get("populate_only_on_creator"):
+            # Joiners rely on the creator populating before the barrier.
+            return original_init(self, *args, **kwargs)
+        ranges: list[tuple[int, int]] = []
+        module._get_populate_write_fn = lambda _mmap: (
+            lambda _m, offset, length: ranges.append((offset, length))
+        )
+        try:
+            original_init(self, *args, **kwargs)
+        finally:
+            module._get_populate_write_fn = original_fn
+        if not ranges:
+            return
+        try:
+            populate_parallel(
+                self._base.data_ptr(), population_pieces(ranges), populate_threads()
+            )
+        except OSError:
+            # A kernel without MADV_POPULATE_WRITE: vLLM's own serial fallback.
+            write = original_fn(self.mmap_obj)
+            for offset, length in ranges:
+                write(self.mmap_obj, offset, length)
+
+    region_class.__init__ = init
+    region_class._gleipnir_parallel = True
+
+
 def _connector_class() -> type:
     from vllm.distributed.kv_transfer.kv_connector.v1.offloading import scheduler
     from vllm.distributed.kv_transfer.kv_connector.v1.offloading_connector import (
@@ -100,6 +186,9 @@ def _connector_class() -> type:
             cls._build_partial_tail_store_jobs
         )
         cls._gleipnir_guarded = True
+    from vllm.v1.kv_offload.cpu import shared_offload_region
+
+    _parallel_population(shared_offload_region)
     return type(CONNECTOR, (OffloadingConnector,), {"__module__": __name__})
 
 

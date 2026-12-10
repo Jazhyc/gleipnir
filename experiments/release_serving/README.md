@@ -566,6 +566,17 @@ from the case list, and the 27B auto case checks it launches and reloads.
   an older client. A first token run reused the anonymous download because
   the container's root-owned files survived cleanup (kept as
   `27b_token_reused_cache.log`).
+- `h100tier01` (tier population, at the user's request): a 186 GiB
+  `/dev/shm` region in the slim image, pre-faulted with `MADV_POPULATE_WRITE`
+  and then registered with `cudaHostRegister` in 64 GiB chunks, as vLLM
+  does. vLLM's single thread takes 60.0 s plus 5.6 s, which is the minute
+  the auto-tier startups spend after sizing the cache; 8, 16 and 24 threads
+  take 35.1, 30.0 and 23.6 s plus 5.9 s (tmpfs page allocation stops
+  scaling). Huge pages cut that to 32.6 + 4.2 s on one thread and 3.9 + 3.5 s
+  on 16, but Docker 29 rejects `huge=` on its tmpfs mounts, so they need a
+  host tmpfs mounted with `huge=always` over the container's `/dev/shm`.
+  The offload connector now populates the tier in parallel; huge pages stay
+  an optional host step.
 
 ## Deferred image features
 
