@@ -114,8 +114,9 @@ fewer requests complete, as reloads displace other sessions' blocks from the
 GPU cache. The tier redistributes latency at 32 sessions rather than removing
 it: P90 rises from 18 to 31 s while P99 falls from 90 to 74 s and P99.9 from
 350 to 101 s. Copies ran at 54.7 GB/s and took at most 19 s of a 600 s pass.
-The tier lives in `/dev/shm`, which must be large enough (Docker defaults to
-64 MB). Despite the failed rule, the user adopted the tier for the image
+These runs kept the tier in `/dev/shm`, which must be large enough (Docker
+defaults to 64 MB); the image now maps it from anonymous memory instead
+([plan](../../plans/yarn_default_context.md), item 2). Despite the failed rule, the user adopted the tier for the image
 (2026-12-10) for its bounded worst case and its gains up to 16 sessions.
 
 **Why 32 sessions still recompute (analysis of the `s05` records).** The tier

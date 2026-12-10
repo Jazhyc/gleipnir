@@ -72,10 +72,13 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
    caching is on (`--scheduler fcfs` keeps vLLM's order; user, 2026-12-10). It also gains the host-memory
    KV tier ([`offload_connector`](../../src/gleipnir/serving/offload_connector.py),
    host-tier tokens priced at 0.05; user, 2026-12-10, after `s05`), opt-in
-   with a size in GiB and only together with prefix caching. The image checks
-   `/dev/shm` against the requested tier before loading the model and
-   refuses with a message naming `--shm-size`; `--kv-offload-gib auto` takes
-   available memory minus 30 GiB (user, 2026-12-10). Both were measured on
+   with a size in GiB and only together with prefix caching. The tier is
+   private anonymous memory with huge pages, populated in parallel (about
+   11 s for 186 GiB instead of vLLM's 66 s from a `/dev/shm` file;
+   `h100tier01`; user, 2026-12-10), so containers need no `--shm-size`. The
+   image checks available memory, or the container's cgroup limit, against
+   the requested tier before loading the model; `--kv-offload-gib auto`
+   takes available memory minus 30 GiB (user, 2026-12-10). Both were measured on
    the H100 stack with the 4B only; the 27B gets the tier too (user,
    2026-12-10), checked for launch and reload only, and the validation below
    covers the B200 stack.
@@ -140,10 +143,10 @@ B200 stack on a Runpod B200; H100 stack on a Lambda or Runpod H100.
     (`/reset_prefix_cache` without `reset_external`), score it again and
     get host-tier hits, with the two scores within the prefix-caching
     canary's 0.02;
-  - a launch asking for a tier larger than `/dev/shm`, which must refuse
-    before loading the model;
-  - the host's RAM and default `/dev/shm` recorded (Runpod Pods are
-    containers, whose default may be small), so the docs can give a size.
+  - a launch asking for a tier larger than available memory, which must
+    refuse before loading the model, and `auto` refusing inside a small
+    container (`--memory`);
+  - the host's RAM recorded, so the docs can give a size.
 - **27B offload gains.** The image offers the tier for the 27B (user,
   2026-12-10: supported, and useful on hosts with more memory) after a launch
   and reload check only. Its latency gain is unmeasured: a 27B TraceLab arm

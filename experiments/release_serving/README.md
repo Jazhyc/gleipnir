@@ -465,7 +465,8 @@ static YaRN x4 to 1,048,576 tokens (`--native-rope`: at most 262,144), the
 default with prefix caching since the user's ruling of 2026-12-10, after this
 check was frozen; its cases pass `--scheduler calibrated` explicitly;
 `--scheduler fcfs` keeps vLLM's order) and `--kv-offload-gib N` (refused before the model loads if `/dev/shm`
-or available memory is short; 4B only when this check was frozen, both
+or available memory was short; since `42429498` the tier is anonymous memory
+and only available memory, or the container's cgroup limit, counts; 4B only when this check was frozen, both
 models since the user's ruling below). The B200 path is unchanged until its own
 session.
 
