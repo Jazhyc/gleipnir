@@ -1,0 +1,36 @@
+# Slim base for the next serving image (plan item 6): 1.2's runtime trees on
+# NVIDIA's CUDA 13 base instead of Runpod's PyTorch image.
+#   docker build --build-arg SOURCE=ghcr.io/jazhyc/gleipnir-serve:1.2 -t gleipnir-serve:slim .
+ARG SOURCE=ghcr.io/jazhyc/gleipnir-serve:1.2
+FROM ${SOURCE} AS source
+
+FROM nvidia/cuda:13.0.0-base-ubuntu24.04
+ENV DEBIAN_FRONTEND=noninteractive
+# Python 3.12.3 is the runtime venv's interpreter (pyvenv.cfg home /usr/local/bin).
+# The CUDA 13 compiler packages are what the H100 stack's JIT builds use on a bare host.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3.12 libpython3.12-stdlib libnuma1 openssh-server ca-certificates \
+        cuda-nvcc-13-0 cuda-cudart-dev-13-0 cuda-cccl-13-0 cuda-nvrtc-dev-13-0 \
+        libcublas-dev-13-0 libcusparse-dev-13-0 libcusolver-dev-13-0 \
+    && ln -s /usr/bin/python3.12 /usr/local/bin/python3.12 \
+    && ln -s /usr/bin/python3.12 /usr/local/bin/python3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /run/sshd && chmod 1777 /tmp
+COPY --from=source /tmp/gleipnir-vllm031-runtime /tmp/gleipnir-vllm031-runtime
+COPY --from=source /tmp/gleipnir-serving-runtime /tmp/gleipnir-serving-runtime
+COPY --from=source /tmp/gleipnir-gigatoken-0.10.0 /tmp/gleipnir-gigatoken-0.10.0
+COPY --from=source /tmp/torchinductor_root /tmp/torchinductor_root
+COPY --from=source /root/.cache /root/.cache
+COPY --from=source /opt/gleipnir-release /opt/gleipnir-release
+COPY --from=source /workspace/gleipnir /workspace/gleipnir
+COPY start.sh /start.sh
+ENV LIBRARY_PATH=/usr/local/cuda/lib64/stubs \
+    PYTHONUNBUFFERED=True \
+    HF_HOME=/workspace/.cache/huggingface/ \
+    HF_HUB_ENABLE_HF_TRANSFER=1 \
+    HF_XET_HIGH_PERFORMANCE=1 \
+    TZ=Etc/UTC
+WORKDIR /workspace/gleipnir
+EXPOSE 8000
+ENTRYPOINT ["/opt/nvidia/nvidia_entrypoint.sh", "/opt/gleipnir-release/entrypoint.sh"]
+CMD ["4b"]
