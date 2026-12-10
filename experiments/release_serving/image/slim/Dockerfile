@@ -1,8 +1,27 @@
-# Slim base for the next serving image (plan item 6): 1.2's runtime trees on
-# NVIDIA's CUDA 13 base instead of Runpod's PyTorch image.
-#   docker build --build-arg SOURCE=ghcr.io/jazhyc/gleipnir-serve:1.2 -t gleipnir-serve:slim .
+# Serving image 1.3 (plan item 6): 1.2's runtime trees, pruned, on NVIDIA's
+# CUDA 13 base instead of Runpod's PyTorch image, with this commit's code.
+#   git archive -o repository.tar HEAD   (copied into this directory)
+#   docker build --build-arg SOURCE=ghcr.io/jazhyc/gleipnir-serve:1.2 -t gleipnir-serve:1.3-rc1 .
 ARG SOURCE=ghcr.io/jazhyc/gleipnir-serve:1.2
 FROM ${SOURCE} AS source
+
+# The runtime without the distributions in prune.txt (deleted here, so the
+# final COPY never carries them).
+FROM source AS runtime
+COPY prune.py prune.txt /tmp/prune/
+RUN /tmp/gleipnir-vllm031-runtime/bin/python /tmp/prune/prune.py /tmp/prune/prune.txt
+
+# The checkout at this commit (repository.tar from `git archive HEAD`) over
+# 1.2's receipts and caches. The bound src/gleipnir/__init__.py stays, since
+# the B200 stack's receipts pin its bytes.
+FROM source AS repository
+COPY repository.tar /tmp/repository.tar
+RUN cd /workspace/gleipnir \
+    && cp src/gleipnir/__init__.py /tmp/bound_init.py \
+    && find . -mindepth 1 -maxdepth 1 ! -name .cache ! -name results -exec rm -rf {} + \
+    && tar -xf /tmp/repository.tar \
+    && cp /tmp/bound_init.py src/gleipnir/__init__.py \
+    && install -m 755 experiments/release_serving/image/entrypoint.sh /opt/gleipnir-release/entrypoint.sh
 
 FROM nvidia/cuda:13.0.0-base-ubuntu24.04
 ENV DEBIAN_FRONTEND=noninteractive
@@ -20,13 +39,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && find /usr/local/cuda-13.0 \( -name '*_static*.a' -o -name '*.alt.*' \) ! -name libcudart_static.a -delete \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /run/sshd && chmod 1777 /tmp
-COPY --from=source /tmp/gleipnir-vllm031-runtime /tmp/gleipnir-vllm031-runtime
+COPY --from=runtime /tmp/gleipnir-vllm031-runtime /tmp/gleipnir-vllm031-runtime
 COPY --from=source /tmp/gleipnir-serving-runtime /tmp/gleipnir-serving-runtime
 COPY --from=source /tmp/gleipnir-gigatoken-0.10.0 /tmp/gleipnir-gigatoken-0.10.0
 COPY --from=source /tmp/torchinductor_root /tmp/torchinductor_root
 COPY --from=source /root/.cache /root/.cache
-COPY --from=source /opt/gleipnir-release /opt/gleipnir-release
-COPY --from=source /workspace/gleipnir /workspace/gleipnir
+COPY --from=repository /opt/gleipnir-release /opt/gleipnir-release
+COPY --from=repository /workspace/gleipnir /workspace/gleipnir
 COPY start.sh /start.sh
 ENV LIBRARY_PATH=/usr/local/cuda/lib64/stubs \
     PYTHONUNBUFFERED=True \

@@ -55,7 +55,7 @@ class Case:
     refuse: str | None = None  # text the refusal must contain
     burst: bool = False
     docker_ipc: bool = True
-    docker_shm: str | None = None  # --shm-size instead of --ipc=host
+    docker_memory: str | None = None  # --memory, a cgroup limit
     receipts: dict = field(default_factory=dict)
 
 
@@ -71,10 +71,10 @@ def cases(
             refuse="need --prefix-caching",
         ),
         Case(
-            "refuse_offload_over_shm",
+            "refuse_offload_over_memory",
             "4b",
             ("--prefix-caching", "--kv-offload-gib", f"{too_big_gib:g}"),
-            refuse="/dev/shm",
+            refuse="available host memory",
         ),
         Case("4b_default", "4b", smoke=("--long-tokens", *lengths)),
         Case(
@@ -83,6 +83,7 @@ def cases(
             ("--prefix-caching", "--scheduler", "calibrated", "--kv-offload-gib", tier),
             ("--prefix-caching", "--offload"),
             burst=True,
+            docker_ipc=False,  # the tier needs no /dev/shm (Docker's 64 MB)
         ),
         Case("27b_default", "27b", smoke=("--long-tokens", *lengths)),
         Case(
@@ -95,51 +96,34 @@ def cases(
     ]
 
 
-def docker_shm_case() -> Case:
-    """Docker's default 64 MB /dev/shm must refuse a tier with a hint."""
-    return Case(
-        "refuse_offload_docker_default_shm",
-        "4b",
-        ("--prefix-caching", "--kv-offload-gib", "8"),
-        refuse="--ipc=host",
-        docker_ipc=False,
-    )
-
-
-def auto_cases(docker: bool, shm_gib: int) -> list[Case]:
+def auto_cases(docker: bool) -> list[Case]:
     """`--kv-offload-gib auto` with the default (calibrated) scheduler.
 
-    In a container `--shm-size` makes room; on a host /dev/shm caps the tier.
+    The tier is anonymous memory, so containers keep Docker's default
+    /dev/shm; a 36 GiB cgroup limit leaves under the 8 GiB minimum.
     """
     serve = ("--prefix-caching", "--kv-offload-gib", "auto")
     smoke = ("--prefix-caching", "--offload")
     if docker:
         return [
             Case(
-                "4b_offload_auto_shm_size",
-                "4b",
+                f"{model}_offload_auto",
+                model,
                 serve,
                 smoke,
                 burst=True,
                 docker_ipc=False,
-                docker_shm=f"{shm_gib}g",
-            ),
+            )
+            for model in ("4b", "27b")
+        ] + [
             Case(
-                "27b_offload_auto_shm_size",
-                "27b",
-                serve,
-                smoke,
-                burst=True,
-                docker_ipc=False,
-                docker_shm=f"{shm_gib}g",
-            ),
-            Case(
-                "refuse_offload_auto_docker_default_shm",
+                "refuse_offload_auto_small_container",
                 "4b",
                 serve,
-                refuse="--shm-size=",
+                refuse="at least 8 GiB",
                 docker_ipc=False,
-            ),
+                docker_memory="36g",
+            )
         ]
     return [
         Case(f"{model}_offload_auto_host", model, serve, smoke, burst=True)
@@ -155,14 +139,13 @@ def auto_size(log: Path) -> int | None:
 
 
 def auto_problems(case: Case, found: dict, log: Path, before: dict) -> list[str]:
-    """The tier is available memory minus 30 GiB, capped by /dev/shm."""
+    """The tier is available memory minus 30 GiB."""
     from experiments.release_serving.serve import OFFLOAD_RESERVE_GIB
 
     size = auto_size(log)
     if size is None:
         return ["no auto sizing line in the server log"]
-    shm = int(case.docker_shm[:-1]) if case.docker_shm else before["shm_free_gib"]
-    want = min(int(before["mem_available_gib"] - OFFLOAD_RESERVE_GIB), int(shm))
+    want = int(before["mem_available_gib"] - OFFLOAD_RESERVE_GIB)
     command = found.get("command", {}).get("command", [])
     config = command[command.index("--kv-transfer-config") + 1] if command else "{}"
     cpu_bytes = json.loads(config).get("kv_connector_extra_config", {})
@@ -172,6 +155,12 @@ def auto_problems(case: Case, found: dict, log: Path, before: dict) -> list[str]
     if cpu_bytes.get("cpu_bytes_to_use") != size << 30:
         problems.append("the connector's size differs from the auto size")
     return problems
+
+
+def tier_problems(log: Path) -> list[str]:
+    """The connector built the tier from anonymous memory (one worker)."""
+    text = log.read_text(errors="replace")
+    return [] if "gleipnir_offload_tier anonymous" in text else ["no anonymous tier"]
 
 
 def host() -> dict:
@@ -196,7 +185,9 @@ def host() -> dict:
     }
 
 
-def launch(case: Case, docker: str | None, state: Path, models: Path) -> list[str]:
+def launch(
+    case: Case, docker: str | None, state: Path, models: Path, baked: bool = False
+) -> list[str]:
     if docker is None:
         return [
             sys.executable,
@@ -216,11 +207,10 @@ def launch(case: Case, docker: str | None, state: Path, models: Path) -> list[st
         "--gpus",
         "all",
         *(["--ipc=host"] if case.docker_ipc else []),
-        *([f"--shm-size={case.docker_shm}"] if case.docker_shm else []),
+        *([f"--memory={case.docker_memory}"] if case.docker_memory else []),
         "-p",
         f"{PORT}:{PORT}",
-        "-v",
-        f"{ROOT}:/workspace/gleipnir",
+        *([] if baked else ["-v", f"{ROOT}:/workspace/gleipnir"]),
         "-v",
         f"{state}:{STATE}",
         "-v",
@@ -318,9 +308,15 @@ def receipts(case: Case, state: Path) -> tuple[dict, list[str]]:
 
 
 def run_case(
-    case: Case, docker: str | None, state: Path, models: Path, out: Path, logs: Path
+    case: Case,
+    docker: str | None,
+    state: Path,
+    models: Path,
+    out: Path,
+    logs: Path,
+    baked: bool = False,
 ) -> dict:
-    command = launch(case, docker, state, models)
+    command = launch(case, docker, state, models, baked)
     for stale in (state / case.model).glob("*.json"):
         stale.unlink()
     env = {**os.environ, "VLLM_SERVER_DEV_MODE": "1"}
@@ -375,6 +371,8 @@ def run_case(
             found, problems = receipts(case, state)
             if "auto" in case.serve:
                 problems += auto_problems(case, found, log, before)
+            if "--kv-offload-gib" in case.serve:
+                problems += tier_problems(log)
             result.update(receipts=found, problems=problems)
             result["passed"] = smoke.returncode == 0 and not problems
             return result
@@ -399,7 +397,11 @@ def main() -> None:
         action="store_true",
         help="run the `--kv-offload-gib auto` cases instead of the frozen set",
     )
-    parser.add_argument("--shm-gib", type=int, default=200, help="--shm-size, auto")
+    parser.add_argument(
+        "--baked",
+        action="store_true",
+        help="with --docker: test the image's own code, not the mounted checkout",
+    )
     parser.add_argument(
         "--rebuild",
         action="store_true",
@@ -416,17 +418,14 @@ def main() -> None:
     machine = host()
     (out / "host.json").write_text(json.dumps(machine, indent=2) + "\n")
     lengths = REBUILD_LENGTHS if args.rebuild else LENGTHS
-    selected = cases(args.offload_gib, machine["shm_free_gib"] + 16, lengths)
+    selected = cases(args.offload_gib, machine["mem_available_gib"] + 16, lengths)
     if args.auto_cases:
-        selected = auto_cases(args.docker is not None, args.shm_gib)
-    elif args.docker:
-        # The container's /dev/shm is the host's with --ipc=host.
-        selected.insert(0, docker_shm_case())
+        selected = auto_cases(args.docker is not None)
     if args.only:
         selected = [c for c in selected if c.name in args.only]
     results = []
     for case in selected:
-        result = run_case(case, args.docker, state, args.models, out, logs)
+        result = run_case(case, args.docker, state, args.models, out, logs, args.baked)
         results.append({"case": case.name, "passed": result["passed"]})
         print(f"{case.name}: {'PASS' if result['passed'] else 'FAIL'}", flush=True)
     summary = {"host": machine, "docker": args.docker, "cases": results}

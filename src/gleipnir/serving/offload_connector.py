@@ -16,19 +16,27 @@ store jobs, entries beyond the window are hidden from it for that call only,
 so nothing else changes. Each skip is counted in the receipt at
 `GLEIPNIR_OFFLOAD_RECEIPT`.
 
-It also pre-faults the host tier in parallel. vLLM populates the `/dev/shm`
-region with `MADV_POPULATE_WRITE` on one thread before `cudaHostRegister`,
-about 60 s for 186 GiB on an H100 host; split over threads, about 24 s
-(`h100tier01`). The ranges vLLM asks for are recorded during construction and
-populated afterwards by `GLEIPNIR_OFFLOAD_POPULATE_THREADS` threads (default:
-the CPU count, at most 24), before anything registers or uses the pages.
+It also builds the host tier faster. vLLM maps the tier from a `/dev/shm`
+file, so several GPU workers can share it, and pre-faults it with
+`MADV_POPULATE_WRITE` on one thread before `cudaHostRegister`: about 66 s for
+186 GiB on an H100 host (`h100tier01`). With one worker process, which is how
+the release image serves, this module maps the tier as private anonymous
+memory instead, asks for transparent huge pages (`MADV_HUGEPAGE`), keeps it
+out of forked children (`MADV_DONTFORK`, as pinned private pages would be
+copied), and populates it on `GLEIPNIR_OFFLOAD_POPULATE_THREADS` threads
+(default: the CPU count, at most 24): about 11 s with huge pages, 16 s
+without, and no `/dev/shm` space needed. `GLEIPNIR_OFFLOAD_SHM=1`, or more
+than one worker, keeps vLLM's `/dev/shm` file, still populated in parallel
+(about 30 s).
 """
 
 from __future__ import annotations
 
 import ctypes
 import json
+import mmap
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -36,6 +44,9 @@ from typing import Any
 CONNECTOR = "GleipnirOffloadingConnector"
 RECEIPT = "GLEIPNIR_OFFLOAD_RECEIPT"
 POPULATE_THREADS = "GLEIPNIR_OFFLOAD_POPULATE_THREADS"
+SHM_TIER = "GLEIPNIR_OFFLOAD_SHM"
+MADV_DONTFORK = 10
+MADV_HUGEPAGE = 14
 MADV_POPULATE_WRITE = 23
 PIECE_BYTES = 1 << 30
 
@@ -123,23 +134,98 @@ def populate_threads() -> int:
     return max(1, int(value)) if value else min(os.cpu_count() or 1, 24)
 
 
-def populate_parallel(base: int, pieces: list[tuple[int, int]], threads: int) -> None:
-    """`MADV_POPULATE_WRITE` each piece; ctypes releases the GIL per call."""
+def _madvise(address: int, length: int, advice: int) -> None:
     libc = ctypes.CDLL(None, use_errno=True)
     libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+    if libc.madvise(address, length, advice) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, f"madvise({advice}): {os.strerror(error)}")
+
+
+def populate_parallel(base: int, pieces: list[tuple[int, int]], threads: int) -> None:
+    """`MADV_POPULATE_WRITE` each piece; ctypes releases the GIL per call."""
 
     def one(piece: tuple[int, int]) -> None:
         offset, length = piece
-        if libc.madvise(base + offset, length, MADV_POPULATE_WRITE) != 0:
-            error = ctypes.get_errno()
-            raise OSError(error, f"madvise(MADV_POPULATE_WRITE): {os.strerror(error)}")
+        _madvise(base + offset, length, MADV_POPULATE_WRITE)
 
     with ThreadPoolExecutor(threads) as pool:
         list(pool.map(one, pieces))
 
 
-def _parallel_population(module) -> None:
-    """Defer the region's own population, then do it on several threads."""
+def _huge_page_bytes() -> int:
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("AnonHugePages:"):
+            return int(line.split()[1]) * 1024
+    return 0
+
+
+def _single_process() -> bool:
+    import torch.distributed as dist
+
+    return not dist.is_initialized() or dist.get_world_size() == 1
+
+
+def _anonymous_init(
+    self,
+    engine_id: str,
+    num_chunks: int,
+    rank: int | None,
+    kv_bytes_per_chunk: int,
+    cpu_page_size: int,
+    barrier=None,
+    **_: Any,
+) -> None:
+    """The region's attributes over private anonymous memory, populated."""
+    import torch
+
+    self.page_size = mmap.PAGESIZE
+    assert kv_bytes_per_chunk % self.page_size == 0
+    self.num_chunks = num_chunks
+    self._row_stride = kv_bytes_per_chunk
+    self.total_size_bytes = num_chunks * kv_bytes_per_chunk
+    self.mmap_path = None
+    self._creator = False
+    self.rank = rank
+    if rank is not None:
+        self._worker_offset = rank * cpu_page_size
+        self._worker_area_end = (rank + 1) * cpu_page_size
+    self.fd = None
+    self.mmap_obj = mmap.mmap(
+        -1,
+        self.total_size_bytes,
+        flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS,
+        prot=mmap.PROT_READ | mmap.PROT_WRITE,
+    )
+    if barrier is not None:
+        barrier()  # every worker calls it once, as vLLM's region does
+    self._base = torch.frombuffer(memoryview(self.mmap_obj), dtype=torch.int8)
+    self._views = []
+    self._canonical_offset = 0
+    self.is_pinned = False
+    self.pinned_addresses = []
+    base, size = self._base.data_ptr(), self.total_size_bytes
+    _madvise(base, size, MADV_DONTFORK)
+    try:
+        _madvise(base, size, MADV_HUGEPAGE)
+    except OSError:
+        pass  # THP disabled on the host: 4 KB pages, still populated in parallel
+    huge_before, start, threads = (
+        _huge_page_bytes(),
+        time.perf_counter(),
+        populate_threads(),
+    )
+    populate_parallel(base, population_pieces([(0, size)]), threads)
+    print(
+        f"gleipnir_offload_tier anonymous {size / (1 << 30):.1f} GiB, "
+        f"{(_huge_page_bytes() - huge_before) / (1 << 30):.1f} GiB in huge pages, "
+        f"populated by {threads} threads in {time.perf_counter() - start:.1f} s",
+        flush=True,
+    )
+
+
+def _fast_tier(module) -> None:
+    """Anonymous memory for one worker, else parallel population of the file."""
     region_class = module.SharedOffloadRegion
     if getattr(region_class, "_gleipnir_parallel", False):
         return
@@ -150,6 +236,8 @@ def _parallel_population(module) -> None:
         if kwargs.get("populate_only_on_creator"):
             # Joiners rely on the creator populating before the barrier.
             return original_init(self, *args, **kwargs)
+        if os.environ.get(SHM_TIER) != "1" and _single_process():
+            return _anonymous_init(self, *args, **kwargs)
         ranges: list[tuple[int, int]] = []
         module._get_populate_write_fn = lambda _mmap: (
             lambda _m, offset, length: ranges.append((offset, length))
@@ -188,7 +276,7 @@ def _connector_class() -> type:
         cls._gleipnir_guarded = True
     from vllm.v1.kv_offload.cpu import shared_offload_region
 
-    _parallel_population(shared_offload_region)
+    _fast_tier(shared_offload_region)
     return type(CONNECTOR, (OffloadingConnector,), {"__module__": __name__})
 
 

@@ -385,43 +385,45 @@ def test_h100_options_refuse_unvalidated_combinations(
             serve.prepare_h100(TARGETS[model], "0.0.0.0", 8000, environ={}, **options)
 
 
-def test_offload_memory_check_names_the_docker_fix(tmp_path: Path, monkeypatch) -> None:
-    from collections import namedtuple
-
+def test_offload_memory_is_checked_before_loading(tmp_path: Path) -> None:
     from experiments.release_serving import serve
 
-    usage = namedtuple("usage", "total used free")
     meminfo = tmp_path / "meminfo"
     meminfo.write_text(f"MemTotal: {200 << 20} kB\nMemAvailable: {100 << 20} kB\n")
-    monkeypatch.setattr(serve.shutil, "disk_usage", lambda _: usage(0, 0, 64 << 20))
-    with pytest.raises(SystemExit, match="--ipc=host"):
-        serve.check_offload_memory(8.0, meminfo=meminfo)
-    monkeypatch.setattr(serve.shutil, "disk_usage", lambda _: usage(0, 0, 150 << 30))
+    no_cgroup = tmp_path / "none"
     with pytest.raises(SystemExit, match="available host memory"):
-        serve.check_offload_memory(120.0, meminfo=meminfo)
-    serve.check_offload_memory(64.0, meminfo=meminfo)
+        serve.check_offload_memory(120.0, meminfo=meminfo, cgroup=no_cgroup)
+    serve.check_offload_memory(64.0, meminfo=meminfo, cgroup=no_cgroup)
 
 
-def test_auto_offload_leaves_the_reserve_and_respects_shm(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
-    from collections import namedtuple
-
+def test_auto_offload_leaves_the_reserve(tmp_path: Path, capsys) -> None:
     from experiments.release_serving import serve
 
-    usage = namedtuple("usage", "total used free")
     meminfo = tmp_path / "meminfo"
     meminfo.write_text(f"MemTotal: {221 << 20} kB\nMemAvailable: {203 << 20} kB\n")
-    monkeypatch.setattr(serve.shutil, "disk_usage", lambda _: usage(0, 0, 190 << 30))
-    assert serve.auto_offload_gib(meminfo=meminfo) == 173
-    monkeypatch.setattr(serve.shutil, "disk_usage", lambda _: usage(0, 0, 110 << 30))
-    assert serve.auto_offload_gib(meminfo=meminfo) == 110
-    assert "--shm-size=173g" in capsys.readouterr().out
-    monkeypatch.setattr(serve.shutil, "disk_usage", lambda _: usage(0, 0, 64 << 20))
-    with pytest.raises(SystemExit, match="--shm-size=173g"):
-        serve.auto_offload_gib(meminfo=meminfo)
+    no_cgroup = tmp_path / "none"
+    assert serve.auto_offload_gib(meminfo=meminfo, cgroup=no_cgroup) == 173
+    assert "auto: 173 GiB" in capsys.readouterr().out
+    meminfo.write_text(f"MemTotal: {40 << 20} kB\nMemAvailable: {35 << 20} kB\n")
+    with pytest.raises(SystemExit, match="at least 8 GiB"):
+        serve.auto_offload_gib(meminfo=meminfo, cgroup=no_cgroup)
     assert serve.parse_offload("auto") == "auto"
     assert serve.parse_offload("64") == 64.0
+
+
+def test_auto_offload_respects_the_container_memory_limit(tmp_path: Path) -> None:
+    from experiments.release_serving import serve
+
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemTotal: {221 << 20} kB\nMemAvailable: {203 << 20} kB\n")
+    cgroup = tmp_path / "cgroup"
+    cgroup.mkdir()
+    (cgroup / "memory.max").write_text(f"{100 << 30}\n")
+    (cgroup / "memory.current").write_text(f"{40 << 30}\n")
+    (cgroup / "memory.stat").write_text(f"anon 1\ninactive_file {30 << 30}\n")
+    assert serve.auto_offload_gib(meminfo=meminfo, cgroup=cgroup) == 60
+    (cgroup / "memory.max").write_text("max\n")
+    assert serve.auto_offload_gib(meminfo=meminfo, cgroup=cgroup) == 173
 
 
 def test_rebuild_checks_keep_only_the_200k_prompt():

@@ -70,7 +70,6 @@ CUDA_13 = Path("/usr/local/cuda-13.0")
 
 def scheduler_binding(selection: dict) -> dict:
 
-
     from gleipnir.serving.sources import scheduler_binding as live_binding
 
     return live_binding(ROOT, selection["scheduler_binding"])
@@ -273,28 +272,41 @@ def set_flag(command: list[str], flag: str, value: str) -> None:
         command += [flag, value]
 
 
-def host_memory(
-    shm: Path = Path("/dev/shm"), meminfo: Path = Path("/proc/meminfo")
-) -> tuple[int, int]:
-    """Bytes free in ``shm`` and the kernel's MemAvailable."""
+CGROUP = Path("/sys/fs/cgroup")
+
+
+def available_memory(
+    meminfo: Path = Path("/proc/meminfo"), cgroup: Path = CGROUP
+) -> int:
+    """MemAvailable, or less when the container's cgroup limit leaves less.
+
+    A container's /proc/meminfo shows the host, so a Pod given part of a host
+    would otherwise size its tier from memory it may not use. Against the
+    limit counts the working set (usage minus reclaimable inactive file
+    cache, as ``docker stats`` reports), not the weights just read.
+    """
     fields = dict(line.split(":", 1) for line in meminfo.read_text().splitlines())
     available = int(fields["MemAvailable"].split()[0]) * 1024
-    return shutil.disk_usage(shm).free, available
+    try:
+        limit = (cgroup / "memory.max").read_text().strip()
+        current = int((cgroup / "memory.current").read_text())
+        stat = dict(
+            line.split() for line in (cgroup / "memory.stat").read_text().splitlines()
+        )
+    except (OSError, ValueError):
+        return available
+    if limit == "max":
+        return available
+    working_set = current - int(stat.get("inactive_file", 0))
+    return min(available, int(limit) - working_set)
 
 
 def check_offload_memory(
-    gib: float, shm: Path = Path("/dev/shm"), meminfo: Path = Path("/proc/meminfo")
+    gib: float, meminfo: Path = Path("/proc/meminfo"), cgroup: Path = CGROUP
 ) -> None:
-    """The tier is an mmap in ``/dev/shm``: refuse before loading the model."""
-    need = int(gib * (1 << 30))
-    free, available = host_memory(shm, meminfo)
-    if free < need:
-        raise SystemExit(
-            f"--kv-offload-gib {gib:g} needs {gib:g} GiB free in {shm}, which has "
-            f"{free / (1 << 30):.1f} GiB: run the container with a larger "
-            f"--shm-size (or --ipc=host), or remount {shm} larger on a host"
-        )
-    if available < need:
+    """Refuse a tier larger than available memory before loading the model."""
+    available = available_memory(meminfo, cgroup)
+    if available < int(gib * (1 << 30)):
         raise SystemExit(
             f"--kv-offload-gib {gib:g} exceeds the {available / (1 << 30):.1f} GiB "
             "of available host memory"
@@ -302,29 +314,22 @@ def check_offload_memory(
 
 
 def auto_offload_gib(
-    shm: Path = Path("/dev/shm"), meminfo: Path = Path("/proc/meminfo")
+    meminfo: Path = Path("/proc/meminfo"), cgroup: Path = CGROUP
 ) -> int:
-    """Available host memory minus the reserve, whole GiB, capped by ``shm``."""
-    free, available = host_memory(shm, meminfo)
-    want = int(available / (1 << 30) - OFFLOAD_RESERVE_GIB)
-    gib = min(want, int(free / (1 << 30)))
+    """Available host memory minus the reserve, whole GiB."""
+    available = available_memory(meminfo, cgroup)
+    gib = int(available / (1 << 30) - OFFLOAD_RESERVE_GIB)
     note = (
         f"available {available / (1 << 30):.1f} GiB minus a "
-        f"{OFFLOAD_RESERVE_GIB:g} GiB reserve; {shm} {free / (1 << 30):.1f} GiB free"
+        f"{OFFLOAD_RESERVE_GIB:g} GiB reserve"
     )
     if gib < OFFLOAD_MIN_GIB:
         raise SystemExit(
-            f"--kv-offload-gib auto found {max(gib, 0)} GiB ({note}): run the "
-            f"container with --shm-size={max(want, OFFLOAD_MIN_GIB)}g, or remount "
-            f"{shm} larger on a host"
+            f"--kv-offload-gib auto found {max(gib, 0)} GiB ({note}); the tier "
+            f"needs at least {OFFLOAD_MIN_GIB} GiB, so give the container more "
+            "memory or serve without it"
         )
     print(f"gleipnir_serve_offload auto: {gib} GiB ({note})", flush=True)
-    if gib < want:
-        print(
-            f"gleipnir_serve_offload capped by {shm}: --shm-size={want}g (or a "
-            f"larger {shm}) would give {want} GiB",
-            flush=True,
-        )
     return gib
 
 
@@ -479,8 +484,8 @@ def main() -> None:
         type=parse_offload,
         default=0.0,
         help="H100, with --prefix-caching: a host-memory KV tier of this "
-        "many GiB in /dev/shm, or auto: available memory minus 30 GiB "
-        "(Docker: --shm-size)",
+        "many GiB (pinned, with huge pages where the host allows; no "
+        "--shm-size needed), or auto: available memory minus 30 GiB",
     )
     parser.add_argument(
         "--prefix-caching",

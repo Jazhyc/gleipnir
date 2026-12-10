@@ -51,14 +51,15 @@ def _fake_module(calls):
 
 
 def test_region_population_is_deferred_to_threads(monkeypatch):
+    monkeypatch.setenv(oc.SHM_TIER, "1")
     calls = []
     module = _fake_module(calls)
     seen = {}
     monkeypatch.setattr(
         oc, "populate_parallel", lambda _b, pieces, _t: seen.update(pieces=pieces)
     )
-    oc._parallel_population(module)
-    oc._parallel_population(module)  # idempotent
+    oc._fast_tier(module)
+    oc._fast_tier(module)  # idempotent
     module.SharedOffloadRegion([(0, 10), (10, 10)])
     assert calls == [] and seen["pieces"] == [(0, 20)]
     module.SharedOffloadRegion([(0, 4)], populate_only_on_creator=True)
@@ -66,6 +67,7 @@ def test_region_population_is_deferred_to_threads(monkeypatch):
 
 
 def test_region_falls_back_to_vllm_population(monkeypatch):
+    monkeypatch.setenv(oc.SHM_TIER, "1")
     calls = []
     module = _fake_module(calls)
 
@@ -73,6 +75,29 @@ def test_region_falls_back_to_vllm_population(monkeypatch):
         raise OSError(22, "no MADV_POPULATE_WRITE")
 
     monkeypatch.setattr(oc, "populate_parallel", fail)
-    oc._parallel_population(module)
+    oc._fast_tier(module)
     module.SharedOffloadRegion([(0, 3), (5, 2)])
     assert calls == [("serial", 0, 3), ("serial", 5, 2)]
+
+
+def test_one_worker_gets_an_anonymous_tier(monkeypatch):
+    calls = []
+    module = _fake_module(calls)
+    monkeypatch.delenv(oc.SHM_TIER, raising=False)
+    monkeypatch.setattr(oc, "_single_process", lambda: True)
+    oc._fast_tier(module)
+    barrier = []
+    size = 4 * mmap.PAGESIZE
+    region = module.SharedOffloadRegion(
+        engine_id="e",
+        num_chunks=4,
+        rank=0,
+        kv_bytes_per_chunk=mmap.PAGESIZE,
+        cpu_page_size=mmap.PAGESIZE,
+        barrier=lambda: barrier.append(1),
+    )
+    assert calls == [] and barrier == [1]
+    assert region.fd is None and region.mmap_path is None and not region._creator
+    assert region.total_size_bytes == size and region._base.numel() == size
+    region._base[size - 1] = 7  # writable, populated
+    assert region._worker_area_end == mmap.PAGESIZE
