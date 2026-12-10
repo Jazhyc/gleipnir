@@ -12,7 +12,7 @@ the image's entrypoint with this checkout mounted over its repository), runs
 the ``calibrated`` cases, sends a burst so the scheduler reorders a queue.
 Refusal cases must exit before loading a model. Results go to
 ``results/release_serving/<session>/``, server logs to
-``logs/lambda/release_serving/<session>/``. The cases and their pass
+``logs/<platform>/release_serving/<session>/``. The cases and their pass
 conditions are frozen in ``experiments/release_serving/README.md``.
 """
 
@@ -320,9 +320,10 @@ def main() -> None:
     parser.add_argument("--models", type=Path, default=Path("/home/ubuntu/models"))
     parser.add_argument("--offload-gib", type=float, default=64.0)
     parser.add_argument("--only", nargs="+", help="case names to run")
+    parser.add_argument("--platform", default="runpod", help="log directory name")
     args = parser.parse_args()
     out = ROOT / "results/release_serving" / args.session
-    logs = ROOT / "logs/lambda/release_serving" / args.session
+    logs = ROOT / "logs" / args.platform / "release_serving" / args.session
     out.mkdir(parents=True, exist_ok=False)
     logs.mkdir(parents=True, exist_ok=True)
     state = out / "state" if args.docker else STATE
