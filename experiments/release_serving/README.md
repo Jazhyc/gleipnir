@@ -522,6 +522,32 @@ larger host can use it, while its latency gain stays unmeasured until a 27B
 TraceLab arm; `refuse_offload_27b` (passed in phases 1 and 2) was removed
 from the case list, and the 27B auto case checks it launches and reloads.
 
+**Run (2026-12-10, Lambda `gpu_1x_h100_sxm5`, us-southeast-1, campaign
+`image-h100`, filesystem `gleipnir-h100`; driver 580.105.08, 221 GB RAM,
+`/dev/shm` 110.6 GiB by default).** Every case passed. Results under
+`results/release_serving/h100img0*/`, logs under
+`logs/lambda/release_serving/`.
+
+- `h100img01` (phase 1) failed every serving case at import: a bare host has
+  no Gigatoken at the image's `/tmp/gleipnir-gigatoken-0.10.0`. The
+  filesystem's copy was linked there, and `serve.py` now refuses up front when
+  it is missing (`1d86dca9`). Its three refusals passed; the receipts are kept.
+- `h100img01b` (phase 1, `1d86dca9`): 7 of 7. Ready in 98 s (4B) and 136 s
+  (27B). Scoring 200K / 512K / 1M tokens took 5.9 / 30.2 / 105 s on the 4B
+  and 29.7 / 147 / 503 s on the 27B. With the 64 GiB tier, clearing the GPU
+  cache and rescoring reloaded 200,640 tokens from host memory with the same
+  score (difference 0.0). GPU KV cache: 2,068,156 tokens (4B, BF16),
+  1,332,565 (27B, FP8).
+- `h100img02` (phase 2, image 1.2 with the checkout mounted, `f34622ee`): 8
+  of 8, including the 64 MB `/dev/shm` refusal. Every score equals phase 1's;
+  ready in 104 s (4B) and 182 s (27B). 1.2's runtime needs nothing new on
+  SM90 (the image's CUDA 13 compiler served the JIT builds).
+- `h100img03` (auto addendum, `556141b5`): 3 of 3. With `--shm-size=200g`,
+  `auto` chose 186 GiB (216.4 GiB available minus 30) for both models; both
+  reloaded about 200,700 tokens from the tier with unchanged scores, and the
+  27B ran it with its FP8 KV cache. Allocating the 186 GiB tier lengthens
+  startup to 176 s (4B) and 284 s (27B).
+
 ## Deferred image features
 
 - **Optional persistent compile-cache mount**, mirroring
