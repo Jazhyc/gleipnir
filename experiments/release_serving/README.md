@@ -20,7 +20,9 @@ These are packaging releases: the weights are unchanged.
   is a frozen snapshot of the validated stack, not a redesign. It contains:
   - both serving runtimes and the native FA4, MXFP8 and Triton trees;
   - the receipts the integrity checks bind;
-  - warm compiler caches;
+  - the small native kernel caches (FlashInfer, cuDNN frontend, CuTe DSL;
+    vLLM, Triton and Inductor caches are rebuilt per container, see image
+    0.1);
   - the repository source, at the paths the receipts record.
 
   `image/build.py` assembles it with `crane`, without a Docker daemon. The
@@ -451,18 +453,12 @@ were ready after 230 s (4B) and 150 s (27B), downloads included. The
 cluster's default `.venv` (vLLM 0.24) returned NaN logits with this recipe
 (job 33132534).
 
-## Deferred image features (next B200 session)
+## Deferred image features
 
-- **Opt-in prefix caching for synchronous monitoring** (user, 2026-10-20:
-  important for that use case, no imminent need).
-  - Expose the existing align-mode opt-in
-    ([decision](../../docs/decisions/serving/prefix_cached_serving.md)) as an image
-    switch, with its looser startup canary (MAE ≤ 0.02, correlation ≥ 0.99).
-  - Evaluations stay uncached. The shared instruction prefix is only 2.8%
-    (4B) and 15.7% (27B) of an evaluation prompt, and cached scores drift
-    by 0.03–0.15.
 - **Optional persistent compile-cache mount**, mirroring
   `GLEIPNIR_MODEL_CACHE`. It saves about a minute per start; throughput is
-  unaffected.
+  unaffected. It changes the image and needs a short fresh-machine check
+  before release.
 
-Both change the image and need a short fresh-B200 check before release.
+Opt-in prefix caching, once listed here, shipped in image 0.2. The next image
+is planned in [YaRN by default, H100 support](../../docs/plans/yarn_default_context.md).

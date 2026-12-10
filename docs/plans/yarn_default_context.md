@@ -45,7 +45,8 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
    (FP8 per-channel projections, lean GDN worker, Gigatoken, CUDA graphs,
    32K chunks, BF16 FA3 attention). It moves from the experiment into
    `src/gleipnir/serving/` with the launch code it needs, and the image
-   carries SM90 compiler caches. Its quality against BF16 was measured on
+   carries its SM90 native kernel caches (vLLM, Triton and Inductor caches
+   are rebuilt in each container, as on the B200 since image 0.1). Its quality against BF16 was measured on
    2026-12-08 (4B ID 0.9326 vs 0.9332, OOD 0.8035 vs 0.8039; 27B ID 0.9419 vs
    0.9420 pAUROC@20). On an H100 the 27B's BF16 KV cache holds about 622K
    tokens, so it either serves with an FP8 KV cache (about 1.25M tokens;
@@ -69,11 +70,12 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
    so the image gains it as an option for one-request-at-a-time monitoring
    with prefix caching, with λ = 500 tokens/s. It also gains the host-memory
    KV tier ([`offload_connector`](../../src/gleipnir/serving/offload_connector.py),
-   host-tier tokens priced at 0.05; user, 2026-12-10, after `s05`), sized
-   per host. The image checks `/dev/shm` against the requested tier before
-   starting the engine, and the container needs `--ipc=host` or a large
-   `--shm-size`. Validated on the 4B only; the 27B (FP8 KV) needs its own
-   check before the tier is offered for it.
+   host-tier tokens priced at 0.05; user, 2026-12-10, after `s05`), opt-in
+   with a size in GiB and only together with prefix caching. The image checks
+   `/dev/shm` against the requested tier before loading the model and
+   refuses with a message naming `--ipc=host` and `--shm-size`. Both were
+   measured on the H100 stack with the 4B only; the validation below covers
+   the B200 stack and the 27B.
 3. **Weights and checkpoints.** Unchanged. YaRN goes in the serving command,
    not in `config.json`, so the release hashes and fetch checks stay valid.
 4. **Stock route.** The `-BF16` cards' `vllm serve` recipe stays at 32,768
@@ -95,8 +97,25 @@ B200 stack on a Runpod B200; H100 stack on a Lambda or Runpod H100.
 - **Smoke.** Image `smoke.py` per model: finite short, 200K, 512K and 1M
   scores, a prefix-cached launch with hits, startup within the current
   bounds.
-- **Caches.** Rebuild the image's warm compiler caches: the rotary embedding
-  changes, so the traced graphs change. Re-trace the receipt allowlist.
+- **Scheduling and offload on both stacks.** Neither has run on the B200
+  stack. On each GPU's image stack, per model:
+  - a `calibrated` prefix-cached launch: finite scores, cache hits and a
+    scheduler receipt showing it was active;
+  - an offload launch: score a long prompt, clear only the GPU prefix cache
+    (`/reset_prefix_cache` without `reset_external`), score it again and
+    get host-tier hits, with the two scores within the prefix-caching
+    canary's 0.02;
+  - a launch asking for a tier larger than `/dev/shm`, which must refuse
+    before loading the model;
+  - the host's RAM and default `/dev/shm` recorded (Runpod Pods are
+    containers, whose default may be small), so the docs can give a size.
+- **27B offload.** Untested: the 27B on an H100 uses FP8 KV and holds about
+  1.17M tokens. A 27B TraceLab arm (`calibrated`, FP8 KV, with and without
+  the tier) under a contract frozen before it runs decides whether the image
+  offers the tier for the 27B; until then it offers it for the 4B only.
+- **Caches.** Re-trace the receipt allowlist and the native kernel caches
+  (FlashInfer, cuDNN frontend, CuTe DSL) on both GPUs; the H100 stack adds
+  SM90 entries. vLLM, Triton and Inductor caches stay out of the image.
 - **Fresh-machine check.** Pull and run the candidate on a fresh B200 and a
   fresh H100 with no volume, as for images 0.2 and 1.0.
 - **No speed run.** RoPE is a table lookup; the 1M-context timings stand
@@ -104,8 +123,9 @@ B200 stack on a Runpod B200; H100 stack on a Lambda or Runpod H100.
 
 ## Documentation at release
 
-- `experiments/release_serving/README.md`: an image section and the
-  context-limit section.
+- `experiments/release_serving/README.md`: an image section, the
+  context-limit section, and the scheduling and offload switches with their
+  host requirements (RAM, `/dev/shm`, `--ipc=host`).
 - Cards (`model_releases/hf/gleipnir-{4b,27b}{,-bf16}/README.md`): input
   limit 1,048,576; scores past 262,144 unvalidated; the YaRN score shift;
   `--native-rope`.
