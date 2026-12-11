@@ -1,3 +1,4 @@
+import json
 import sys
 import types
 from itertools import pairwise
@@ -217,3 +218,39 @@ def test_protect_moves_waiting_blocks_behind_the_rest(scheduler):
     found, (w, r) = view(scheduler, queue, {"w": [1, 2]})
     assert found.protect(r) == (2, 0)
     assert [b.block_id for b in queue.items] == [0, 3, 4, 5, 1, 2]
+
+
+def test_admission_record_uses_the_decision_before_a_host_load(scheduler, tmp_path):
+    # "w" is decided in one step (stats, displacement) and admitted after its
+    # host load; "x" was admitted without a decision and gets no cache fields.
+    queue = Queue([block(i) for i in range(6)])
+    found, (w, r) = view(scheduler, queue, {"w": [1, 2]})
+    for item in (w, r):
+        item.block_hashes = [b"a", b"b"]
+        item.arrival_time = 0.0
+    path = tmp_path / "admissions.jsonl"
+    host = SimpleNamespace(
+        gleipnir_receipt={"head_displacement_tokens": 0.0, "admissions": 0},
+        gleipnir_decisions={},
+        gleipnir_seen={b"a"},
+        gleipnir_admissions=path,
+        waiting=[r, w],
+        hash_block_size=10,
+        requests={
+            "r": r,
+            "x": SimpleNamespace(num_tokens=5, block_hashes=[], arrival_time=0.0),
+        },
+    )
+    scheduler.PrefillScheduler._decide(host, found, r)
+    assert host.gleipnir_receipt["head_displacement_tokens"] == 20.0
+    queue.remove(queue.items[1])  # the cache changes before admission
+    output = SimpleNamespace(
+        scheduled_new_reqs=[SimpleNamespace(req_id="r"), SimpleNamespace(req_id="x")]
+    )
+    scheduler.PrefillScheduler._record(host, output)
+    first, second = (json.loads(line) for line in path.read_text().splitlines())
+    assert first["displaced_gpu"] == 20.0 and first["queue"] == 2
+    assert first["gpu"] == 0 and first["recomputed"] == 40 and first["resumed"] == 10
+    assert first["copy_wait"] >= 0
+    assert "gpu" not in second
+    assert host.gleipnir_decisions == {} and host.gleipnir_receipt["admissions"] == 2

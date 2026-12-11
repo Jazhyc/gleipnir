@@ -43,8 +43,10 @@ A receipt goes to `GLEIPNIR_SCHEDULER_RECEIPT`: the policy, how many
 admissions were reordered, the time spent ordering and the longest queue.
 `GLEIPNIR_SCHEDULER_ADMISSIONS` names a JSON-lines file that gets one record
 per admitted request (its GPU, host and recomputed tokens, the tokens it
-recomputes although an earlier request had computed them, and the predicted
-displacement by tier) and a `reset` line at each prefix-cache reset.
+recomputes although an earlier request had computed them, the predicted
+displacement by tier, all as of the decision, and the wait between the
+decision and admission, which covers a host load) and a `reset` line at each
+prefix-cache reset.
 """
 
 from __future__ import annotations
@@ -363,6 +365,7 @@ class PrefillScheduler(Scheduler):
         admissions = os.environ.get("GLEIPNIR_SCHEDULER_ADMISSIONS")
         self.gleipnir_admissions = Path(admissions) if admissions else None
         self.gleipnir_seen: set[bytes] = set()
+        self.gleipnir_decisions: dict[str, dict[str, Any]] = {}
         self.gleipnir_receipt = {
             "policy": self.gleipnir_policy,
             "lambda_tokens_per_second": self.gleipnir_lambda,
@@ -378,6 +381,7 @@ class PrefillScheduler(Scheduler):
             "host_order_unavailable": 0,
             "protected_blocks": 0,
             "protected_chunks": 0,
+            "head_displacement_tokens": 0.0,
             "admissions": 0,
         }
         self._write_receipt()
@@ -436,6 +440,8 @@ class PrefillScheduler(Scheduler):
                 receipt["orderings"] += 1
                 receipt["ordering_seconds"] += time.perf_counter() - start
                 receipt["longest_queue"] = max(receipt["longest_queue"], len(order))
+            if view is not None:
+                self._decide(view, next(iter(self.waiting)))
             if view is not None and self.gleipnir_policy in PROTECT:
                 start = time.perf_counter()
                 blocks, chunks = view.protect(next(iter(self.waiting)))
@@ -445,10 +451,26 @@ class PrefillScheduler(Scheduler):
             self._write_receipt()
         output = super().schedule(*args, **kwargs)
         if self.gleipnir_admissions is not None:
-            self._record(output, view)
+            self._record(output)
         return output
 
-    def _record(self, output: Any, view: CacheView | None) -> None:
+    def _decide(self, view: CacheView, head: Any) -> None:
+        """Note the next admission's cache state before protection moves anything.
+
+        A request with host hits leaves the queue to load them and is admitted
+        steps later, so its record is taken from this snapshot.
+        """
+        gpu, host = view.displacement(head)
+        self.gleipnir_receipt["head_displacement_tokens"] += gpu + host
+        self.gleipnir_decisions[head.request_id] = {
+            **view.stats[head.request_id],
+            "displaced_gpu": gpu,
+            "displaced_host": host,
+            "decided": time.time(),
+            "queue": len(self.waiting),
+        }
+
+    def _record(self, output: Any) -> None:
         """One admissions line per newly scheduled request."""
         new = getattr(output, "scheduled_new_reqs", None) or []
         lines = []
@@ -468,20 +490,20 @@ class PrefillScheduler(Scheduler):
                 "request": data.req_id,
                 "tokens": request.num_tokens,
                 "waited": now - request.arrival_time,
-                "queue": len(self.waiting) + 1,
                 "resumed": resumed,
             }
-            stats = view.stats.get(data.req_id) if view is not None else None
-            if stats is not None:
-                gpu, host = view.displacement(request)
-                reused = stats["gpu"] + stats["host"]
+            decision = self.gleipnir_decisions.pop(data.req_id, None)
+            if decision is not None:
+                reused = decision["gpu"] + decision["host"]
                 line.update(
-                    gpu=stats["gpu"],
-                    host=stats["host"],
+                    queue=decision["queue"],
+                    gpu=decision["gpu"],
+                    host=decision["host"],
                     recomputed=request.num_tokens - reused,
                     lost=max(0, resumed - reused),
-                    displaced_gpu=gpu,
-                    displaced_host=host,
+                    displaced_gpu=decision["displaced_gpu"],
+                    displaced_host=decision["displaced_host"],
+                    copy_wait=now - decision["decided"],
                 )
             lines.append(json.dumps(line))
         if lines:
@@ -493,6 +515,7 @@ class PrefillScheduler(Scheduler):
         done = super().reset_prefix_cache(*args, **kwargs)
         if done:
             self.gleipnir_seen.clear()
+            self.gleipnir_decisions.clear()
             if self.gleipnir_admissions is not None:
                 with self.gleipnir_admissions.open("a") as handle:
                     handle.write(json.dumps({"reset": time.time()}) + "\n")

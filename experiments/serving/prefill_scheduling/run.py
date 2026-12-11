@@ -587,10 +587,12 @@ def run(
                 problems.append("no admission was recorded")
             if scheduler.get("host_order_unavailable", 0):
                 problems.append("the host tier's eviction order was unreadable")
-            if policy in ("protect", "displace_protect") and not (
-                scheduler.get("protected_blocks") or scheduler.get("protected_chunks")
-            ):
-                problems.append("protection never moved an entry")
+            moved = scheduler.get("protected_blocks") or scheduler.get(
+                "protected_chunks"
+            )
+            pressed = scheduler.get("head_displacement_tokens", 0) > 0
+            if policy in ("protect", "displace_protect") and pressed and not moved:
+                problems.append("protection never moved an entry the head would evict")
         for name in set(REUSE) & set(workloads):
             # Caching must be on; one overloaded pass may thrash to no hits.
             hits = [s for k, s in summaries.items() if k.startswith(name)]
