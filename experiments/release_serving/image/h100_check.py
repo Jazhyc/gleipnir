@@ -278,7 +278,9 @@ def receipts(case: Case, state: Path) -> tuple[dict, list[str]]:
         for name in ("command", "h100", "tokenizer", "frontend", "scheduler", "offload")
         if (directory / f"{name}.json").is_file()
     }
-    fp8, problems = receipt_problems(found.get("h100", {}), found.get("tokenizer", {}))
+    fp8, problems = receipt_problems(
+        case.model, found.get("h100", {}), found.get("tokenizer", {})
+    )
     command = found.get("command", {}).get("command", [])
     limit = command[command.index("--max-model-len") + 1] if command else None
     overrides = command[command.index("--hf-overrides") + 1] if command else ""

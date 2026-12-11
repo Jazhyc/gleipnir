@@ -342,9 +342,14 @@ def test_h100_path_reproduces_the_recorded_h100_commands(
     command, env = serve.prepare_h100(
         TARGETS[model], "127.0.0.1", 8010, environ={"PYTHONPATH": "x"}, **options
     )
+    from gleipnir.serving.h100_stack import FP8_KERNEL
+
     got, want = flags(command[1:]), flags(recorded[1:])
     # `-m gleipnir.serving.h100_server serve <model path>`; only the path differs
     assert got[0][:3] == want[0][:3] and len(got[0]) == len(want[0]) == 4
+    # The recorded runs predate `--fp8-kernel` and all ran CUTLASS; the 27B now
+    # runs torch's rowwise kernel instead (h100_fp8_warm_start_race.md).
+    assert got[1].pop("--fp8-kernel") == FP8_KERNEL[model]
     assert got[1] == want[1]
     if options.get("scheduler"):
         assert env["GLEIPNIR_SCHEDULER_POLICY"] == "calibrated"

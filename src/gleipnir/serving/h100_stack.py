@@ -2,7 +2,7 @@
 
 The stock pooling recipe (`experiments/release_serving/stock_vllm.py`) plus:
 FP8 per-channel projections through vLLM's online quantization
-(`gleipnir.serving.h100_server.FP8_TARGETS`, on torch's rowwise FP8 GEMM), the
+(`gleipnir.serving.h100_server.FP8_TARGETS`, on the GEMM `FP8_KERNEL` picks), the
 lean GDN prefill host path (`gleipnir.serving.h100_worker.H100Worker`),
 Gigatoken tokenization, CUDA graphs to 4,096 (4B) / 2,048 (27B) tokens and
 32,768-token chunks, with BF16 FA3 attention. Measured in
@@ -32,6 +32,11 @@ GRAPH_CAPS = {"4b": 4096, "27b": 2048}
 # memory on 80 GB (fast02, 2026-12-08). 128 is the evaluation client's
 # concurrency; outputs are unaffected.
 MAX_NUM_SEQS = {"27b": 128}
+# FP8 GEMM per model (`h100_server --fp8-kernel`). CUTLASS races on the 27B's
+# MLP gate_up shape, so the 27B runs torch's rowwise kernel; the 4B never
+# drifted on CUTLASS, which serves it 8% faster (user, 2026-12-11;
+# docs/findings/serving/h100_fp8_warm_start_race.md).
+FP8_KERNEL = {"4b": "cutlass", "27b": "torch"}
 
 
 def graph_sizes(model: str, sizes: tuple[int, ...]) -> list[int]:
@@ -40,7 +45,7 @@ def graph_sizes(model: str, sizes: tuple[int, ...]) -> list[int]:
 
 def fast_command(model: str, stock: list[str], sizes: list[int]) -> list[str]:
     """``stock``: the stock command with the serving interpreter first."""
-    from gleipnir.serving.h100_server import FP8_TARGETS
+    from gleipnir.serving.h100_server import FP8_TARGETS, KERNEL_FLAG
 
     requests = (
         ["--max-num-seqs", str(MAX_NUM_SEQS[model])] if model in MAX_NUM_SEQS else []
@@ -65,6 +70,8 @@ def fast_command(model: str, stock: list[str], sizes: list[int]) -> list[str]:
         "online",
         "--quantization-config",
         json.dumps({"targets": FP8_TARGETS}),
+        KERNEL_FLAG,
+        FP8_KERNEL[model],
     ]
 
 
@@ -97,9 +104,11 @@ def yarn_command(command: list[str], model_path: Path) -> list[str]:
     return command
 
 
-def receipt_problems(h100: dict, tokenizer: dict) -> tuple[int, list[str]]:
+def receipt_problems(model: str, h100: dict, tokenizer: dict) -> tuple[int, list[str]]:
     """FP8 projection count and what the stack's load receipts show missing."""
-    from gleipnir.serving.h100_server import FP8_KERNEL
+    from gleipnir.serving.h100_server import FP8_KERNELS
+
+    expected = FP8_KERNELS[FP8_KERNEL[model]]
 
     methods = h100.get("projection_methods", {})
     fp8 = sum(n for k, n in methods.items() if k.endswith("Fp8PtpcOnlineLinearMethod"))
@@ -113,8 +122,8 @@ def receipt_problems(h100: dict, tokenizer: dict) -> tuple[int, list[str]]:
             (tokenizer.get("native", 0) < 1, "Gigatoken never tokenized"),
             (fp8 != sum(methods.values()) - gates, "a large projection is not FP8"),
             (
-                fp8 > 0 and kernels != {FP8_KERNEL: fp8},
-                f"FP8 projections not all on {FP8_KERNEL}: {kernels}",
+                fp8 > 0 and kernels != {expected: fp8},
+                f"FP8 projections not all on {expected}: {kernels}",
             ),
         )
         if failed

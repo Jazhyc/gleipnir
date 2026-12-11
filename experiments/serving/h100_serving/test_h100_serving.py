@@ -71,8 +71,10 @@ def test_fast_command_adds_the_h100_stack_to_the_stock_recipe():
     sizes = json.loads(command[command.index("--compilation-config") + 1])
     assert max(sizes["cudagraph_capture_sizes"]) == 2048
     assert command[command.index("--max-num-seqs") + 1] == "128"
+    assert command[command.index("--fp8-kernel") + 1] == "torch"
     small = run.fast_command("4b", Path("/models/m"), Path("/venv/bin/python"))
     assert "--max-num-seqs" not in small
+    assert small[small.index("--fp8-kernel") + 1] == "cutlass"
 
 
 def test_fast_env_puts_the_tokenizer_hook_first(tmp_path):
@@ -100,7 +102,7 @@ def test_fast_receipts_flag_missing_layers(tmp_path):
         )
     )
     (tmp_path / "tokenizer.json").write_text(json.dumps({"native": 1}))
-    checks = run.receipts(tmp_path, "fast")["checks"]
+    checks = run.receipts(tmp_path, "fast", "27b")["checks"]
     assert checks["fp8_projections"] == 8
     assert checks["problems"] == ["a large projection is not FP8"]
 
@@ -117,11 +119,28 @@ def test_fast_receipts_flag_the_racing_cutlass_kernel():
             "CutlassFP8ScaledMMLinearKernel": 1,
         },
     }
-    fp8, problems = receipt_problems(h100, {"native": 1})
+    fp8, problems = receipt_problems("27b", h100, {"native": 1})
     assert fp8 == 2
     assert len(problems) == 1 and "ChannelWiseTorch" in problems[0]
     h100["fp8_kernels"] = {"ChannelWiseTorchFP8ScaledMMLinearKernel": 2}
-    assert receipt_problems(h100, {"native": 1}) == (2, [])
+    assert receipt_problems("27b", h100, {"native": 1}) == (2, [])
+    # The 4B serves on CUTLASS, which never drifted and is faster there.
+    assert "CutlassFP8" in receipt_problems("4b", h100, {"native": 1})[1][0]
+    h100["fp8_kernels"] = {"CutlassFP8ScaledMMLinearKernel": 2}
+    assert receipt_problems("4b", h100, {"native": 1}) == (2, [])
+
+
+def test_server_takes_its_kernel_choice_out_of_vllms_arguments():
+    import pytest
+
+    from gleipnir.serving.h100_server import take_kernel_choice
+
+    argv = ["h100_server", "serve", "/m", "--fp8-kernel", "cutlass", "--port", "8"]
+    assert take_kernel_choice(argv) == "cutlass"
+    assert argv == ["h100_server", "serve", "/m", "--port", "8"]
+    assert take_kernel_choice(argv) == "torch"
+    with pytest.raises(SystemExit):
+        take_kernel_choice(["serve", "--fp8-kernel", "marlin"])
 
 
 def test_server_disables_the_racing_kernel_and_keeps_others():

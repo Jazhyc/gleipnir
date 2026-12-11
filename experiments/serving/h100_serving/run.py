@@ -190,7 +190,7 @@ def condition(
     raise ValueError(f"unknown step {step}")
 
 
-def receipts(out: Path, step: str) -> dict:
+def receipts(out: Path, step: str, model: str) -> dict:
     """Load-time receipts; the fast step must show every layer it adds ran."""
     found = {
         name: json.loads((out / f"{name}.json").read_text())
@@ -199,7 +199,7 @@ def receipts(out: Path, step: str) -> dict:
     }
     if step in ("fast", "fastkv"):
         fp8, problems = h100_stack.receipt_problems(
-            found.get("h100", {}), found.get("tokenizer", {})
+            model, found.get("h100", {}), found.get("tokenizer", {})
         )
         found["checks"] = {"fp8_projections": fp8, "problems": problems}
     return found
@@ -334,7 +334,7 @@ def run(
             )
         else:
             asyncio.run(measure(out, LEVELS, repeats, agent=True, request=stock_trial))
-        found = receipts(out, step)
+        found = receipts(out, step, model)
         write_json(
             out / "summary.json",
             {

@@ -14,11 +14,14 @@ on attention qkv/o, MLP gate_up/down and GDN in_proj_qkvz/out_proj. Fused
 layers match through their shard names. Everything else, including the small
 GDN gate projections, conv1d and the classifier head, stays BF16.
 
-The server disables vLLM's CUTLASS FP8 GEMM, so these projections run on
-torch's rowwise `_scaled_mm` (`FP8_KERNEL`). On the 27B's MLP gate_up shape the
-CUTLASS kernel gave run-to-run different scores once the compile and Triton
-caches were warm; the rowwise kernel is deterministic and as fast
-(`docs/findings/serving/h100_fp8_warm_start_race.md`).
+`--fp8-kernel {torch,cutlass}` (stripped before vLLM parses its arguments;
+default `torch`) picks the GEMM these projections run on. `torch` disables
+vLLM's CUTLASS FP8 kernel, so they run on torch's rowwise `_scaled_mm`. On the
+27B's MLP gate_up shape CUTLASS gave run-to-run different scores once the
+compile and Triton caches were warm; the rowwise kernel is deterministic and as
+fast there, but 8% slower on the 4B, which never drifted on CUTLASS
+(`docs/findings/serving/h100_fp8_warm_start_race.md`). `h100_stack` chooses
+per model.
 """
 
 LARGE_PROJECTION = (
@@ -31,7 +34,12 @@ FP8_TARGETS = {
 }
 
 RACING_FP8_KERNEL = "CutlassFP8ScaledMMLinearKernel"
-FP8_KERNEL = "ChannelWiseTorchFP8ScaledMMLinearKernel"
+# `--fp8-kernel` choices and the vLLM kernel class each one runs.
+FP8_KERNELS = {
+    "torch": "ChannelWiseTorchFP8ScaledMMLinearKernel",
+    "cutlass": RACING_FP8_KERNEL,
+}
+KERNEL_FLAG = "--fp8-kernel"
 
 
 def disable_racing_kernel(environ) -> None:
@@ -41,10 +49,24 @@ def disable_racing_kernel(environ) -> None:
         environ["VLLM_DISABLED_KERNELS"] = ",".join([*disabled, RACING_FP8_KERNEL])
 
 
+def take_kernel_choice(argv: list[str]) -> str:
+    """Remove `--fp8-kernel NAME` from `argv` and return NAME (`torch` if absent)."""
+    if KERNEL_FLAG not in argv:
+        return "torch"
+    index = argv.index(KERNEL_FLAG)
+    if index + 1 >= len(argv) or argv[index + 1] not in FP8_KERNELS:
+        raise SystemExit(f"{KERNEL_FLAG} takes one of {sorted(FP8_KERNELS)}")
+    choice = argv[index + 1]
+    del argv[index : index + 2]
+    return choice
+
+
 if __name__ == "__main__":
     import os
+    import sys
 
-    disable_racing_kernel(os.environ)  # before vLLM reads its environment
+    if take_kernel_choice(sys.argv) == "torch":
+        disable_racing_kernel(os.environ)  # before vLLM reads its environment
 
     from vllm.entrypoints.cli.main import main
 

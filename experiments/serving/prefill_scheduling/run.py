@@ -570,7 +570,8 @@ def run(
             if trace_run
             else sweep(out, loads, session, model, policy, fractions, seeds)
         )
-        found = h100.receipts(out, "fast" if kv_cache_dtype == "auto" else "fastkv")
+        step = "fast" if kv_cache_dtype == "auto" else "fastkv"
+        found = h100.receipts(out, step, model)
         problems = list(found.get("checks", {}).get("problems", []))
         if policy != "fcfs":
             scheduler = json.loads((out / "scheduler.json").read_text())

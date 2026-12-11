@@ -12,12 +12,13 @@ Storage Box under `research/gleipnir/{results,logs/lambda}/release_serving/`.
 ## Answer
 
 vLLM 0.31's CUTLASS FP8 GEMM (`CutlassFP8ScaledMMLinearKernel`) races on the
-27B's MLP `gate_up_proj`. The server now disables that kernel, so every FP8
-projection runs on torch's rowwise `_scaled_mm`
-(`ChannelWiseTorchFP8ScaledMMLinearKernel`), which is deterministic across warm
-starts and keeps ID quality for both models. It is as fast for the 27B but
-costs the 4B 8% of its agent-benchmark throughput (the 4B also serves FP8
-projections and never drifted). The FP8 KV cache is not involved.
+27B's MLP `gate_up_proj`. The server disables that kernel for the 27B, whose
+FP8 projections then run on torch's rowwise `_scaled_mm`
+(`ChannelWiseTorchFP8ScaledMMLinearKernel`): deterministic across warm starts,
+as fast, and with unchanged ID quality. On the 4B, which also serves FP8
+projections and never drifted, torch's kernel kept ID quality but cost 8% of
+agent-benchmark throughput, so the 4B stays on CUTLASS (user, 2026-12-11;
+`h100_stack.FP8_KERNEL`). The FP8 KV cache is not involved.
 
 ## First runs
 
@@ -99,7 +100,11 @@ established; no upstream report matched.
   `1.3-rc3` (below) has the fix and recaptured caches. The smoke references
   on H100 change with the kernel for both models.
 - The 4B serves FP8 projections too (128 of them) and showed no drift on
-  CUTLASS in any run; the fix moves it to the slower kernel as well.
+  CUTLASS in any run. After `1.3-rc3` (all torch) showed the 4B's slowdown, the
+  server took a per-model `--fp8-kernel` flag and the 4B returned to CUTLASS
+  (user, 2026-12-11); its recorded CUTLASS ID and speed lines stand, and its
+  caches must be recaptured. Warm restarts of the 4B with baked caches are
+  rechecked on the next H100 session.
 - The B200 stack (MXFP8, V1 runner) is a different path; its warm-cache
   identity checks have always matched exactly.
 
