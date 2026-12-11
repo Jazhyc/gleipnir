@@ -644,6 +644,38 @@ from the case list, and the 27B auto case checks it launches and reloads.
   gave cold + 5 warm starts with identical probe and smoke scores (new smoke
   reference 0.518555 / 0.443329, extended 0.451253). Instance terminated
   after the results were copied to the Storage Box.
+- `h100cache03`, `h100rc21`/`22`, `h100id01`, `h100cold01`, `h100speed01`
+  (`gleipnir-serve:1.3-rc3`, `c1d26d9e` baked in; campaign `rc3-h100`,
+  us-southeast-1, filesystem `gleipnir-h100`, 2026-12-11, user request).
+  - Build and caches: built on the instance from 1.2 (286 s);
+    `capture_caches.sh` served the six configurations, every smoke passed,
+    torch.compile took 32–34 s (4B) and 56–60 s (27B); 980 MB of caches, 65
+    MB under zstd. rc3 (that `caches.tar` added, 22 s) is 6.24 GB compressed.
+    Not pushed. The host's `apt-get update` hung for 25 minutes at setup; the
+    host CUDA compiler was skipped, since every server ran in Docker.
+  - Checks (`--baked --rebuild`, then `--auto-cases`): 6 of 6 and 3 of 3;
+    receipts show 128 (4B) and 256 (27B) FP8 projections on
+    `ChannelWiseTorchFP8ScaledMMLinearKernel`.
+  - Frozen ID against rc3's own server at image defaults (fresh container,
+    `stock_vllm.py` client): 4B AUROC 0.9780, pAUROC@20 0.9334; 27B 0.9863,
+    0.9420. [Finding](../../docs/findings/serving/h100_fp8_warm_start_race.md#on-the-rebuilt-image).
+  - Cold starts (page cache dropped, fresh container, weights on local disk,
+    3 interleaved repeats; 1.2 with this checkout copied fresh and mounted,
+    since 1.2 alone has no H100 stack): ready in 110 s (1.2) against 72–75 s
+    (rc3) for the 4B and 159 s against 96–98 s for the 27B; torch.compile
+    33 / 57 s against under 1.1 s; graph capture 14 / 21 s against 12 / 18
+    s. A 20K-token smoke then took the same 4.4–5.7 s, and every start gave
+    the same scores per model. A first attempt (`h100cold01_failed_mount`)
+    failed every 1.2 start because the copied checkout lacked
+    `src/gleipnir/data` (an unanchored rsync exclude). With `h100pull01`'s
+    pulls (1.2 in 57 s; rc1, which rc3 matches to 0.13 GB, in 28 s), pull
+    plus ready is about 167 s against 103 s (4B) and 216 s against 124 s
+    (27B).
+  - Kernel speed (`h100speed01`): rc1 (CUTLASS, otherwise the same serving
+    code) against rc3, image defaults, the 96 agent trajectories one at a
+    time, median of 3: 4B 79,615 → 73,029 prompt tok/s (−8.3%), 27B 15,201 →
+    15,210. Instance terminated after the results were copied to the
+    Storage Box.
 
 ## Deferred image features
 

@@ -145,9 +145,13 @@ them.
 - The 27B on H100 drifted run to run when it started with warm compile
   caches: vLLM's CUTLASS FP8 GEMM races on the MLP gate_up projection
   ([finding](findings/serving/h100_fp8_warm_start_race.md)). The server now
-  uses torch's rowwise FP8 GEMM (exact across warm starts, same speed). Still
-  to do: rebuild the 1.3 image and recapture its caches with the fix, rerun
-  the 27B H100 ID parity and serving benchmark on the new kernel.
+  uses torch's rowwise FP8 GEMM for both models. `1.3-rc3` (fix and
+  recaptured caches, not pushed) passes every check, keeps frozen ID quality
+  for both models and starts in 75 s (4B) and 96 s (27B) against 1.2's 110 s
+  and 159 s, but the 4B serves 8.3% slower on the new kernel (27B unchanged).
+  Open: whether the 4B keeps the torch kernel or returns to CUTLASS, then the
+  [reload-aware scheduler study](../experiments/serving/prefill_scheduling/README.md#reload-aware-scheduling-frozen-2026-12-11-before-its-runs)
+  before 1.3.
 - Build a new `gleipnir-serve` image from the promoted stack.
 - Released adapters never adapted the Gated DeltaNet projections. Include them,
   or ablate them, in future training.

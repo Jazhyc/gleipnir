@@ -15,8 +15,9 @@ vLLM 0.31's CUTLASS FP8 GEMM (`CutlassFP8ScaledMMLinearKernel`) races on the
 27B's MLP `gate_up_proj`. The server now disables that kernel, so every FP8
 projection runs on torch's rowwise `_scaled_mm`
 (`ChannelWiseTorchFP8ScaledMMLinearKernel`), which is deterministic across warm
-starts, equally fast, and slightly closer to BF16. The FP8 KV cache is not
-involved.
+starts and keeps ID quality for both models. It is as fast for the 27B but
+costs the 4B 8% of its agent-benchmark throughput (the 4B also serves FP8
+projections and never drifted). The FP8 KV cache is not involved.
 
 ## First runs
 
@@ -48,7 +49,7 @@ it with the full cache in place, so timing matters.
 | FP8 fusion passes (`fuse_norm_quant`, `fuse_act_quant`) off | 1 of 4 |
 | `--enforce-eager` (matches its own blocking reference) | 2 of 2 |
 | **BF16 weights** (no online FP8, BF16 KV, 250K limit; cold + 4 warm) | **5 of 5** |
-| 4B (BF16 on H100), prefix caching | 5 of 5 |
+| 4B (FP8 projections on CUTLASS), prefix caching | 5 of 5 |
 
 So the race needs the compiled FP8 online-quantization path; our scheduler,
 the lean GDN path, the V2 runner, the FP8 KV cache, async scheduling and the
@@ -95,11 +96,38 @@ established; no upstream report matched.
 ## Consequences
 
 - Images 1.2, `1.3-rc1` and `1.3-rc2` carry the race for the 27B on an H100;
-  1.3 must be rebuilt with the fix and its caches recaptured. The smoke
-  references for the 27B on H100 change with the kernel.
-- The 4B on H100 (BF16 projections) showed no drift in any run.
-- H100 27B quality numbers (the [H100 serving port](h100_serving_port.md)
-  used CUTLASS with warm caches) need an ID parity rerun on the new kernel,
-  and its serving benchmark a rerun, before the release cites them.
+  `1.3-rc3` (below) has the fix and recaptured caches. The smoke references
+  on H100 change with the kernel for both models.
+- The 4B serves FP8 projections too (128 of them) and showed no drift on
+  CUTLASS in any run; the fix moves it to the slower kernel as well.
 - The B200 stack (MXFP8, V1 runner) is a different path; its warm-cache
   identity checks have always matched exactly.
+
+## On the rebuilt image
+
+`1.3-rc3` (`c1d26d9e` baked in, built on the H100 from 1.2's runtime, with its
+own caches captured by `capture_caches.sh`: 980 MB, 65 MB under zstd; 6.24 GB
+compressed) was checked on 2026-12-11 (`h100cache03`, `h100rc21`/`22`,
+`h100id01`, `h100cold01`, `h100speed01` in
+[`release_serving`](../../../experiments/release_serving/README.md)). Every
+image check passed with the baked caches, every FP8 projection reported the
+torch kernel (128 in the 4B, 256 in the 27B), and every start in every run
+gave the same smoke scores per model, baked or compiled.
+
+| Frozen ID (3,012 rows), image defaults | AUROC | pAUROC@20 | CUTLASS pAUROC@20 | BF16 pAUROC@20 | Row MAE vs CUTLASS (flips at 0.5) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4B (YaRN) | 0.9780 | 0.9334 | 0.9328 | 0.9332 | 0.010 (19) |
+| 27B (YaRN, FP8 KV) | 0.9863 | 0.9420 | 0.9426 | 0.9420 | 0.008 (29) |
+
+The CUTLASS lines are `yarn02` (4B) and `kv27` (27B) of
+[`h100_serving`](../../../experiments/serving/h100_serving/README.md); no
+metric moves by more than 0.0006, inside the plan's 0.01 rule.
+
+| 96 agent trajectories, one at a time (median of 3) | `1.3-rc1` (CUTLASS) | `1.3-rc3` (torch) |
+| --- | ---: | ---: |
+| 4B prompt tok/s (p50) | 79,615 (120 ms) | 73,029 (132 ms), −8.3% |
+| 27B prompt tok/s (p50) | 15,201 (621 ms) | 15,210 (631 ms), +0.1% |
+
+rc1 and rc3 differ in serving code only by the fix; server logs confirm each
+image's kernel. Torch's rowwise GEMM matches CUTLASS on the 27B's larger
+matrices and loses on the 4B's.
