@@ -9,7 +9,7 @@ Run on an H100 from the repository with the serving interpreter, after
 Each case starts ``experiments.release_serving.serve`` (or, with ``--docker``,
 the image's entrypoint with this checkout mounted over its repository), runs
 ``image/smoke.py`` against it, checks the H100 stack's load receipts and, for
-the ``calibrated`` cases, sends a burst so the scheduler reorders a queue.
+the scheduler cases, sends a burst so the scheduler reorders a queue.
 Refusal cases must exit before loading a model. Results go to
 ``results/release_serving/<session>/``, server logs to
 ``logs/<platform>/release_serving/<session>/``. The cases and their pass
@@ -78,18 +78,18 @@ def cases(
         ),
         Case("4b_default", "4b", smoke=("--long-tokens", *lengths)),
         Case(
-            "4b_calibrated_offload",
+            "4b_protect_offload",
             "4b",
-            ("--prefix-caching", "--scheduler", "calibrated", "--kv-offload-gib", tier),
+            ("--prefix-caching", "--scheduler", "protect", "--kv-offload-gib", tier),
             ("--prefix-caching", "--offload"),
             burst=True,
             docker_ipc=False,  # the tier needs no /dev/shm (Docker's 64 MB)
         ),
         Case("27b_default", "27b", smoke=("--long-tokens", *lengths)),
         Case(
-            "27b_calibrated",
+            "27b_protect",
             "27b",
-            ("--prefix-caching", "--scheduler", "calibrated"),
+            ("--prefix-caching", "--scheduler", "protect"),
             ("--prefix-caching",),
             burst=True,
         ),
@@ -97,7 +97,7 @@ def cases(
 
 
 def auto_cases(docker: bool) -> list[Case]:
-    """`--kv-offload-gib auto` with the default (calibrated) scheduler.
+    """`--kv-offload-gib auto` with the default (protect) scheduler.
 
     The tier is anonymous memory, so containers keep Docker's default
     /dev/shm; a 36 GiB cgroup limit leaves under the 8 GiB minimum.
@@ -290,14 +290,14 @@ def receipts(case: Case, state: Path) -> tuple[dict, list[str]]:
         problems.append(
             f"{fp8} FP8 projections, expected {FP8_PROJECTIONS[case.model]}"
         )
-    calibrated = "--scheduler" in case.serve or "--prefix-caching" in case.serve
-    if calibrated:  # explicit, or the default with prefix caching
+    scheduled = "--scheduler" in case.serve or "--prefix-caching" in case.serve
+    if scheduled:  # explicit, or the default with prefix caching
         scheduler = found.get("scheduler", {})
         offload = "--kv-offload-gib" in case.serve
         problems += [
             message
             for failed, message in (
-                (scheduler.get("policy") != "calibrated", "scheduler not calibrated"),
+                (scheduler.get("policy") != "protect", "scheduler not protect"),
                 (scheduler.get("max_num_seqs") != 1, "scheduler not one at a time"),
                 (scheduler.get("orderings", 0) < 1, "scheduler never reordered"),
                 (scheduler.get("host_tier") is not offload, "host tier mismatch"),

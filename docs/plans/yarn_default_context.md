@@ -92,6 +92,11 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
      waiting sessions' cache, pricing what an admission would evict, and
      both; measured copy prices and a wait cap were left out there with
      reasons. The image ships whichever arm it selects, else `calibrated`.
+     It selected `protect` (`s07`, `s08`), and without the host tier it also
+     met the rule (`s09`), so `protect` is the default whenever prefix
+     caching is on; `--scheduler calibrated` remains (2026-12-11). The 27B
+     takes it with a launch and smoke check, in the image check's
+     `27b_protect` case.
      These costs only order the queue; users see prompt, cached and uncached
      token counts, never a scheduler cost (user, 2026-12-11).
 3. **Weights and checkpoints.** Unchanged. YaRN goes in the serving command,

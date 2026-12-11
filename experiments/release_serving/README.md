@@ -481,7 +481,9 @@ checks passed.
 - `4b_default`, `27b_default`: ready; finite scores at about 200K, 512K and
   1M tokens with the expected token counts; every large projection FP8 (128
   / 256), the lean GDN path and Gigatoken ran; YaRN to 1,048,576 tokens.
-- `4b_calibrated_offload` (64 GiB tier), `27b_calibrated`: as above at 200K,
+- `4b_calibrated_offload` (64 GiB tier), `27b_calibrated` (renamed
+  `4b_protect_offload` and `27b_protect`, receipt policy `protect`, once
+  `protect` became the prefix-caching default after `s09`, 2026-12-11): as above at 200K,
   plus prefix-cache hits; a burst of six mixed-length requests is reordered
   (scheduler receipt: `calibrated`, one at a time, at least one ordering, a
   host tier only with offload). With offload: clearing only the GPU cache and

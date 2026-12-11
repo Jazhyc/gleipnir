@@ -8,7 +8,7 @@ On a B300 the same stack runs through ``hardware_hook`` after the attention
 kernel is compiled outside the server (``compile_attention``). On an H100 the
 image serves the H100 stack instead (``gleipnir.serving.h100_stack``, see
 ``prepare_h100``): static YaRN x4 to 1,048,576 tokens by default, the 27B with
-an FP8 KV cache, the ``calibrated`` admission scheduler whenever prefix
+an FP8 KV cache, the ``protect`` admission scheduler whenever prefix
 caching is on, and optionally a host-memory KV tier.
 Run with the serving interpreter, ``PYTHONPATH=src:.``, from the repository.
 """
@@ -55,7 +55,7 @@ COMPATIBLE_GPUS = ("NVIDIA B300 SXM6 AC",)
 # from the model config.
 ATTENTION_HEADS = {"27b": (24, 4)}
 # H100 stack options (docs/findings/serving/h100_tracelab_scheduling.md).
-SCHEDULERS = ("fcfs", "calibrated")
+SCHEDULERS = ("fcfs", "calibrated", "protect")
 SCHEDULER_CLS = "gleipnir.serving.prefill_scheduler.PrefillScheduler"
 SCHEDULER_LAMBDA = 500.0
 # Targets the host-memory KV tier was measured with (4B, TraceLab s05).
@@ -378,7 +378,7 @@ def prepare_h100(
     from gleipnir.serving.offload_connector import RECEIPT, connector_config
 
     if scheduler is None:
-        scheduler = "calibrated" if prefix_caching else "fcfs"
+        scheduler = "protect" if prefix_caching else "fcfs"
     if scheduler not in SCHEDULERS:
         raise ValueError(f"scheduler must be one of {SCHEDULERS}")
     if (scheduler != "fcfs" or offload_gib) and not prefix_caching:
@@ -475,9 +475,11 @@ def main() -> None:
         "--scheduler",
         choices=SCHEDULERS,
         default=None,
-        help="H100, with --prefix-caching (default there: calibrated): "
+        help="H100, with --prefix-caching (default there: protect): "
         "calibrated serves one request at a time, cheapest uncached work first "
-        "(aged at 500 tokens/s); fcfs keeps vLLM's arrival order",
+        "(aged at 500 tokens/s); protect orders as calibrated and keeps waiting "
+        "sessions' cached blocks from being evicted first; fcfs keeps vLLM's "
+        "arrival order",
     )
     parser.add_argument(
         "--kv-offload-gib",
