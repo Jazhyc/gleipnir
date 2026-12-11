@@ -10,9 +10,16 @@ serving. The runners read the filesystem path from `GLEIPNIR_H100_FS`
 for any other filesystem. The image's `nvcc` is 12.8: install NVIDIA's
 `cuda-keyring` (ubuntu2404) and the CUDA 13.0 compiler packages listed below on
 each new instance; the runner sets `CUDA_HOME=/usr/local/cuda-13.0`. The
-driver varies by host: us-southeast-1 had 580, the us-south-3 host 570.148.08,
-where the CUDA 13 Torch also needs `cuda-compat-13-0` before `bootstrap`
-(its runtime file then adds the compat library). Check
+driver varies by host: us-southeast-1 had 580, the us-south-3 hosts
+570.148.08 (Ubuntu 22.04). On 570 the 27B's FP8 scores drift between server
+starts ([finding](../findings/serving/h100_fp8_warm_start_race.md#driver-dependence)),
+so upgrade it in place before serving: move NVIDIA's ubuntu2404 CUDA list
+out of `/etc/apt/sources.list.d` (it is for the compilers, not drivers),
+install Lambda's `nvidia-driver-580-server-open=580.105.08-0lambda0.22.04.1`,
+remove `cuda-compat-13-0` if present, restore the list and reboot (about 10
+minutes; Docker and the host Torch then see CUDA 13 natively). Without the
+upgrade, the CUDA 13 Torch needs `cuda-compat-13-0` before `bootstrap` (its
+runtime file then adds the compat library). Check
 `filesystems` and `instances` for the live state.
 
 - `gleipnir-h100` (us-southeast-1, 73.8 GB): used by the
@@ -22,7 +29,9 @@ where the CUDA 13 Torch also needs `cuda-compat-13-0` before `bootstrap`
   `prefill-scheduling` for the
   [scheduling study](../../experiments/serving/prefill_scheduling/README.md).
   The user chose the free region over waiting for us-southeast-1 and asked
-  for caches that move between regions.
+  for caches that move between regions. Also campaign `sched-h100`
+  (2026-12-11: `1.3-rc4` and the reload-aware scheduling study), whose host
+  was upgraded from driver 570 to 580.
 
 **Cache archives.** Filesystems are regional, so the caches also live on the
 Storage Box as zstd tars under `research/gleipnir/.lambda/caches/`

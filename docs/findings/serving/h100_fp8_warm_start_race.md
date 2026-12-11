@@ -15,7 +15,9 @@ vLLM 0.31's CUTLASS FP8 GEMM (`CutlassFP8ScaledMMLinearKernel`) races on the
 27B's MLP `gate_up_proj`. The server disables that kernel for the 27B, whose
 FP8 projections then run on torch's rowwise `_scaled_mm`
 (`ChannelWiseTorchFP8ScaledMMLinearKernel`): deterministic across warm starts,
-as fast, and with unchanged ID quality. On the 4B, which also serves FP8
+as fast, and with unchanged ID quality, on NVIDIA driver 580 (on driver 570
+with CUDA 13's forward-compatibility package the torch path drifted between
+starts too; [below](#driver-dependence)). On the 4B, which also serves FP8
 projections and never drifted, torch's kernel kept ID quality but cost 8% of
 agent-benchmark throughput, so the 4B stays on CUTLASS (user, 2026-12-11;
 `h100_stack.FP8_KERNEL`). The FP8 KV cache is not involved.
@@ -103,8 +105,8 @@ established; no upstream report matched.
   CUTLASS in any run. After `1.3-rc3` (all torch) showed the 4B's slowdown, the
   server took a per-model `--fp8-kernel` flag and the 4B returned to CUTLASS
   (user, 2026-12-11); its recorded CUTLASS ID and speed lines stand, and its
-  caches must be recaptured. Warm restarts of the 4B with baked caches are
-  rechecked on the next H100 session.
+  caches were recaptured in `1.3-rc4`, whose six warm restarts of the 4B with
+  baked caches gave identical scores (`h100warm01`).
 - The B200 stack (MXFP8, V1 runner) is a different path; its warm-cache
   identity checks have always matched exactly.
 
@@ -136,3 +138,29 @@ metric moves by more than 0.0006, inside the plan's 0.01 rule.
 rc1 and rc3 differ in serving code only by the fix; server logs confirm each
 image's kernel. Torch's rowwise GEMM matches CUTLASS on the 27B's larger
 matrices and loses on the 4B's.
+
+## Driver dependence
+
+The scheduling session (`sched-h100`, us-south-3, 2026-12-11) got a host on
+driver 570.148.08, which runs CUDA 13 only through `cuda-compat-13-0`. There
+the 27B on `1.3-rc4` (torch rowwise, as rc3) drifted between server starts
+again, while each start gave the same scores on every request:
+
+| 27B, short/long smoke, warm starts | Driver 570 + compat | Driver 580.105.08 |
+| --- | --- | --- |
+| Image warm restarts (`h100warm01`) | 0.570623 once, 0.518555 twice | |
+| FP8 weights, FP8 KV (`h100det01` control / `h100det02`) | 0.518555 ×3, 0.534229 ×1 | 0.518555 / 0.415140 ×6 |
+| BF16 weights, FP8 KV (`bf16w`) | 0.534624 ×4 | |
+| FP8 weights, BF16 KV (`bf16kv`) | 0.521269 ×2, 0.530082, 0.477958 | |
+
+BF16 weights were stable, so the drift lives in the FP8 weight GEMMs; on the
+same host after upgrading to Lambda's `nvidia-driver-580-server-open`
+(580.105.08, the rc3 host's version, native CUDA 13) every start matched rc3's
+reference. One untested
+explanation is that the GEMM algorithm chosen when the CUDA graphs are
+captured varies on the compat path. The 4B (CUTLASS) gave six identical warm
+starts on driver 570 (`h100warm01`). The effect of driver 570 on ID AUROC was
+not measured; the per-start smoke spread (up to 0.05) is far above the
+0.0006 the kernel change moved ID metrics. The H100 server therefore warns
+at startup when the driver is older than 580 (user decision: a warning, not
+a refusal; `h100_server.driver_warning`).

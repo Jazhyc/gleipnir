@@ -589,3 +589,45 @@ fall further (29.8M → 16.0M tokens) as host reloads displace GPU blocks, and
 prompt throughput drops from 119K to 102K tokens/s. With three seeds this
 far apart, the seed mean mostly tracks seed 1. The tier size is not the
 limit for seed 1; how reloads compete for the GPU cache is.
+
+**`s07`, reload-aware scheduling at 32 sessions, 4B, 2026-12-11.** Lambda
+`gpu_1x_h100_sxm5` in us-south-3 (campaign `sched-h100`, filesystem
+`gleipnir-h100-south3`), on driver 580.105.08 after the in-place upgrade,
+runner code of `1e5275ab`; `auto` tier of 187 GiB. Every pass ran its 600 s
+with no failed request and no skipped tail store. A first dry run
+(`s07dry_strict_check`, 120 s, `displace_protect`) failed the receipt check
+that protection moved something: nothing was under eviction pressure, so
+the check now applies only when the head's predicted displacement is
+positive. It also showed that host-loaded admissions lost their scheduler
+record (they are admitted later, from vLLM's KV-loading queue), fixed in
+`1e5275ab` by recording each decision when it is made. The second dry run
+(`s07dry`, 644 requests) recorded 692 admissions: 609 with a decision, 59 of
+them host-loaded. The other 83 were admitted while a host load was in
+flight, when vLLM admits the next waiting requests without calling the
+scheduler; that happens in every arm. Building the cache view took about
+5 ms per decision (11–13 s per arm over three passes).
+
+| Arm, seed 0 / 1 / 2 | Requests | Mean (s) | P99 (s) | >60 s | GPU / host hit rate | Recomputed | Lost |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `calibrated` | 1,312 / 387 / 723 | 3.08 / 27.79 / 0.35 | 73.3 / 108.7 / 4.7 | 16 / 102 / 0 | 0.756 / 0.290 / 0.715 ; 0.189 / 0.565 / 0.255 | 11.8 / 8.5 / 2.8M | 2.44 / 1.00 / 0M |
+| `protect` | 1,308 / 527 / 723 | 3.64 / 14.11 / 0.34 | 89.1 / 98.1 / 4.5 | 22 / 61 / 0 | 0.771 / 0.434 / 0.717 ; 0.168 / 0.461 / 0.253 | 12.7 / 8.1 / 2.8M | 2.22 / 2.85 / 0M |
+| `displace` | 1,323 / 483 / 723 | 3.15 / 19.75 / 0.35 | 80.4 / 150.3 / 4.4 | 16 / 79 / 0 | 0.766 / 0.423 / 0.713 ; 0.174 / 0.459 / 0.257 | 12.9 / 8.2 / 2.8M | 3.40 / 0.64 / 0M |
+| `displace_protect` | 1,312 / 529 / 723 | 3.83 / 14.18 / 0.38 | 97.1 / 98.5 / 5.9 | 25 / 61 / 0 | 0.758 / 0.415 / 0.717 ; 0.181 / 0.481 / 0.253 | 12.9 / 8.1 / 2.8M | 2.66 / 3.06 / 0M |
+
+"Lost" is the recorded tokens recomputed because the session's context had
+been evicted from both tiers. Seed means against `calibrated` (807
+requests, mean 10.41 s, P99 62.2 s):
+
+| Arm | Requests | Mean | P99 | Rule at 32 sessions |
+|---|---:|---:|---:|---|
+| `protect` | 853 (+5.6%) | 6.03 (−42.1%) | 63.9 (+2.7%) | met |
+| `displace` | 843 (+4.4%) | 7.75 (−25.6%) | 78.4 (+25.9%) | not met (P99) |
+| `displace_protect` | 855 (+5.9%) | 6.13 (−41.1%) | 67.1 (+7.9%) | met |
+
+`calibrated` reproduced `s06` (seed 1: 387 against 400 requests, mean 27.8
+against 26.1 s). The gain is seed 1's, where the near-1M-token sessions
+overflow both tiers: protecting the waiting sessions' blocks raised its GPU
+hit rate from 0.29 to 0.43, completed 36% more requests and halved the mean.
+On seed 0 protection cost 18% of mean latency and 22% of P99; seed 2 never lost
+a context. `protect` and `displace_protect` are within 3% of each other, so the
+rule selects `protect`, the simpler, for `s08`.

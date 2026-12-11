@@ -676,6 +676,23 @@ from the case list, and the 27B auto case checks it launches and reloads.
     time, median of 3: 4B 79,615 → 73,029 prompt tok/s (−8.3%), 27B 15,201 →
     15,210. Instance terminated after the results were copied to the
     Storage Box.
+- `h100cache04`, `h100rc31`/`32`, `h100warm01`, `h100det01`/`02`
+  (`gleipnir-serve:1.3-rc4`: the 4B back on CUTLASS, `cb1495c2` baked in;
+  campaign `sched-h100`, us-south-3, filesystem `gleipnir-h100-south3`,
+  2026-12-11, user request, shared with the scheduling study `s07`/`s08`).
+  - Build and caches: `capture_caches.sh` served the six configurations,
+    every smoke passed; torch.compile 30–31 s (4B) and 56–58 s (27B), ready
+    in 93–110 s and 146–161 s; `caches.tar` 906 MB. Not pushed.
+  - Checks (`--baked --rebuild`, then `--auto-cases`): 6 of 6 and 3 of 3.
+  - Warm restarts with the baked caches (`h100warm01`): the 4B (CUTLASS) gave
+    six identical starts, ready in 66 s. The 27B drifted between starts (one
+    of three off by 0.05) on the host's driver 570 with `cuda-compat-13-0`;
+    `h100det01` located it in the FP8 weight GEMMs and `h100det02`, after
+    the driver was upgraded to 580.105.08 in place, gave six identical starts
+    ([finding](../../docs/findings/serving/h100_fp8_warm_start_race.md#driver-dependence)).
+    `h100det01_broken_script` is a first attempt whose score parsing failed.
+    rc4's checks and capture ran on driver 570; their smoke scores pass, but
+    the 27B's are a draw from that drift.
 
 ## Deferred image features
 
