@@ -354,7 +354,16 @@ experiments/serving/prefill_scheduling/driver.sh s04 "4b:calibrated" \
 experiments/serving/prefill_scheduling/driver.sh s05 "4b:calibrated" \
     --workloads tracelab --seeds 0 1 2 --concurrency 8 16 32 \
     --max-model-len 1048576 --offload-gib 150
+experiments/serving/prefill_scheduling/driver.sh s07 \
+    "4b:calibrated 4b:protect 4b:displace 4b:displace_protect" \
+    --workloads tracelab --seeds 0 1 2 --concurrency 32 \
+    --max-model-len 1048576 --offload-gib 186
 ```
+
+Custom schedulers also write `admissions.jsonl`, one line per admitted
+request (GPU, host and recomputed tokens, tokens recomputed after an earlier
+request had computed them, predicted displacement) and a `reset` line per
+pass.
 
 With `--kv-cache-dtype fp8` the result directory gains an `_fp8kv` suffix;
 with `--offload-gib N` an `_offloadNg` suffix and an `offload.json` receipt

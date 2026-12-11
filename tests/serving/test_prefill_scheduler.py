@@ -1,5 +1,6 @@
 import sys
 import types
+from itertools import pairwise
 from types import SimpleNamespace
 
 import pytest
@@ -116,3 +117,103 @@ def test_host_cost_is_a_fraction(scheduler):
 def test_no_offload_connector_means_no_host_tier(scheduler):
     assert scheduler.host_lookup(None) is None
     assert scheduler.host_lookup(SimpleNamespace(connector_scheduler=None)) is None
+
+
+def test_reload_aware_policies_are_accepted(scheduler):
+    for policy in ("protect", "displace", "displace_protect"):
+        assert scheduler.settings({"GLEIPNIR_SCHEDULER_POLICY": policy})[0] == policy
+
+
+def test_displacement_price_orders_only_the_displace_arms(scheduler):
+    # Equal calibrated costs; "big" would evict 1,000 tokens of others' cache.
+    queue = [request("big", 10_000, 0.0), request("small", 10_000, 0.0)]
+    extra = {"big": 1_000.0, "small": 0.0}
+
+    def order(policy):
+        found = scheduler.ordered(
+            queue, lambda r: 0, 0.0, policy, 0.0, lambda r: extra[r.name]
+        )
+        return names(found)
+
+    assert order("calibrated") == ["big", "small"]
+    assert order("protect") == ["big", "small"]
+    assert order("displace") == ["small", "big"]
+    assert order("displace_protect") == ["small", "big"]
+
+
+def test_resumed_tokens_count_the_seen_prefix(scheduler):
+    seen = {b"a", b"b", b"d"}
+    assert scheduler.resumed_tokens([b"a", b"b", b"c", b"d"], seen, 528) == 1_056
+    assert scheduler.resumed_tokens([b"x"], seen, 528) == 0
+
+
+class Queue:
+    """vLLM's free-block queue as a doubly linked list (head evicted first)."""
+
+    def __init__(self, blocks):
+        self.fake_free_list_head = SimpleNamespace(next_free_block=None)
+        self.fake_free_list_tail = SimpleNamespace(prev_free_block=None)
+        self.items = list(blocks)
+        self._link()
+
+    def _link(self):
+        chain = [self.fake_free_list_head, *self.items, self.fake_free_list_tail]
+        for left, right in pairwise(chain):
+            left.next_free_block = right
+            right.prev_free_block = left
+
+    def remove(self, block):
+        self.items.remove(block)
+        self._link()
+
+    def append(self, block):
+        self.items.append(block)
+        self._link()
+
+
+def block(block_id):
+    return SimpleNamespace(block_id=block_id, is_null=False, ref_cnt=0)
+
+
+def view(scheduler, queue, hits):
+    """A one-group CacheView without a host tier; `hits` maps a request to blocks."""
+    blocks = {b.block_id: b for b in queue.items}
+
+    def computed(r):
+        ids = hits.get(r.request_id, [])
+        return SimpleNamespace(blocks=([blocks[i] for i in ids],)), 10 * len(ids), 0
+
+    kvm = SimpleNamespace(
+        get_computed_blocks=computed,
+        num_kv_cache_groups=1,
+        block_pool=SimpleNamespace(free_block_queue=queue),
+    )
+    host = SimpleNamespace(
+        kv_cache_manager=kvm,
+        gleipnir_host=None,
+        gleipnir_host_cost=0.05,
+        block_size=10,
+    )
+    waiting = [
+        SimpleNamespace(request_id=rid, num_tokens=tokens, num_computed_tokens=0)
+        for rid, tokens in (("w", 30), ("r", 40))
+    ]
+    return scheduler.CacheView(host, waiting), waiting
+
+
+def test_cache_view_prices_the_waiting_blocks_an_admission_evicts(scheduler):
+    # Free queue 0..5; waiting "w" holds blocks 1 and 2 (no host copy: price 1).
+    queue = Queue([block(i) for i in range(6)])
+    found, (w, r) = view(scheduler, queue, {"w": [1, 2]})
+    # "r" has no hits: 40 tokens = 4 new blocks, taking 0..3, so w's 1 and 2.
+    assert found.gpu_evictions(r) == 4
+    assert found.displacement(r) == (20.0, 0.0)
+    # "w" reuses its own blocks; its 1 new block takes block 0.
+    assert found.displacement(w) == (0.0, 0.0)
+
+
+def test_protect_moves_waiting_blocks_behind_the_rest(scheduler):
+    queue = Queue([block(i) for i in range(6)])
+    found, (w, r) = view(scheduler, queue, {"w": [1, 2]})
+    assert found.protect(r) == (2, 0)
+    assert [b.block_id for b in queue.items] == [0, 3, 4, 5, 1, 2]

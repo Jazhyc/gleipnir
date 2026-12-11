@@ -38,7 +38,9 @@ ROOT = repo_root(__file__)
 OUT = ROOT / "results/prefill_scheduling"
 LOGS = ROOT / "logs/lambda/prefill_scheduling"
 PORT = h100.PORT
-POLICIES = ("calibrated", "srjf", "fcfs")
+# The reload-aware arms order as `calibrated` and need the host tier's state.
+RELOAD_AWARE = ("protect", "displace", "displace_protect")
+POLICIES = ("calibrated", "srjf", "fcfs", *RELOAD_AWARE)
 FRACTIONS = (0.25, 0.5, 1.0, 2.0, 3.0, 4.0)
 SEEDS = (0, 1)
 REUSE = (
@@ -120,6 +122,7 @@ def server_env(out: Path, policy: str, offload: bool = False) -> dict[str, str]:
         env["GLEIPNIR_SCHEDULER_POLICY"] = policy
         env["GLEIPNIR_SCHEDULER_LAMBDA"] = str(LAMBDA)
         env["GLEIPNIR_SCHEDULER_RECEIPT"] = str(out / "scheduler.json")
+        env["GLEIPNIR_SCHEDULER_ADMISSIONS"] = str(out / "admissions.jsonl")
         if offload:
             env["GLEIPNIR_SCHEDULER_HOST_COST"] = str(HOST_COST)
     return env
@@ -580,6 +583,14 @@ def run(
                 problems.append("custom scheduler never reordered the queue")
             if offload_gib and not scheduler.get("host_tier"):
                 problems.append("the scheduler did not price the offload tier")
+            if scheduler.get("admissions", 0) < 1:
+                problems.append("no admission was recorded")
+            if scheduler.get("host_order_unavailable", 0):
+                problems.append("the host tier's eviction order was unreadable")
+            if policy in ("protect", "displace_protect") and not (
+                scheduler.get("protected_blocks") or scheduler.get("protected_chunks")
+            ):
+                problems.append("protection never moved an entry")
         for name in set(REUSE) & set(workloads):
             # Caching must be on; one overloaded pass may thrash to no hits.
             hits = [s for k, s in summaries.items() if k.startswith(name)]
@@ -595,7 +606,9 @@ def run(
             {
                 "model": model,
                 "policy": policy,
-                "lambda_tokens_per_second": LAMBDA if policy == "calibrated" else None,
+                "lambda_tokens_per_second": (
+                    LAMBDA if policy in ("calibrated", *RELOAD_AWARE) else None
+                ),
                 "command": command,
                 "extra_env": extra,
                 "cache_env": h100.cache_env(),
