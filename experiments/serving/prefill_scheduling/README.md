@@ -652,3 +652,19 @@ hit rate from 0.29 to 0.43, completed 36% more requests and halved the mean.
 On seed 0 protection cost 18% of mean latency and 22% of P99; seed 2 never lost
 a context. `protect` and `displace_protect` are within 3% of each other, so the
 rule selects `protect`, the simpler, for `s08`.
+
+**`s08`, `calibrated` and `protect` at 8 and 16 sessions, 2026-12-11.** Same
+instance, tier and code as `s07`. Every pass ran its 600 s with no failed
+request.
+
+| Seed means | Requests | Mean (s) | P99 (s) | GPU / host hit rate | Rule |
+|---|---:|---:|---:|---:|---|
+| 8 sessions: `calibrated` → `protect` | 210 → 210 | 0.21 → 0.21 (+0.4%) | 1.7 → 1.7 | 0.920 / 0.052 both | met |
+| 16 sessions: `calibrated` → `protect` | 619 → 618 | 0.33 → 0.33 (+0.1%) | 4.0 → 3.9 | 0.893 / 0.077 both | met |
+
+At these loads no admission was predicted to evict a waiting session's
+context, so `protect` never moved an entry and made the same decisions as
+`calibrated`; the differences are run-to-run noise. **Reading: met.**
+`protect` is selected for the image; `s09` decides whether it is also the
+default without the host tier.
+
