@@ -668,3 +668,22 @@ context, so `protect` never moved an entry and made the same decisions as
 `protect` is selected for the image; `s09` decides whether it is also the
 default without the host tier.
 
+**`s09`, `protect` without the host tier at 32 sessions, 2026-12-11.** Same
+instance and code, no host tier (as `s03`). Every pass ran its 600 s with no
+failed request. The instance was terminated after the results were copied
+to the Storage Box; the scripts that chained `s08`'s rule into `s09` and the
+analysis scripts are in `logs/lambda/prefill_scheduling/sched-h100_chains/`.
+
+| Seed 0 / 1 / 2 | Requests | Mean (s) | P99 (s) | P99.9 (s) | Max (s) | >60 s | GPU hit rate | Lost |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `calibrated` | 640 / 605 / 564 | 11.10 / 11.78 / 6.91 | 123.9 / 161.5 / 53.3 | 331 / 573 / 125 | 391 / 669 / 125 | 28 / 29 / 4 | 0.786 / 0.708 / 0.726 | 15.3 / 20.6 / 17.6M |
+| `protect` | 654 / 651 / 601 | 10.94 / 9.73 / 5.25 | 122.8 / 92.3 / 45.1 | 334 / 714 / 128 | 405 / 733 / 128 | 29 / 14 / 3 | 0.793 / 0.715 / 0.748 | 15.0 / 21.9 / 17.3M |
+
+Seed means: requests 603 → 635 (+5.4%), mean 9.93 → 8.64 s (−13.0%), P99
+112.9 → 86.7 s (−23.2%). **Reading: met.** `protect` becomes the default
+whenever prefix caching is on, with or without the tier. The gain is smaller
+than with the tier (−42%), likely because without it a lost context is
+gone from the only tier and protection can only change whose. The extreme
+tail did not improve: P99.9 and the worst wait rose on seed 1 (573 → 714 s,
+669 → 733 s), as `calibrated`'s did against FCFS.
+

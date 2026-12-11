@@ -143,6 +143,29 @@ past a working set the tier mostly holds, how reloads compete for the GPU
 cache, not the tier's size, limits the worst seed
 ([run log](../../../experiments/serving/prefill_scheduling/README.md#run-log)).
 
+## Reload-aware scheduling
+
+With the 186 GiB tier, `calibrated` still lost on the seed whose near-1M-token
+sessions overflow both tiers: host reloads evicted the GPU blocks of sessions
+that were waiting their turn. Three variants were tested against it at 32
+sessions on driver 580 (`s07`, 2026-12-11; frozen rule: mean −10% or better,
+requests not below −2%, P99 not above +10%, seed means):
+
+| Arm | Requests | Mean | P99 | Rule |
+| --- | ---: | ---: | ---: | --- |
+| `calibrated` | 807 | 10.41 s | 62.2 s | control |
+| `protect`: before each admission, move the waiting requests' cached blocks out of eviction's way | +5.6% | −42.1% | +2.7% | met |
+| `displace`: add the waiting requests' cached work an admission would evict to its cost | +4.4% | −25.6% | +25.9% | not met |
+| both | +5.9% | −41.1% | +7.9% | met |
+
+The rule took `protect`, the simpler of the two within 3%. The gain is all on
+seed 1, where protection raised the GPU hit rate from 0.29 to 0.43 and halved
+the mean; on seed 0 it cost 18% of mean latency, and seed 2 never lost a
+context. At 8 and 16 sessions (`s08`) nothing was ever under threat, so
+`protect` made `calibrated`'s decisions (mean within 0.4%). Without the host
+tier at 32 sessions (`s09`), it cut the mean 13% and P99 23% and completed
+5.4% more requests; the worst waits did not improve.
+
 ## Consequences
 
 - **Open: reload displacement.** On `s06` seed 1, the two sessions of
@@ -156,7 +179,8 @@ cache, not the tier's size, limits the worst seed
 
 - `calibrated` goes into the next serving image as the default whenever
   prefix caching is on ([image plan](../../plans/yarn_default_context.md),
-  item 2), with the host-memory KV tier and its host-aware cost as an option
+  item 2), replaced for 1.3 by `protect` (same order, plus protection of the
+  waiting sessions' cached blocks; [above](#reload-aware-scheduling)), with the host-memory KV tier and its host-aware cost as an option
   for both models (`--kv-offload-gib auto`: available memory minus 30 GiB;
   the 27B's gain is unmeasured).
 - Scheduling only reorders what the cache can hold. Beyond the cliff, the

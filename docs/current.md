@@ -134,6 +134,11 @@ them.
   `calibrated`) cuts the mean 97% at 8–16 sessions and the worst wait at 32
   from 396 s to 106 s, but not the 32-session mean; the user adopted it for
   the image anyway (2026-12-10) ([finding](findings/serving/h100_tracelab_scheduling.md)).
+  For 1.3, `protect` replaces `calibrated` as the prefix-caching default: the
+  same order, but before each admission the waiting sessions' cached blocks
+  are moved out of eviction's way. At 32 sessions it cut mean latency 42%
+  with the tier and 13% without, and matched `calibrated` at 8–16 sessions
+  ([finding](findings/serving/h100_tracelab_scheduling.md#reload-aware-scheduling)).
 - **YaRN by default:** static YaRN x4 left frozen-ID AUROC within 0.0003
   for both models on the H100 stack; a
   [plan](plans/yarn_default_context.md) makes 1M tokens the image default
@@ -149,10 +154,12 @@ them.
   models, not pushed) passed every check, kept frozen ID quality for both and
   started in 75 s (4B) and 96 s (27B) against 1.2's 110 s and 159 s, but the
   4B served 8.3% slower on torch's kernel, so the 4B returned to CUTLASS
-  (user, 2026-12-11). Still to do on the next H100 session: recapture caches,
-  recheck 4B warm restarts, and run the
-  [reload-aware scheduler study](../experiments/serving/prefill_scheduling/README.md#reload-aware-scheduling-frozen-2026-12-11-before-its-runs)
-  before 1.3.
+  (user, 2026-12-11). `1.3-rc4` (4B on CUTLASS, caches recaptured, not
+  pushed) passed every check with six identical 4B warm restarts. On a host
+  with driver 570 the 27B drifted between starts again; driver 580 fixed it,
+  and the server warns below 580
+  ([finding](findings/serving/h100_fp8_warm_start_race.md#driver-dependence)).
+  Before 1.3: rebuild with `protect` as the default and validate (B200 too).
 - Build a new `gleipnir-serve` image from the promoted stack.
 - Released adapters never adapted the Gated DeltaNet projections. Include them,
   or ablate them, in future training.
