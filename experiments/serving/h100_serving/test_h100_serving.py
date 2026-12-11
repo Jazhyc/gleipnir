@@ -194,3 +194,31 @@ def test_yarn_command_refuses_an_already_scaled_checkpoint(tmp_path):
     base = run.fast_command("4b", tmp_path, Path("/venv/bin/python"))
     with pytest.raises(ValueError):
         run.yarn_command(base, tmp_path)
+
+
+def test_server_warns_below_the_validated_driver(monkeypatch, tmp_path):
+    import sys
+    import types
+
+    from gleipnir.serving import h100_server
+
+    assert h100_server.driver_warning("580.105.08") is None
+    assert h100_server.driver_warning("590.1") is None
+    assert h100_server.driver_warning(None) is None
+    assert "570.148.08 is older than 580" in h100_server.driver_warning("570.148.08")
+    # NVML first; the kernel module's version file when NVML is missing.
+    nvml = types.SimpleNamespace(
+        nvmlInit=lambda: None,
+        nvmlShutdown=lambda: None,
+        nvmlSystemGetDriverVersion=lambda: b"570.148.08",
+    )
+    monkeypatch.setitem(sys.modules, "pynvml", nvml)
+    assert h100_server.driver_version() == "570.148.08"
+    monkeypatch.setitem(sys.modules, "pynvml", None)
+    version = tmp_path / "version"
+    version.write_text(
+        "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  580.105.08  "
+        "Release Build  (dvs-builder@U22)  Wed Oct 29 22:29:53 UTC 2025\n"
+    )
+    monkeypatch.setattr(h100_server, "DRIVER_FILE", str(version))
+    assert h100_server.driver_version() == "580.105.08"

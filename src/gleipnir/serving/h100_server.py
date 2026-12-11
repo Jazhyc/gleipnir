@@ -40,6 +40,11 @@ FP8_KERNELS = {
     "cutlass": RACING_FP8_KERNEL,
 }
 KERNEL_FLAG = "--fp8-kernel"
+# Kernel driver branch the stack was validated on. On 570 with CUDA 13's
+# forward-compatibility library the 27B's scores differed between restarts
+# (docs/findings/serving/h100_fp8_warm_start_race.md); the server warns only.
+VALIDATED_DRIVER = 580
+DRIVER_FILE = "/proc/driver/nvidia/version"
 
 
 def disable_racing_kernel(environ) -> None:
@@ -47,6 +52,46 @@ def disable_racing_kernel(environ) -> None:
     disabled = [k for k in environ.get("VLLM_DISABLED_KERNELS", "").split(",") if k]
     if RACING_FP8_KERNEL not in disabled:
         environ["VLLM_DISABLED_KERNELS"] = ",".join([*disabled, RACING_FP8_KERNEL])
+
+
+def driver_version() -> str | None:
+    """The kernel driver version (CUDA reports the compat library's instead)."""
+    try:
+        import pynvml
+
+        pynvml.nvmlInit()
+        try:
+            version = pynvml.nvmlSystemGetDriverVersion()
+        finally:
+            pynvml.nvmlShutdown()
+        return version.decode() if isinstance(version, bytes) else str(version)
+    except Exception:
+        pass
+    try:
+        with open(DRIVER_FILE) as handle:
+            for word in handle.readline().split():
+                if word[:1].isdigit() and "." in word:
+                    return word
+    except OSError:
+        pass
+    return None
+
+
+def driver_warning(version: str | None) -> str | None:
+    """A warning for drivers older than the validated branch, else None."""
+    try:
+        major = int(str(version).split(".")[0])
+    except ValueError:
+        return None
+    if major >= VALIDATED_DRIVER:
+        return None
+    return (
+        f"WARNING: NVIDIA driver {version} is older than {VALIDATED_DRIVER}. "
+        f"The H100 stack was validated on driver {VALIDATED_DRIVER}; on driver 570 "
+        "the 27B's scores differed by up to about 0.05 between server restarts "
+        "(each run was consistent within itself). Use driver "
+        f"{VALIDATED_DRIVER} or newer for reproducible scores."
+    )
 
 
 def take_kernel_choice(argv: list[str]) -> str:
@@ -67,6 +112,9 @@ if __name__ == "__main__":
 
     if take_kernel_choice(sys.argv) == "torch":
         disable_racing_kernel(os.environ)  # before vLLM reads its environment
+    warning = driver_warning(driver_version())
+    if warning:
+        print(warning, file=sys.stderr, flush=True)
 
     from vllm.entrypoints.cli.main import main
 
