@@ -267,6 +267,75 @@ if, averaged over seeds, mean latency at 32 sessions falls by at least 10%
 against `s05` and more requests complete. An engine crash or host memory
 exhaustion fails the arm and is recorded against the 30 GiB reserve.
 
+## Reload-aware scheduling (frozen 2026-12-11, before its runs)
+
+**Question** (user, 2026-12-10/11; the scheduler the 1.3 image ships). `s06`
+showed that `calibrated` prices only a request's own uncached work. Admitting
+a session's request takes GPU blocks, and computing its new tokens takes host
+chunks, so it can push out the cached context of sessions already waiting;
+those sessions then reload what was evicted from the GPU, or recompute what
+was evicted from both tiers. On seed 1 at 32 sessions, GPU hits fell from
+29.8M to 16.0M tokens as the tier grew. Copies themselves are cheap (54.7
+GB/s, at most 19 s of a 600 s pass in `s05`). Does a scheduler that protects
+or prices the cache of waiting sessions lower latency?
+
+**Prior work.** CachedAttention (Gao et al., USENIX ATC 2024, arXiv
+2403.19708) uses the waiting queue to decide what stays cached and what is
+prefetched; Strata (Xie et al., OSDI 2026, arXiv 2508.18572) schedules to hide
+slow tier loads, which our copies are not; CacheWise (arXiv 2606.16824)
+admits the request needing the fewest new GPU blocks; HAServe (arXiv
+2605.08581) chooses admissions by simulating what each would reclaim. None
+prices the waiting sessions' cache in an admission order for one-at-a-time
+serving.
+
+**Arms** (`gleipnir.serving.prefill_scheduler`, one request at a time, λ = 500
+tokens/s and host-tier tokens at 0.05 of a recomputed token in every arm):
+
+| Arm | Admission order | Cache retention |
+|---|---|---|
+| `calibrated` | as adopted: own uncached work − λ × seconds waited | vLLM's LRU in both tiers (control) |
+| `protect` | as `calibrated` | before each admission, the cached prefix blocks of every waiting request are moved to the most-recently-used end of the GPU free queue and touched in the host tier, so eviction takes the blocks of sessions not waiting |
+| `displace` | `calibrated`'s cost plus the waiting requests' cached work the admission would evict, read from both tiers' eviction orders: a waiting request's GPU block costs 0.05 per token if the host tier also holds it, else 1; its host chunk costs 1 per token if the GPU does not hold it | LRU, as the control |
+| `displace_protect` | as `displace` | as `protect` |
+
+The reload price stays 0.05: copying a 4B token (32.9 KB) at the measured
+54.7 GB/s against recomputing it at about 33K tokens/s gives 0.02, which would
+change few orderings, so the arms vary only what the study asks. An explicit
+cap on waiting is not an arm: it trades sessions against each other rather
+than saving work, and λ already bounds starvation.
+
+**Setup.** As `s06`: the 4B on the H100 fast stack with the CUTLASS fix, BF16
+KV cache, the image's `auto` host tier (about 186 GiB on a Lambda
+`gpu_1x_h100_sxm5`), YaRN to 1,048,576 tokens, the TraceLab replay with
+seeds 0, 1 and 2, 600 s passes, both tiers emptied before each pass. Session
+`s07`: every arm at 32 sessions (the level where the tier left the problem).
+Session `s08`: `calibrated` and the selected arm, if any, at 8 and 16
+sessions.
+
+**Reported.** As `s06` (requests, mean, P99, P99.9, maximum, requests over
+60 s, GPU and host hit rates, tokens recomputed, per seed and averaged),
+plus, from a per-admission scheduler record kept by every arm: GPU, host and
+recomputed tokens, the predicted displacement of the admitted request (by
+tier), tokens recomputed because a waiting session's context was evicted from
+both tiers, copy wait, and the time spent ordering and protecting.
+
+**Selection rule.** Against `calibrated` in the same session, averaged over
+seeds, an arm qualifies if at 32 sessions:
+
+1. mean latency falls by at least 10%;
+2. completed requests do not fall by more than 2%; and
+3. P99 latency rises by no more than 10%;
+
+and in `s08` it raises mean latency at 8 and 16 sessions by no more than 10%.
+Of the qualifying arms, the image takes the one with the lowest mean latency
+at 32 sessions; within 3% of it, the simplest (`protect`, then `displace`,
+then `displace_protect`). An engine crash fails an arm.
+
+**Stop condition.** If no arm qualifies in `s07`, `s08` does not run and 1.3
+ships `calibrated` as adopted. The 27B adopts the selected arm with a launch
+and smoke check only, as it did the tier; the B200 stack's scheduling
+validation is in the [plan](../../../docs/plans/yarn_default_context.md#validation-before-release).
+
 ## Running
 
 Runs on a Lambda `gpu_1x_h100_sxm5` with a persistent filesystem, set up as

@@ -86,11 +86,14 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
      `calibrated` prices only a request's own uncached work: on seed 1 the two
      near-1M-token sessions, served instead of starved, displace the other 34
      sessions' GPU blocks (their mean 15.7 → 24.9 s as the tier grew), and
-     reloads cost more time than their copies. A scheduler study, under a
-     contract frozen before its runs and with transfer times recorded, tries
-     displacement-aware costs, reload prices from measured time, overlapping
-     loads with compute, and an explicit bound on any session's wait; the
-     image ships whichever policy that study selects.
+     reloads cost more time than their copies. The
+     [reload-aware scheduling contract](../../experiments/serving/prefill_scheduling/README.md#reload-aware-scheduling-frozen-2026-12-11-before-its-runs)
+     (2026-12-11, design left to the agent by the user) tests protecting
+     waiting sessions' cache, pricing what an admission would evict, and
+     both; measured copy prices and a wait cap were left out there with
+     reasons. The image ships whichever arm it selects, else `calibrated`.
+     These costs only order the queue; users see prompt, cached and uncached
+     token counts, never a scheduler cost (user, 2026-12-11).
 3. **Weights and checkpoints.** Unchanged. YaRN goes in the serving command,
    not in `config.json`, so the release hashes and fetch checks stay valid.
 4. **Stock route.** The `-BF16` cards' `vllm serve` recipe stays at 32,768
