@@ -96,7 +96,7 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
      met the rule (`s09`), so `protect` is the default whenever prefix
      caching is on; `--scheduler calibrated` remains (2026-12-11). The 27B
      takes it with a launch and smoke check, in the image check's
-     `27b_protect` case.
+     `27b_protect` case (passed on `1.3-rc5`, `h100rc41`).
      These costs only order the queue; users see prompt, cached and uncached
      token counts, never a scheduler cost (user, 2026-12-11).
 3. **Weights and checkpoints.** Unchanged. YaRN goes in the serving command,
@@ -145,7 +145,7 @@ B200 stack on a Runpod B200; H100 stack on a Lambda or Runpod H100.
   bounds.
 - **Scheduling and offload on both stacks.** Neither has run on the B200
   stack. On each GPU's image stack, per model:
-  - a `calibrated` prefix-cached launch: finite scores, cache hits and a
+  - a `protect` prefix-cached launch: finite scores, cache hits and a
     scheduler receipt showing it was active;
   - an offload launch: score a long prompt, clear only the GPU prefix cache
     (`/reset_prefix_cache` without `reset_external`), score it again and
@@ -158,7 +158,7 @@ B200 stack on a Runpod B200; H100 stack on a Lambda or Runpod H100.
 - **27B offload gains.** The image offers the tier for the 27B (user,
   2026-12-10: supported, and useful on hosts with more memory) after a launch
   and reload check only. Its latency gain is unmeasured: a 27B TraceLab arm
-  (`calibrated`, FP8 KV, with and without the tier, with a cached-versus-
+  (`protect`, FP8 KV, with and without the tier, with a cached-versus-
   uncached ranking check) would measure it; not on an H100 for now (user).
 - **Caches.** Re-trace the receipt allowlist and the native kernel caches
   (FlashInfer, cuDNN frontend, CuTe DSL) on both GPUs; the H100 stack adds

@@ -695,6 +695,24 @@ from the case list, and the 27B auto case checks it launches and reloads.
     `h100det01_broken_script` is a first attempt whose score parsing failed.
     rc4's checks and capture ran on driver 570; their smoke scores pass, but
     the 27B's are a draw from that drift.
+- `h100cache05`, `h100rc41`/`42`, `h100warm02` (`gleipnir-serve:1.3-rc5`:
+  `protect` is the prefix-caching default, `80353cb9` baked in; campaign
+  `rc5-h100`, us-southeast-1, filesystem `gleipnir-h100`, driver 580.105.08,
+  2026-12-11, user request).
+  - Build and caches: built on the instance from 1.2; `capture_caches.sh`
+    served the six configurations, every smoke passed; torch.compile 31–32 s
+    (4B) and 57–59 s (27B), ready in 95–110 s and 146–162 s. rc5 is 6.24 GB
+    compressed (`sha256:21f66cc6…`).
+  - Checks (`--baked --rebuild`, then `--auto-cases`): 6 of 6 and 3 of 3; the
+    `4b_protect_offload` and `27b_protect` receipts show policy `protect`.
+  - Warm restarts with the baked caches (`h100warm02`): six per model, all
+    identical within each model. The 4B (CUTLASS) scored 0.461921 / 0.595369
+    and was ready in 66 s; the 27B (torch rowwise) scored 0.518555 / 0.415140,
+    matching `h100det02`, and was ready in 86–92 s.
+  - Not pushed. The image is saved with `docker save | zstd` on `gleipnir-h100`
+    as `images/gleipnir-serve_1.3-rc5.tar.zst` (6.1 GB, checksum beside it),
+    so it can be loaded and pushed without a rebuild. The instance was
+    terminated after the results were copied to the Storage Box.
 
 ## Deferred image features
 

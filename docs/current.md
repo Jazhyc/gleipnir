@@ -159,7 +159,10 @@ them.
   with driver 570 the 27B drifted between starts again; driver 580 fixed it,
   and the server warns below 580
   ([finding](findings/serving/h100_fp8_warm_start_race.md#driver-dependence)).
-  Before 1.3: rebuild with `protect` as the default and validate (B200 too).
+  `1.3-rc5` (`protect` as the prefix-caching default, not pushed) passed
+  every H100 check on driver 580, with six identical warm restarts per model;
+  it is saved on the `gleipnir-h100` filesystem. Before 1.3: the B200
+  validation, then the push.
 - Build a new `gleipnir-serve` image from the promoted stack.
 - Released adapters never adapted the Gated DeltaNet projections. Include them,
   or ablate them, in future training.

@@ -106,7 +106,8 @@ established; no upstream report matched.
   server took a per-model `--fp8-kernel` flag and the 4B returned to CUTLASS
   (user, 2026-12-11); its recorded CUTLASS ID and speed lines stand, and its
   caches were recaptured in `1.3-rc4`, whose six warm restarts of the 4B with
-  baked caches gave identical scores (`h100warm01`).
+  baked caches gave identical scores (`h100warm01`). On driver 580,
+  `1.3-rc5` gave six identical warm restarts for each model (`h100warm02`).
 - The B200 stack (MXFP8, V1 runner) is a different path; its warm-cache
   identity checks have always matched exactly.
 
