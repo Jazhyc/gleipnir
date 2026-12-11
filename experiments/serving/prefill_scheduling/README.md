@@ -336,6 +336,27 @@ ships `calibrated` as adopted. The 27B adopts the selected arm with a launch
 and smoke check only, as it did the tier; the B200 stack's scheduling
 validation is in the [plan](../../../docs/plans/yarn_default_context.md#validation-before-release).
 
+## `protect` without the host tier (frozen 2026-12-11, before its run)
+
+**Question** (user, 2026-12-11). The host tier is opt-in, so most
+prefix-caching servers run without it, and `s07`/`s08` measured `protect`
+only with it. Should `protect` be the image's prefix-caching default with or
+without the tier, or only with it?
+
+**Arm.** Session `s09`: `calibrated` and `protect` with no host tier, as
+`s03` at 32 sessions (BF16 KV cache, YaRN to 1,048,576 tokens, the TraceLab
+replay with seeds 0, 1 and 2, 600 s passes, prefix cache emptied before each
+pass), on the `s07` instance. Runs only if `protect` is selected after `s08`.
+Without the tier `protect` reorders only the GPU free queue.
+
+**Reported.** As `s07`.
+
+**Rule.** If `protect` meets `s07`'s three conditions against `calibrated`
+here (mean −10% or better, requests not below −2%, P99 not above +10%,
+seed means), it becomes the default whenever prefix caching is on.
+Otherwise it is the default only with the host tier, and `calibrated` stays
+the default without it. Lighter loads without the tier are not rerun.
+
 ## Running
 
 Runs on a Lambda `gpu_1x_h100_sxm5` with a persistent filesystem, set up as
