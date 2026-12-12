@@ -68,7 +68,9 @@ identical single-prompt passes, all of them over 2,048 tokens, by at most 0.104
 in score (mean 0.0026) and 0.875 nats. Retrieval was 12 of 12. The same gate
 passed with every score bit-identical once `canonical_topk.py` made the sparse
 attention's block selection deterministic (highest scores, ties to the earliest
-block, ascending order), so tie-breaking in the stock GPU top-k is the cause.
+block, ascending order). That places the variation in the stock GPU block
+selection. Score ties are the likely reason (vllm#67044), but the edit replaces
+the whole selection step, so ties were not isolated from its output order.
 The suite is therefore scored with that edit to the installed vLLM, checked by
 hash. Gates and limits are unchanged, and no label was read. The agent
 trajectories are timed on the stock kernels.
