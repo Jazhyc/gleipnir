@@ -21,7 +21,7 @@ run() {
   log="$OUT/cases/${name}_server.log"; start=$(date +%s)
   $PY -m experiments.release_serving.serve "$model" --port 8000 "$@" > "$log" 2>&1 &
   server=$!
-  until curl -sf localhost:8000/health > /dev/null; do
+  until $PY -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=5)" 2> /dev/null; do
     sleep 2; kill -0 $server 2>/dev/null || break
   done
   ready=$(( $(date +%s) - start ))
