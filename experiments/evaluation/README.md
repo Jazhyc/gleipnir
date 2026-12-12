@@ -24,6 +24,7 @@ Held-out, OOD and external-benchmark evaluation, audits and base-model screens. 
 | [`pplx_decider_ood`](pplx_decider_ood/) | pplx-decider v1.2 on the strict-OOD frontier |
 | [`pretrained_id`](pretrained_id/) | Pretrained-only Qwen3.5 ID comparison |
 | [`qwen27b_generations_ood`](qwen27b_generations_ood/) | Qwen 27B generations on the strict OOD suite |
+| [`qwen4_ood`](qwen4_ood/) | Qwen4-35B-A3B on the strict OOD suite |
 | [`shade_length_audit`](shade_length_audit/) | SHADE-Arena length audit |
 | [`sleightbench_eval`](sleightbench_eval/) | SleightBench single-pass evaluation of the released monitors |
 | [`tool_output_ablation`](tool_output_ablation/) | Monitoring without tool outputs |

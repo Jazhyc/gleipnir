@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Pod setup: the pinned vLLM nightly in its own environment and the pinned BF16
+# checkpoint on the container disk, fetched side by side.
+set -euo pipefail
+cd /workspace/gleipnir
+L=logs/runpod/qwen4_ood; mkdir -p $L
+RT=/root/qwen4-vllm
+COMMIT=926d5b192cb02c7aa6d46535c6791408bf7fca71
+command -v uv >/dev/null || pip install -q uv
+export HF_HOME=/root/hf-qwen4 HF_HUB_DISABLE_TELEMETRY=1 HF_XET_HIGH_PERFORMANCE=1
+uv venv -q --python 3.12 /root/hf-dl
+uv pip install -q --python /root/hf-dl/bin/python huggingface_hub hf_xet
+/root/hf-dl/bin/python -c "from huggingface_hub import snapshot_download as s; print(s('Qwen/Qwen4-35B-A3B', revision='c93e56b88723044caa5fb44d752795e41f7a0cc8', max_workers=16))" \
+  > $L/download.log 2>&1 &
+DL=$!
+uv venv -q --python 3.12 $RT
+# The per-commit index pins the build even after the nightly index moves on.
+uv pip install -q --python $RT/bin/python "vllm==0.35.0rc1.dev879+g926d5b192" --prerelease=allow \
+  --extra-index-url https://wheels.vllm.ai/$COMMIT --index-strategy unsafe-best-match > $L/install.log 2>&1
+uv pip install -q --python $RT/bin/python pandas scikit-learn httpx >> $L/install.log 2>&1
+uv pip freeze --python $RT/bin/python > $L/runtime_freeze.txt
+echo "runtime installed $(date -Is)"
+$RT/bin/python -c "import vllm, torch, transformers; print('runtime', vllm.__version__, torch.__version__, transformers.__version__, torch.version.cuda)"
+# Prebuilt kernels shorten the first start; a failure only means compiling them.
+PATH=$RT/bin:$PATH timeout 600 flashinfer download-kernels > $L/kernels.log 2>&1 || echo "kernel download unavailable"
+wait $DL || { echo "download FAILED"; tail -5 $L/download.log; exit 1; }
+echo "download done $(date -Is)"; du -sh /root/hf-qwen4
+echo SETUP_DONE

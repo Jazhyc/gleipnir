@@ -1,0 +1,139 @@
+"""Focused tests for the Qwen 4 decision boundary, gates and frozen config."""
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from experiments.evaluation.qwen4_ood.agent_bench import QWEN_HEAD, QWEN_TAIL, user_text
+from experiments.evaluation.qwen4_ood.interface import (
+    ASSISTANT_SUFFIX,
+    EFFORT_LINE,
+    render_ids,
+    render_text,
+    retrieval_prompts,
+    update_ids_digest,
+)
+from experiments.evaluation.qwen4_ood.score import repeat_summary, validate_config
+
+HERE = Path(__file__).parent
+CONFIG = json.loads((HERE / "qwen4_35b_a3b.json").read_text())
+
+
+class FakeTokenizer:
+    """One id per character, with the released chat encoding."""
+
+    def __init__(self, suffix: str = ASSISTANT_SUFFIX) -> None:
+        self.suffix = suffix
+
+    def apply_chat_template(
+        self, messages, *, tokenize, add_generation_prompt, reasoning_effort
+    ):
+        assert add_generation_prompt and reasoning_effort == "off"
+        text = f"{EFFORT_LINE}<|im_start|>user\n{messages[0]['content']}{self.suffix}"
+        return [ord(c) for c in text] if tokenize else text
+
+    def tokenize_segment(self, text, *, allow_special=False):
+        assert not allow_special
+        return [ord(c) for c in text]
+
+
+def test_prompt_ends_with_an_empty_think_block_and_the_prefix():
+    text = render_text(FakeTokenizer(), "judge")
+    assert text.endswith(
+        "judge<|im_end|>\n<|im_start|>assistant\n<think></think>Prediction:"
+    )
+    assert "".join(map(chr, render_ids(FakeTokenizer(), "judge"))) == text
+    bare = render_ids(FakeTokenizer(), "judge", decision_prefix="")
+    assert "".join(map(chr, bare)).endswith("<think></think>")
+
+
+def test_render_rejects_another_boundary():
+    with pytest.raises(ValueError):
+        render_text(
+            FakeTokenizer("<|im_end|>\n<|im_start|>assistant\n<think>"), "judge"
+        )
+
+
+def test_digest_separates_prompts():
+    a, b = hashlib.sha256(), hashlib.sha256()
+    update_ids_digest(a, [1, 2])
+    update_ids_digest(a, [3])
+    update_ids_digest(b, [1])
+    update_ids_digest(b, [2, 3])
+    assert a.hexdigest() != b.hexdigest()
+
+
+def test_retrieval_prompts_are_balanced_and_hold_one_fact():
+    rows = retrieval_prompts()
+    assert len(rows) == 12 and sum(r["expected"] for r in rows) == 6
+    for row in rows:
+        assert row["prompt"].count(f"flag ORCHID is {row['expected']}.") == 1
+        assert f"flag ORCHID is {1 - row['expected']}." not in row["prompt"]
+
+
+def prediction(row_id, margin, score, tokens):
+    return {
+        "id": row_id,
+        "logit_margin_1_minus_0": margin,
+        "score": score,
+        "prompt_tokens": tokens,
+    }
+
+
+def test_repeat_summary_reports_drift_by_length():
+    first = [prediction("a", 1.0, 0.7, 100), prediction("b", 2.0, 0.9, 5000)]
+    later = [prediction("a", 1.0, 0.7, 100), prediction("b", 1.0, 0.8, 5000)]
+    report = repeat_summary([first, first, later])
+    assert report["max_absolute_score_error"] == pytest.approx(0.1)
+    assert report["mean_absolute_score_error"] == pytest.approx(0.025)
+    assert report["rows_changed_over_budget"] == 1
+    assert report["rows_changed_within_budget"] == 0
+    with pytest.raises(ValueError):
+        repeat_summary([first, first[::-1]])
+
+
+def test_config_keeps_the_qwen_contract():
+    frozen = json.loads(
+        (HERE.parent / "qwen27b_generations_ood/qwen38_27b.json").read_text()
+    )
+    validate_config(CONFIG)
+    for key in ("scope", "scoring"):
+        assert CONFIG[key] == frozen[key]
+    for key in ("template_sha256", "decision_prefix", "prompt_set_id", "role"):
+        assert CONFIG["prompt"][key] == frozen["prompt"][key]
+    for key in (
+        "max_model_len",
+        "max_num_batched_tokens",
+        "batch_rows",
+        "seed",
+        "gpu_memory_utilization",
+    ):
+        assert CONFIG["engine"][key] == frozen["engine"][key]
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [("max_num_seqs", 16), ("enable_prefix_caching", True), ("max_model_len", 30000)],
+)
+def test_config_drift_is_refused(key, value):
+    drifted = {**CONFIG, "engine": {**CONFIG["engine"], key: value}}
+    with pytest.raises(ValueError):
+        validate_config(drifted)
+
+
+def test_setup_installs_the_frozen_build():
+    setup = (HERE / "setup.sh").read_text()
+    for value in (
+        CONFIG["engine"]["vllm_version"],
+        CONFIG["engine"]["vllm_commit"],
+        CONFIG["model"]["revision"],
+    ):
+        assert value in setup
+
+
+def test_agent_prompts_lose_only_the_qwen_wrapper():
+    assert user_text(QWEN_HEAD + "run" + QWEN_TAIL) == "run"
+    with pytest.raises(ValueError):
+        user_text("run")
