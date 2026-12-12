@@ -52,6 +52,10 @@ run 27b_prefix_tier 27b "--prefix-caching --offload" --prefix-caching --kv-offlo
 # Merge (identical keys hold identical content; later cases win) into one tar.
 merged=$(mktemp -d)
 for t in "$OUT"/cases/*.tar; do tar -C "$merged" -xf "$t"; done
-tar -C "$merged" --owner=0 --group=0 -cf "$OUT/caches.tar" .
+# Files only: directory entries would reset /, /root and /tmp to this temporary
+# directory's modes when the image unpacks the tar (rc6 shipped / as 700 and
+# /tmp as 775).
+(cd "$merged" && find . -type f | sort > "$OUT/files.txt")
+tar -C "$merged" --owner=0 --group=0 --no-recursion -cf "$OUT/caches.tar" -T "$OUT/files.txt"
 echo "{\"merged_mb\": $(( $(stat -c %s "$OUT/caches.tar") / 1000000 )), \"zstd_mb\": $(( $(zstd -3 -T0 -c "$OUT/caches.tar" | wc -c) / 1000000 ))}" | tee "$OUT/merged.json"
 rm -rf "$merged"

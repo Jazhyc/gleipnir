@@ -29,13 +29,16 @@ FROM nvidia/cuda:13.0.0-base-ubuntu24.04
 ENV DEBIAN_FRONTEND=noninteractive
 # Python 3.12.3 is the runtime venv's interpreter (pyvenv.cfg home /usr/local/bin); its
 # headers and gcc build the C helper Triton compiles at startup.
-# The CUDA 13 compiler packages are what the H100 stack's JIT builds use on a bare host.
+# The CUDA 13 compiler packages are what the H100 stack's JIT builds use on a bare host;
+# FlashInfer's B200 modules (FP4 quantization, sampling) also include the cuRAND and NVTX
+# headers, without which ninja rebuilds them at startup and fails (b200cache01_failed_headers).
 # JIT builds link dynamically, so the packages' static libraries (except nvcc's default cudart) are
 # dropped, about 1.6 GB.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3.12 python3.12-dev libnuma1 openssh-server ca-certificates tini \
         cuda-nvcc-13-0 cuda-cudart-dev-13-0 cuda-cccl-13-0 cuda-nvrtc-dev-13-0 \
         libcublas-dev-13-0 libcusparse-dev-13-0 libcusolver-dev-13-0 \
+        libcurand-dev-13-0 cuda-nvtx-13-0 \
     && ln -s /usr/bin/python3.12 /usr/local/bin/python3.12 \
     && ln -s /usr/bin/python3.12 /usr/local/bin/python3 \
     && find /usr/local/cuda-13.0 \( -name '*_static*.a' -o -name '*.alt.*' \) ! -name libcudart_static.a -delete \
@@ -50,7 +53,10 @@ COPY --from=repository /opt/gleipnir-release /opt/gleipnir-release
 COPY --from=repository /workspace/gleipnir /workspace/gleipnir
 COPY start.sh /start.sh
 # Compile/kernel caches and the bytecode serving imports compile, captured on
-# each GPU (last, so a recapture rebuilds only this layer).
+# each GPU (last, so a recapture rebuilds only this layer). FlashInfer's B200
+# modules are rebuilt against this base on the B200 and captured with them.
+# capture_caches.sh writes file entries only; rc5 and rc6's tar also held
+# directory entries that left / at 700 and /tmp at 775 (apt-get then fails).
 ADD caches.tar /
 ENV LIBRARY_PATH=/usr/local/cuda/lib64/stubs \
     PYTHONUNBUFFERED=True \
