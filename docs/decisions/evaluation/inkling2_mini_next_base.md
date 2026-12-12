@@ -1,6 +1,6 @@
 # Inkling 2 Mini as the next large-monitor base
 
-Status: current.
+Status: superseded by [Qwen4-35B-A3B as the base of Gleipnir 2](qwen4_35b_gleipnir2_base.md).
 
 User selection, 2026-11-23: `thinkingmachines/Inkling-2-Mini` (revision
 `7a67ae23…`) is the base candidate to succeed Qwen3.8-27B, the base of

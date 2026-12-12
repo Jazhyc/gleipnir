@@ -1,7 +1,7 @@
 # Qwen4-35B-A3B on the strict OOD suite
 
 Is [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) a better
-base for the next large monitor than Inkling 2 Mini, the current selection
+base for the next large monitor than Inkling 2 Mini, the selection at the time
 ([decision](../../../docs/decisions/evaluation/inkling2_mini_next_base.md))?
 It is a mixture-of-experts model with 35B parameters, 3B active per token, plus
 a 20B n-gram table kept in host memory (Apache 2.0, released 2026-12-03,
@@ -13,7 +13,9 @@ Inkling it has BF16 weights and a supported mode without thinking.
 **Outcome:** it trails. Unadapted, it scores 0.8558 Mean-OOD pAUROC@20 against
 Inkling's 0.8842, and serves 1.6 to 1.7 times as fast. vLLM's FP8 recipe with a
 4-bit KV cache keeps that quality (0.8595) and speed, and holds about three times
-the cached tokens. Inkling stays the selection.
+the cached tokens. The user then selected it as the base of Gleipnir 2 for its
+upgrade path and long contexts
+([decision](../../../docs/decisions/evaluation/qwen4_35b_gleipnir2_base.md)).
 
 This experiment scores the unadapted checkpoint under the contract of
 [Inkling](../inkling_ood/README.md) and the

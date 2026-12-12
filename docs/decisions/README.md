@@ -9,8 +9,9 @@ one of three statuses:
 
 | Date | Area | Status | Decision |
 | --- | --- | --- | --- |
+| 2026-12-12 | evaluation | current | [Qwen4-35B-A3B as the base of Gleipnir 2](evaluation/qwen4_35b_gleipnir2_base.md) |
 | 2026-11-27 | serving | current | [Serve the optimized B200 stack from gleipnir.serving.stack](serving/promote_serving_stack.md) |
-| 2026-11-23 | evaluation | current | [Inkling 2 Mini as the next large-monitor base](evaluation/inkling2_mini_next_base.md) |
+| 2026-11-23 | evaluation | superseded | [Inkling 2 Mini as the next large-monitor base](evaluation/inkling2_mini_next_base.md) |
 | 2026-11-18 | serving | current | [Price release models on the released stack, one request at a time](serving/price_release_models_on_the_released_stack.md) |
 | 2026-10-20 | training | current | [Train Gleipnir 4B on tool-trajectory data only](training/train_gleipnir_4b_on_tool_trajectory_data_only.md) |
 | 2026-10-20 | serving | superseded | [Price Gleipnir release models at self-hosted B200 break-even](serving/price_gleipnir_release_models_at_self_hosted_b200_break_even.md) |

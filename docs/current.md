@@ -113,13 +113,13 @@ them.
 
 ## Next work
 
-- **Base model:** Inkling 2 Mini is the selected successor to Qwen3.8-27B
-  ([decision](decisions/evaluation/inkling2_mini_next_base.md)); its vLLM
-  batching and training support are still open.
-  Qwen4-35B-A3B, screened 2026-12-12, scores lower unadapted (0.856 against
-  0.884) but serves 1.6 to 1.7 times as fast; its FP8 recipe with a 4-bit KV
-  cache scores 0.860 and holds about three times the cached tokens
-  ([experiment](../experiments/evaluation/qwen4_ood/README.md)).
+- **Base model:** Qwen4-35B-A3B is the selected base of Gleipnir 2 since
+  2026-12-12 ([decision](decisions/evaluation/qwen4_35b_gleipnir2_base.md)),
+  replacing Inkling 2 Mini for its upgrade path and long contexts. Unadapted it
+  scores 0.860 in its FP8 recipe with a 4-bit KV cache (Inkling 0.884) and
+  serves about 1.6 times as fast
+  ([experiment](../experiments/evaluation/qwen4_ood/README.md)). Training it is
+  untested.
 - **H100 serving:** the fast stack (FP8 projections, lean GDN, Gigatoken,
   graphs) serves both models 1.38–1.46× faster than stock vLLM on a Lambda
   H100 with negligible quality change; FP8 attention does not help
