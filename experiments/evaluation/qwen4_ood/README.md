@@ -57,6 +57,18 @@ speed on the 96 agent trajectories.
 - **Compute.** User authorization 2026-12-12: one Runpod B200, terminated after
   collection.
 
+### Amendment (2026-12-12, after the canary, before any full-suite score)
+
+The stock engine failed the repeatability gate: 4 of 25 prompts changed between
+identical single-prompt passes, all of them over 2,048 tokens, by at most 0.104
+in score (mean 0.0026) and 0.875 nats. Retrieval was 12 of 12. The same gate
+passed with every score bit-identical once `canonical_topk.py` made the sparse
+attention's block selection deterministic (highest scores, ties to the earliest
+block, ascending order), so tie-breaking in the stock GPU top-k is the cause.
+The suite is therefore scored with that edit to the installed vLLM, checked by
+hash. Gates and limits are unchanged, and no label was read. The agent
+trajectories are timed on the stock kernels.
+
 ## Interface audit (`audit.py`, CPU only)
 
 | | Qwen4-35B-A3B | Qwen3.8-27B | Inkling, effort none |

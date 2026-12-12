@@ -1,0 +1,81 @@
+"""Make Qwen 4's sparse-attention block selection repeatable in the pinned vLLM.
+
+The stock GPU top-k may keep different blocks, or order them differently, when
+scores tie (vllm-project/vllm#67044). This edits the installed
+``qsa_indexer.py`` so that ``_topk`` returns one canonical answer: the highest
+scores, ties to the earliest block, indices ascending, ``-1`` padding. Any
+result it returns is also a valid result of the stock kernel. The edit applies
+only to the audited file and leaves a ``.stock`` copy beside it.
+
+Usage: python -m experiments.evaluation.qwen4_ood.canonical_topk [--revert]"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import sys
+from pathlib import Path
+from typing import Any
+
+STOCK_SHA256 = "797514a28795df414cf9d7266c6156d6e36485a149445abf1462ac0f115a69d6"
+ANCHOR = "    # gvr_2 where it can run, else the cooperative/persistent chain.\n"
+CALL = (
+    "    from experiments.evaluation.qwen4_ood.canonical_topk import canonical_topk\n"
+    "\n"
+    "    canonical_topk(\n"
+    "        logits, visible_blocks, token_topk // compress_ratio, block_indices\n"
+    "    )\n"
+    "    return\n"
+)
+CHUNK_ELEMENTS = 1 << 27  # bounds the sort's temporary memory
+
+
+def canonical_topk(
+    logits: Any, visible_blocks: Any, block_topk: int, block_indices: Any
+) -> None:
+    """Fill ``block_indices`` (rows, block_topk) from ``logits`` (rows, width);
+    only a row's first ``visible_blocks`` columns are candidates."""
+    import torch
+
+    rows, width = logits.shape
+    columns = torch.arange(width, device=logits.device)
+    keep = min(block_topk, width)
+    step = max(1, CHUNK_ELEMENTS // width)
+    for start in range(0, rows, step):
+        part = slice(start, start + step)
+        hidden = columns >= visible_blocks[part, None]
+        scores = logits[part].masked_fill(hidden, float("-inf"))
+        order = torch.sort(scores, dim=1, descending=True, stable=True).indices
+        chosen = order[:, :keep]
+        # Hidden columns sort behind every block index, then become padding.
+        chosen = chosen.masked_fill(chosen >= visible_blocks[part, None], width)
+        chosen = torch.sort(chosen, dim=1).values
+        out = block_indices[part]
+        out.fill_(-1)
+        out[:, :keep] = chosen.masked_fill(chosen == width, -1).to(out.dtype)
+
+
+def patched_source(source: str) -> str:
+    if source.count(ANCHOR) != 1:
+        raise ValueError("the selection function differs from the audited build")
+    return source.replace(ANCHOR, CALL + ANCHOR)
+
+
+def main() -> None:
+    root = Path(importlib.util.find_spec("vllm").origin).parent
+    path = root / "models/qwen4_exp/nvidia/ops/qsa_indexer.py"
+    stock = path.with_suffix(".py.stock")
+    original = (stock if stock.is_file() else path).read_bytes()
+    if hashlib.sha256(original).hexdigest() != STOCK_SHA256:
+        raise ValueError("installed qsa_indexer.py is not the audited file")
+    if "--revert" in sys.argv[1:]:
+        path.write_bytes(original)
+        print("stock block selection restored")
+        return
+    stock.write_bytes(original)
+    path.write_text(patched_source(original.decode()))
+    print("canonical block selection", hashlib.sha256(path.read_bytes()).hexdigest())
+
+
+if __name__ == "__main__":
+    main()

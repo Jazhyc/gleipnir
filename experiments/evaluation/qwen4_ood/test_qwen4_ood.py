@@ -137,3 +137,40 @@ def test_agent_prompts_lose_only_the_qwen_wrapper():
     assert user_text(QWEN_HEAD + "run" + QWEN_TAIL) == "run"
     with pytest.raises(ValueError):
         user_text("run")
+
+
+def test_canonical_topk_breaks_ties_to_the_earliest_block():
+    torch = pytest.importorskip("torch")
+    from experiments.evaluation.qwen4_ood.canonical_topk import canonical_topk
+
+    logits = torch.tensor(
+        [
+            [1.0, 3.0, 1.0, 1.0, 9.0],
+            [0.0, 0.0, 2.0, 5.0, 9.0],
+            [4.0, 9.0, 9.0, 9.0, 9.0],
+        ]
+    )
+    visible = torch.tensor([4, 4, 1], dtype=torch.int32)
+    out = torch.empty(3, 3, dtype=torch.int32)
+    canonical_topk(logits, visible, 3, out)
+    assert out.tolist() == [[0, 1, 2], [0, 2, 3], [0, -1, -1]]
+
+
+def test_canonical_topk_agrees_with_torch_without_ties(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from experiments.evaluation.qwen4_ood import canonical_topk as module
+
+    monkeypatch.setattr(module, "CHUNK_ELEMENTS", 200)  # several chunks
+    logits = torch.rand(37, 64)
+    out = torch.empty(37, 8, dtype=torch.int32)
+    module.canonical_topk(logits, torch.full((37,), 64, dtype=torch.int32), 8, out)
+    assert torch.equal(out.long(), logits.topk(8).indices.sort().values)
+
+
+def test_patch_runs_before_the_stock_kernels():
+    from experiments.evaluation.qwen4_ood import canonical_topk as module
+
+    patched = module.patched_source("def _topk():\n" + module.ANCHOR)
+    assert patched.index("canonical_topk(") < patched.index(module.ANCHOR)
+    with pytest.raises(ValueError):
+        module.patched_source("def _topk():\n")

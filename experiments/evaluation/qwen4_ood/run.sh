@@ -13,9 +13,12 @@ export FLASHINFER_WORKSPACE_BASE=$C/flashinfer VLLM_WORKER_MULTIPROC_METHOD=spaw
 export VLLM_ENGINE_READY_TIMEOUT_S=3600 TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4
 L=logs/runpod/qwen4_ood; mkdir -p $L
 { nvidia-smi --query-gpu=name,uuid,driver_version,memory.used --format=csv,noheader; lscpu | grep 'Model name'; free -g | head -2; df -h /dev/shm | tail -1; } > $L/host.txt
+$PY -m experiments.evaluation.qwen4_ood.canonical_topk
 echo "score start $(date -Is)"
 $PY -m experiments.evaluation.qwen4_ood.score ${CANARY_ONLY:+--stop-after-canary} > $L/score.log 2>&1
 echo "score done $(date -Is)"
 [ -z "${CANARY_ONLY:-}" ] || exit 0
+# Speed is measured on the stock kernels, as for the other models.
+$PY -m experiments.evaluation.qwen4_ood.canonical_topk --revert
 $PY -m experiments.evaluation.qwen4_ood.agent_bench --output results/qwen4_ood/agent_bench > $L/agent_bench.log 2>&1
 echo "ALL_DONE $(date -Is)"

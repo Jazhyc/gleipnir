@@ -112,6 +112,9 @@ def run(args: argparse.Namespace) -> None:
 
     if vllm.__version__ != engine["vllm_version"]:
         raise RuntimeError(f"vLLM {vllm.__version__} differs from the frozen version")
+    indexer = Path(vllm.__file__).parent / "models/qwen4_exp/nvidia/ops/qsa_indexer.py"
+    if sha256_file(indexer) != engine["qsa_indexer_sha256"]:
+        raise RuntimeError("installed block selection differs from the frozen one")
     snapshot = snapshot_download(model["id"], revision=model["revision"])
     tokenizer = load_reference_tokenizer(Path(snapshot))
     token_ids = binary_token_ids(tokenizer)

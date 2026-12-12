@@ -2,7 +2,7 @@
   "campaign_id": "qwen4-35b-a3b-ood-v1",
   "status": "frozen_evaluation",
   "hypothesis": "Unadapted Qwen4-35B-A3B reaches a higher Mean-OOD pAUROC@20 than unadapted Inkling 2 Mini (0.8842) at the direct-logit interface.",
-  "intervention": "The checkpoint changes to Qwen4-35B-A3B BF16 with its own chat encoding (thinking off) and a pinned vLLM nightly. Rows, teacher prompt, Prediction: prefix, literal 0/1 scoring, length limit, batch tokens and seed follow the Qwen 27B contract. Departures: prompts are sent as reference-tokenizer ids, one sequence at a time, prefix caching off.",
+  "intervention": "The checkpoint changes to Qwen4-35B-A3B BF16 with its own chat encoding (thinking off) and a pinned vLLM nightly. Rows, teacher prompt, Prediction: prefix, literal 0/1 scoring, length limit, batch tokens and seed follow the Qwen 27B contract. Departures: prompts are sent as reference-tokenizer ids, one sequence at a time, prefix caching off. Amendment 2026-12-12, after the stock canary failed the repeatability gate and before any full-suite score: sparse-attention block selection breaks ties canonically (canonical_topk.py); gates and limits unchanged.",
   "scope": {
     "role": "strict_out_of_distribution_evaluation",
     "input": "data/tool_trajectory_monitoring/teacher_ood_benchmark/prompts.jsonl",
@@ -64,7 +64,9 @@
     "repeat_max_abs_score_error_max": 0.05,
     "retrieval_correct_min": 11,
     "seed": 20260830,
-    "speculative_config": null
+    "speculative_config": null,
+    "block_selection": "canonical_topk.py (ties to the earliest block)",
+    "qsa_indexer_sha256": "9a0fdf4d7b316bfb3d5f08d19723e59460b656002c1affc9b3e20bfa96e78947"
   },
   "baselines": [
     "Inkling 2 Mini, effort none (vLLM nightly dev1201): 0.8842",
