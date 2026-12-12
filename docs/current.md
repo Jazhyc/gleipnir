@@ -165,9 +165,8 @@ them.
   `1.3-rc7` (pushed as a candidate) passed the B200 checks and fresh-machine
   checks on a B200 and an H100
   ([run](../experiments/release_serving/README.md#next-image-b200-validation-frozen-2026-12-12-before-its-run)).
-  The [release notes](../experiments/release_serving/README.md#image-13-release-notes)
-  and updated cards are written; tagging rc7 as `1.3` and publishing the cards
-  and project page wait for the user's go-ahead.
+  Released as `1.3` on 2026-12-12 (user go-ahead), with the cards and project
+  page ([release notes](../experiments/release_serving/README.md#image-13-release-notes)).
 - Build a new `gleipnir-serve` image from the promoted stack.
 - Released adapters never adapted the Gated DeltaNet projections. Include them,
   or ablate them, in future training.

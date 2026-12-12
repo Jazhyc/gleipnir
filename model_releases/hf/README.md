@@ -76,6 +76,10 @@ are unchanged:
   about 3.3 times the hosted cost. It is kept as a research artifact, and its
   comparison table is refreshed. Commit `9c4c246e`; 10 files verified.
 
+Card update (2026-12-12, user request), with no new tags: all four cards
+recommend serving image 1.3 (1M-token prompts, B200 or H100). Hub commits
+`26d23ef8`, `817530f1`, `316b31b4`, `c256b3d7`, each README verified.
+
 Gleipnir 4B v0.3 (2026-10-20, user request): the v0.2 average plus same-model
 QAD for optimized serving ([QAD](../../experiments/quantization/qad_v02/README.md)).
 - **Source.** The release adapter is the QAD master (`0716efc1…`) in the

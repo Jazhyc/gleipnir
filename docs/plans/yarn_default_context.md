@@ -1,8 +1,7 @@
 # Next serving image: YaRN by default, H100 support
 
-Status: in progress: implemented and validated on both GPUs as `1.3-rc7`
-([release notes](../../experiments/release_serving/README.md#image-13-release-notes));
-the `1.3` tag waits for the user's go-ahead.
+Status: completed: released as image `1.3` on 2026-12-12
+([release notes](../../experiments/release_serving/README.md#image-13-release-notes)).
 Ships together with the admission-scheduling result on the TraceLab replay
 (user, 2026-12-09); the text records any progress.
 

@@ -456,8 +456,12 @@ cluster's default `.venv` (vLLM 0.24) returned NaN logits with this recipe
 
 ## Image 1.3 release notes
 
-`ghcr.io/jazhyc/gleipnir-serve:1.3`, to be tagged from `1.3-rc7` (digest
-`aabbf2a8…`, 5.81 GB) on the user's go-ahead. The weights are unchanged (4B
+`ghcr.io/jazhyc/gleipnir-serve:1.3`, tagged from `1.3-rc7` on 2026-12-12 at
+13:10 UTC (user go-ahead; digest `aabbf2a8…`, 5.81 GB; anonymous pulls
+resolve it). The four model cards point at it since Hub commits `26d23ef8`
+(4B-LoRA), `817530f1` (27B-LoRA), `316b31b4` (4B-BF16) and `c256b3d7`
+(27B-BF16), each verified byte for byte; no version tag moved, since the
+weights are unchanged. The project page followed. The weights are unchanged (4B
 v0.4, 27B v0.2). The changes, decided 2026-12-09 to 2026-12-12:
 
 - **Million-token prompts.** Both models serve static YaRN x4 to 1,048,576
