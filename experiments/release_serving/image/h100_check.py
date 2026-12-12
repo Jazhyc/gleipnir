@@ -145,7 +145,10 @@ def auto_problems(case: Case, found: dict, log: Path, before: dict) -> list[str]
     size = auto_size(log)
     if size is None:
         return ["no auto sizing line in the server log"]
-    want = int(before["mem_available_gib"] - OFFLOAD_RESERVE_GIB)
+    # What the server sizes against: MemAvailable, or less under a cgroup
+    # limit (a Runpod Pod's /proc/meminfo shows the whole host).
+    available = before.get("serve_available_gib", before["mem_available_gib"])
+    want = int(available - OFFLOAD_RESERVE_GIB)
     command = found.get("command", {}).get("command", [])
     config = command[command.index("--kv-transfer-config") + 1] if command else "{}"
     cpu_bytes = json.loads(config).get("kv_connector_extra_config", {})
@@ -176,7 +179,10 @@ def host() -> dict:
         line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines()
     )
     shm = shutil.disk_usage("/dev/shm")
+    from experiments.release_serving.serve import available_memory
+
     return {
+        "serve_available_gib": available_memory() / (1 << 30),
         "gpu": gpu,
         "mem_total_gib": int(meminfo["MemTotal"].split()[0]) / (1 << 20),
         "mem_available_gib": int(meminfo["MemAvailable"].split()[0]) / (1 << 20),
@@ -317,7 +323,13 @@ def run_case(
     out: Path,
     logs: Path,
     baked: bool = False,
+    check=None,
+    after_smoke=None,
 ) -> dict:
+    """Run one case. ``check`` replaces the H100 receipt checks (B200 check);
+    ``after_smoke(case)`` returns further problems, run while the server is up.
+    """
+    check = receipts if check is None else check
     command = launch(case, docker, state, models, baked)
     for stale in (state / case.model).glob("*.json"):
         stale.unlink()
@@ -370,7 +382,9 @@ def run_case(
             if case.burst:
                 result["burst_scores"] = asyncio.run(burst())
             time.sleep(2)  # let the scheduler receipt land
-            found, problems = receipts(case, state)
+            found, problems = check(case, state)
+            if after_smoke is not None:
+                problems += after_smoke(case)
             if "auto" in case.serve:
                 problems += auto_problems(case, found, log, before)
             if "--kv-offload-gib" in case.serve:

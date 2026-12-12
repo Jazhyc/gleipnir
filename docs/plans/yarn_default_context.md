@@ -131,6 +131,9 @@ Today the image refuses those requests. Qwen's static YaRN x4 extends RoPE to
 
 B200 stack on a Runpod B200; H100 stack on a Lambda or Runpod H100.
 
+- **B200 (user, 2026-12-12).** The B200 path gains YaRN, `protect` and the
+  host tier in 1.3; the quality gate below is not repeated there. Checks:
+  [B200 validation](../../experiments/release_serving/README.md#next-image-b200-validation-frozen-2026-12-12-before-its-run).
 - **Quality gate.** Frozen ID for both models on each GPU's image stack,
   YaRN against native on the same machine: neither macro AUROC nor pAUROC@20
   may drop by more than 0.01. On the H100 this is already met (`yarn02`); it

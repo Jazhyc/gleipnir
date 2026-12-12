@@ -714,6 +714,65 @@ from the case list, and the 27B auto case checks it launches and reloads.
     so it can be loaded and pushed without a rebuild. The instance was
     terminated after the results were copied to the Storage Box.
 
+## Next image: B200 validation (frozen 2026-12-12, before its run)
+
+User decisions, 2026-12-12: the B200 path gains the H100 path's features in
+1.3; YaRN's quality is not rechecked on the B200, since YaRN changed no
+frozen-ID metric by more than 0.0003 on the H100 and the earlier B200 YaRN
+checks agree (27B leaderboard AUROC unchanged in the third decimal).
+
+**Change.** `serve.py` on a B200 (and B300, through the hook; not checked
+here):
+- static YaRN x4 to 1,048,576 tokens by default, built as on the H100
+  (`h100_stack.yarn_command` on the recorded `--hf-overrides`; both MXFP8
+  envelope receipts cover 1,048,576). `--native-rope` serves 1.2's command
+  exactly (262,144 tokens; with `--max-model-len 32768`, the recorded one);
+- with `--prefix-caching`, the `protect` scheduler by default, one request
+  at a time, as `gleipnir.serving.pooling_prefill_scheduler`: the prefill
+  policies over the stack's source-bound `Vllm031PoolingScheduler`, neither
+  file changed; `--scheduler calibrated` and `fcfs` (1.2's concurrent
+  prefix mode) remain;
+- `--kv-offload-gib N|auto`, the same tier and memory checks as the H100.
+
+**Image.** rc6: built from this commit with rc5's `caches.tar`
+(`h100cache05`) unchanged, since the H100 caches' keys do not involve the
+B200 code, on a Lambda H100 that then runs `h100_check.py --baked --rebuild`
+(6 cases) and two warm restarts per model, which must skip compilation.
+The B200 caches are captured on
+the B200 from rc6 (`image/slim/pod_capture_caches.sh`: the six
+configurations of `capture_caches.sh`) and added as one layer (`crane
+append`) to give rc7. The slim base was traced on the H100 only, so the
+checks run in the image itself, on a Runpod B200 Pod started from it with
+`/start.sh` and `PUBLIC_KEY` (the slim image's first Runpod start: SSH must
+come up).
+
+**Cases** (`image/b200_check.py`, inside the image; each starts the server,
+runs `image/smoke.py`, checks receipts, stops it). Pass conditions:
+- refusals before any server start: offload without `--prefix-caching`; a
+  tier larger than available memory;
+- `<model>_native` (`--native-rope`): 262,144 tokens without YaRN, Gigatoken
+  effective, and the 248 synthetic identity scores equal image 1.0's B200
+  rows (`results/release_serving/image10/fresh/`) for both models;
+- `<model>_default`: YaRN to 1,048,576 in the command; finite scores at about
+  200K, 512K and 1M tokens; Gigatoken effective; the YaRN identity rows are
+  recorded as the new B200 reference (no gate);
+- `<model>_protect` (`--prefix-caching`): prefix-cache hits; a burst of six
+  mixed-length requests is reordered (receipt policy `protect`, one at a
+  time, at least one ordering, no host tier, `PoolingPrefillScheduler`);
+- `<model>_offload_auto` (`--prefix-caching --kv-offload-gib auto`): as
+  `protect` with a host tier, sized within 2 GiB of available memory (the
+  Pod's cgroup limit counts) minus 30 GiB; clearing only the GPU cache and
+  rescoring gives host-tier hits within 0.02 of the GPU-cached score.
+
+The container-limit refusal needs Docker and stays with the H100 check (the
+sizing code is shared). Host RAM and the Pod's memory limit are recorded.
+
+**Then.** rc7 on a fresh B200 Pod with no volume (pull, start, SSH, both
+models' default and `protect` smoke, the B200 caches hit: torch.compile
+well under rc6's cold time) and on a fresh Lambda H100 (pull, both models'
+default smoke, H100 caches hit). A failing case is debugged on the Pod, then
+recorded with its fix; B300 is not validated for the new options.
+
 ## Deferred image features
 
 - **Optional persistent compile-cache mount**, mirroring

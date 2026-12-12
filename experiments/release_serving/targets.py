@@ -12,10 +12,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Served context: the checkpoints' native RoPE range. The recorded runs used
-# 32,768; passing that limit replays them unchanged.
+# Served context. The recorded runs used 32,768; that limit with native RoPE
+# replays them unchanged. CONTEXT_LIMIT is the checkpoints' native RoPE range;
+# YARN_CONTEXT is Qwen's static YaRN x4 over it, the image's default since 1.3,
+# which both MXFP8 envelope receipts cover.
 RECORDED_CONTEXT = 32768
 CONTEXT_LIMIT = 262144
+YARN_CONTEXT = 4 * CONTEXT_LIMIT
 
 # 4B CUDA graph sizes (image 1.0). vLLM pads a step to the next size.
 # - Up to 256: vLLM's defaults, which the recorded command already captured.

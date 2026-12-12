@@ -7,9 +7,10 @@ in the foreground. The intermittent CuTeDSL MXFP8 compile race
 On a B300 the same stack runs through ``hardware_hook`` after the attention
 kernel is compiled outside the server (``compile_attention``). On an H100 the
 image serves the H100 stack instead (``gleipnir.serving.h100_stack``, see
-``prepare_h100``): static YaRN x4 to 1,048,576 tokens by default, the 27B with
-an FP8 KV cache, the ``protect`` admission scheduler whenever prefix
-caching is on, and optionally a host-memory KV tier.
+``prepare_h100``), with the 27B on an FP8 KV cache. On both GPUs the image
+serves static YaRN x4 to 1,048,576 tokens by default (``--native-rope``: at
+most 262,144), the ``protect`` admission scheduler whenever prefix caching is
+on, and optionally a host-memory KV tier.
 Run with the serving interpreter, ``PYTHONPATH=src:.``, from the repository.
 """
 
@@ -37,6 +38,7 @@ from experiments.release_serving.targets import (
     ROOT,
     SHARED_DIAGNOSTIC_SOURCES,
     TARGETS,
+    YARN_CONTEXT,
     Target,
 )
 from gleipnir.serving.h100_stack import VALIDATED_GPUS as H100_GPUS
@@ -54,9 +56,13 @@ COMPATIBLE_GPUS = ("NVIDIA B300 SXM6 AC",)
 # Query and key/value heads of the targets whose attention plan is derived
 # from the model config.
 ATTENTION_HEADS = {"27b": (24, 4)}
-# H100 stack options (docs/findings/serving/h100_tracelab_scheduling.md).
+# Admission options (docs/findings/serving/h100_tracelab_scheduling.md). The
+# B200 stack keeps its corrected pooling scheduler underneath.
 SCHEDULERS = ("fcfs", "calibrated", "protect")
 SCHEDULER_CLS = "gleipnir.serving.prefill_scheduler.PrefillScheduler"
+B200_SCHEDULER_CLS = (
+    "gleipnir.serving.pooling_prefill_scheduler.PoolingPrefillScheduler"
+)
 SCHEDULER_LAMBDA = 500.0
 # Targets the host-memory KV tier was measured with (4B, TraceLab s05).
 OFFLOAD_RESERVE_GIB = 30.0  # host memory `auto` leaves to the server (user)
@@ -84,9 +90,9 @@ def extend_context(command: list[str], env: dict, target: Target, limit: int) ->
             raise ValueError("recorded context/chunk recipe changed")
     if limit == RECORDED_CONTEXT:
         return
-    if not RECORDED_CONTEXT < limit <= CONTEXT_LIMIT:
+    if not RECORDED_CONTEXT < limit <= YARN_CONTEXT:
         raise ValueError(
-            f"context limit must be in ({RECORDED_CONTEXT}, {CONTEXT_LIMIT}]"
+            f"context limit must be in ({RECORDED_CONTEXT}, {YARN_CONTEXT}]"
         )
     spec = target.long_context
     if file_hash(ROOT / spec.receipt) != spec.receipt_sha256:
@@ -204,13 +210,22 @@ def prepare(
     prefix_caching: bool = False,
     graphs: bool = False,
     native_tokenizer: bool = False,
+    yarn: bool = False,
+    scheduler: str | None = "fcfs",
+    offload_gib: float | str = 0.0,
 ) -> tuple[list[str], dict]:
     """The recorded command and environment, plus the image's serving options.
 
-    ``graphs`` and ``native_tokenizer`` are what the image adds since 1.0;
-    without them (the default) the recorded command is replayed, which the
-    serving experiments rely on.
+    ``graphs`` and ``native_tokenizer`` are what the image adds since 1.0, and
+    ``yarn``, ``scheduler`` and ``offload_gib`` since 1.3 (``scheduler=None``
+    picks ``protect`` with prefix caching); without them (the defaults) the
+    recorded command is replayed, which the serving experiments rely on.
     """
+    scheduler = admission_options(prefix_caching, scheduler, offload_gib)
+    ceiling = YARN_CONTEXT if yarn else CONTEXT_LIMIT
+    if limit > ceiling:
+        raise SystemExit(f"context limit must be at most {ceiling}")
+    offload_gib = size_offload(offload_gib)
     from gleipnir.serving.reference import selected_serving_default
     from gleipnir.serving.sources import promote_command
     from gleipnir.serving.stack.environment import candidate_environment
@@ -262,6 +277,11 @@ def prepare(
         add_graphs(command, target)
     if native_tokenizer:
         enable_native_tokenizer(env, state)
+    if yarn:
+        from gleipnir.serving.h100_stack import yarn_command
+
+        command = yarn_command(command, target.merged_path)
+    apply_admission(command, env, state, scheduler, offload_gib, B200_SCHEDULER_CLS)
     return command, env
 
 
@@ -337,6 +357,55 @@ def parse_offload(value: str) -> float | str:
     return value if value == "auto" else float(value)
 
 
+def admission_options(
+    prefix_caching: bool, scheduler: str | None, offload_gib: float | str
+) -> str:
+    """The scheduler to serve with (None: protect with prefix caching)."""
+    if scheduler is None:
+        scheduler = "protect" if prefix_caching else "fcfs"
+    if scheduler not in SCHEDULERS:
+        raise ValueError(f"scheduler must be one of {SCHEDULERS}")
+    if (scheduler != "fcfs" or offload_gib) and not prefix_caching:
+        raise SystemExit("--scheduler and --kv-offload-gib need --prefix-caching")
+    if offload_gib != "auto" and offload_gib < 0:
+        raise SystemExit("--kv-offload-gib must be non-negative")
+    return scheduler
+
+
+def size_offload(offload_gib: float | str) -> float:
+    """Size `auto` and refuse a tier larger than memory, before loading."""
+    if offload_gib == "auto":
+        offload_gib = auto_offload_gib()
+    if offload_gib:
+        check_offload_memory(offload_gib)
+    return offload_gib
+
+
+def apply_admission(
+    command: list[str],
+    env: dict,
+    state: Path,
+    scheduler: str,
+    offload_gib: float,
+    scheduler_cls: str,
+) -> None:
+    """One request at a time under the admission scheduler, and the host tier."""
+    from gleipnir.serving.offload_connector import RECEIPT, connector_config
+
+    if scheduler != "fcfs":
+        set_flag(command, "--max-num-seqs", "1")
+        set_flag(command, "--scheduler-cls", scheduler_cls)
+        env.update(
+            GLEIPNIR_SCHEDULER_POLICY=scheduler,
+            GLEIPNIR_SCHEDULER_LAMBDA=str(SCHEDULER_LAMBDA),
+            GLEIPNIR_SCHEDULER_RECEIPT=str(state / "scheduler.json"),
+        )
+    if offload_gib:
+        config = connector_config(int(offload_gib * (1 << 30)))
+        command += ["--kv-transfer-config", json.dumps(config)]
+        env[RECEIPT] = str(state / "offload.json")
+
+
 def h100_environment(state: Path, environ: dict) -> dict:
     """Gigatoken through the tokenizer hook, CUDA 13 for JIT builds, receipts."""
     env = dict(environ)
@@ -375,24 +444,13 @@ def prepare_h100(
     from experiments.release_serving.stock_vllm import serve_command
     from experiments.release_serving.targets import GRAPH_SIZES_4B
     from gleipnir.serving import h100_stack
-    from gleipnir.serving.offload_connector import RECEIPT, connector_config
 
-    if scheduler is None:
-        scheduler = "protect" if prefix_caching else "fcfs"
-    if scheduler not in SCHEDULERS:
-        raise ValueError(f"scheduler must be one of {SCHEDULERS}")
-    if (scheduler != "fcfs" or offload_gib) and not prefix_caching:
-        raise SystemExit("--scheduler and --kv-offload-gib need --prefix-caching")
-    if offload_gib != "auto" and offload_gib < 0:
-        raise SystemExit("--kv-offload-gib must be non-negative")
+    scheduler = admission_options(prefix_caching, scheduler, offload_gib)
     ceiling = h100_stack.NATIVE_POSITIONS if native_rope else h100_stack.YARN_POSITIONS
     limit = ceiling if limit is None else limit
     if not 0 < limit <= ceiling:
         raise SystemExit(f"context limit must be in (0, {ceiling}]")
-    if offload_gib == "auto":
-        offload_gib = auto_offload_gib()
-    if offload_gib:
-        check_offload_memory(offload_gib)
+    offload_gib = size_offload(offload_gib)
     state = STATE / target.key
     state.mkdir(parents=True, exist_ok=True)
     model_path = target.merged_path
@@ -412,18 +470,7 @@ def prepare_h100(
     if prefix_caching:
         index = command.index("--no-enable-prefix-caching")
         command[index : index + 1] = PREFIX_CACHE_FLAGS
-    if scheduler != "fcfs":
-        set_flag(command, "--max-num-seqs", "1")
-        command += ["--scheduler-cls", SCHEDULER_CLS]
-        env.update(
-            GLEIPNIR_SCHEDULER_POLICY=scheduler,
-            GLEIPNIR_SCHEDULER_LAMBDA=str(SCHEDULER_LAMBDA),
-            GLEIPNIR_SCHEDULER_RECEIPT=str(state / "scheduler.json"),
-        )
-    if offload_gib:
-        config = connector_config(int(offload_gib * (1 << 30)))
-        command += ["--kv-transfer-config", json.dumps(config)]
-        env[RECEIPT] = str(state / "offload.json")
+    apply_admission(command, env, state, scheduler, offload_gib, SCHEDULER_CLS)
     return command, env
 
 
@@ -462,20 +509,20 @@ def main() -> None:
         "--max-model-len",
         type=int,
         default=None,
-        help=f"B200: default {CONTEXT_LIMIT}, {RECORDED_CONTEXT} replays the "
-        "recorded command unchanged; H100: default 1048576 (YaRN), 262144 "
-        "with --native-rope",
+        help=f"default {YARN_CONTEXT} (YaRN), {CONTEXT_LIMIT} with --native-rope; "
+        f"B200: {RECORDED_CONTEXT} with --native-rope replays the recorded "
+        "command unchanged",
     )
     parser.add_argument(
         "--native-rope",
         action="store_true",
-        help="H100: native RoPE (at most 262,144 tokens) instead of YaRN x4",
+        help="native RoPE (at most 262,144 tokens) instead of YaRN x4",
     )
     parser.add_argument(
         "--scheduler",
         choices=SCHEDULERS,
         default=None,
-        help="H100, with --prefix-caching (default there: protect): "
+        help="with --prefix-caching (default there: protect): "
         "calibrated serves one request at a time, cheapest uncached work first "
         "(aged at 500 tokens/s); protect orders as calibrated and keeps waiting "
         "sessions' cached blocks from being evicted first; fcfs keeps vLLM's "
@@ -485,7 +532,7 @@ def main() -> None:
         "--kv-offload-gib",
         type=parse_offload,
         default=0.0,
-        help="H100, with --prefix-caching: a host-memory KV tier of this "
+        help="with --prefix-caching: a host-memory KV tier of this "
         "many GiB (pinned, with huge pages where the host allows; no "
         "--shm-size needed), or auto: available memory minus 30 GiB",
     )
@@ -527,12 +574,8 @@ def main() -> None:
         print(f"gleipnir_serve_gpu {gpu}: H100 stack", flush=True)
         supervise(target, command, env, args)
         return
-    if args.scheduler is not None or args.kv_offload_gib or args.native_rope:
-        raise SystemExit(
-            "--scheduler, --kv-offload-gib and --native-rope apply to the H100 "
-            "stack only in this image"
-        )
-    limit = CONTEXT_LIMIT if args.max_model_len is None else args.max_model_len
+    ceiling = CONTEXT_LIMIT if args.native_rope else YARN_CONTEXT
+    limit = ceiling if args.max_model_len is None else args.max_model_len
     command, env = prepare(
         target,
         args.host,
@@ -541,6 +584,9 @@ def main() -> None:
         args.prefix_caching,
         graphs=not args.recorded_graphs,
         native_tokenizer=not args.transformers_tokenizer,
+        yarn=not args.native_rope,
+        scheduler=args.scheduler,
+        offload_gib=args.kv_offload_gib,
     )
     if enable_compatible_gpu(env, gpu):
         print(f"gleipnir_serve_gpu {gpu} served as {VALIDATED_GPU[0]}", flush=True)

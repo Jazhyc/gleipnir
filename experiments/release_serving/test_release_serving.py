@@ -109,7 +109,7 @@ def test_long_context_rejects_a_changed_receipt(tmp_path: Path) -> None:
             command, {}, dataclasses.replace(target, long_context=stale), 262144
         )
     with pytest.raises(ValueError, match="context limit"):
-        extend_context(command, {}, target, 2 * 262144)
+        extend_context(command, {}, target, 2 * 1048576)
 
 
 def test_repeat_relative_gate() -> None:
@@ -442,3 +442,89 @@ def test_rebuild_checks_keep_only_the_200k_prompt():
     rebuild = lengths(h100_check.cases(64.0, 300.0, h100_check.REBUILD_LENGTHS))
     assert all(s[-3:] == ("200000", "512000", "1000000") for s in full.values())
     assert all(s == ("--long-tokens", "200000") for s in rebuild.values())
+
+
+@pytest.mark.parametrize("key", sorted(TARGETS))
+def test_b200_yarn_extends_only_rope_on_the_recorded_command(
+    key: str, tmp_path: Path, monkeypatch
+) -> None:
+    from experiments.release_serving.targets import YARN_CONTEXT, Target
+    from gleipnir.serving.h100_stack import yarn_command
+
+    extend_context, target, command = _long_context_case(tmp_path, key)
+    extend_context(command, {}, target, YARN_CONTEXT)
+    overrides = json.loads(command[command.index("--hf-overrides") + 1])
+    text = overrides["text_config"]
+    rope = text.get("rope_parameters") or {"rope_type": "default"}
+    checkpoint = tmp_path / "model"
+    checkpoint.mkdir()
+    (checkpoint / "config.json").write_text(
+        json.dumps(
+            {
+                "text_config": {
+                    "rope_parameters": rope,
+                    "max_position_embeddings": 262144,
+                }
+            }
+        )  # fmt: skip
+    )
+    monkeypatch.setattr(Target, "merged_path", property(lambda _: checkpoint))
+    served = yarn_command(command, target.merged_path)
+    changed = [a for a, b in zip(command, served, strict=True) if a != b]
+    assert len(changed) == 1  # only --hf-overrides
+    after = json.loads(served[served.index("--hf-overrides") + 1])["text_config"]
+    assert after["rope_parameters"]["rope_type"] == "yarn"
+    assert after["rope_parameters"]["factor"] == 4.0
+    assert after["max_position_embeddings"] == YARN_CONTEXT
+    assert {k: v for k, v in after.items() if k not in {"rope_parameters",
+            "max_position_embeddings"}} == {k: v for k, v in text.items() if k not in
+            {"rope_parameters", "max_position_embeddings"}}  # fmt: skip
+
+
+@pytest.mark.parametrize("key", sorted(TARGETS))
+def test_b200_admission_keeps_the_corrected_pooling_scheduler_underneath(
+    key: str, tmp_path: Path
+) -> None:
+    from experiments.release_serving import serve
+
+    _, _, command = _long_context_case(tmp_path, key)
+    recorded = command[command.index("--scheduler-cls") + 1]
+    assert recorded == "gleipnir.serving.stack.scheduler.Vllm031PoolingScheduler"
+    original, env = list(command), {}
+    serve.apply_admission(command, env, tmp_path, "fcfs", 0.0, serve.B200_SCHEDULER_CLS)
+    assert command == original and env == {}
+    serve.apply_admission(
+        command, env, tmp_path, "protect", 64.0, serve.B200_SCHEDULER_CLS
+    )
+    assert command[command.index("--scheduler-cls") + 1] == serve.B200_SCHEDULER_CLS
+    assert command.count("--scheduler-cls") == 1
+    assert command[command.index("--max-num-seqs") + 1] == "1"
+    assert env["GLEIPNIR_SCHEDULER_POLICY"] == "protect"
+    config = json.loads(command[command.index("--kv-transfer-config") + 1])
+    assert config["kv_connector_extra_config"]["cpu_bytes_to_use"] == 64 << 30
+
+
+def test_b200_scheduler_runs_the_prefill_policies_over_the_pooling_correction() -> None:
+    pytest.importorskip("vllm")
+    from gleipnir.serving.pooling_prefill_scheduler import PoolingPrefillScheduler
+    from gleipnir.serving.prefill_scheduler import PrefillScheduler
+    from gleipnir.serving.stack.scheduler import Vllm031PoolingScheduler
+
+    order = PoolingPrefillScheduler.__mro__
+    assert order.index(PrefillScheduler) < order.index(Vllm031PoolingScheduler)
+    assert "schedule" not in Vllm031PoolingScheduler.__dict__
+
+
+def test_admission_defaults_and_refusals() -> None:
+    from experiments.release_serving import serve
+
+    assert serve.admission_options(False, None, 0.0) == "fcfs"
+    assert serve.admission_options(True, None, 0.0) == "protect"
+    assert serve.admission_options(True, "fcfs", 0.0) == "fcfs"
+    for prefix, scheduler, gib, message in (
+        (False, None, 8.0, "need --prefix-caching"),
+        (False, "protect", 0.0, "need --prefix-caching"),
+        (True, None, -1.0, "non-negative"),
+    ):
+        with pytest.raises(SystemExit, match=message):
+            serve.admission_options(prefix, scheduler, gib)
