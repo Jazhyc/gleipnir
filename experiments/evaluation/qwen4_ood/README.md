@@ -75,6 +75,36 @@ The suite is therefore scored with that edit to the installed vLLM, checked by
 hash. Gates and limits are unchanged, and no label was read. The agent
 trajectories are timed on the stock kernels.
 
+## FP8 recipe arm (frozen 2026-12-12, before its scoring)
+
+The run above used BF16 weights and caches. vLLM's
+[recipe](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B) serves Qwen's official FP8
+checkpoint (`Qwen/Qwen4-35B-A3B-FP8`, revision `96ea0a85…`) with the 4-bit KV
+cache it says the model was trained for:
+
+| Part | This arm | BF16 run |
+|---|---|---|
+| routed experts, n-gram table | FP8 | BF16 |
+| KV cache (`--kv-cache-dtype`) | NVFP4 | BF16 |
+| indexer cache (`indexer_kv_dtype`) | FP8 | BF16 |
+| shared experts, routers, attention and Gated DeltaNet projections, output head | BF16 | BF16 |
+
+- **Hypothesis.** The recipe keeps the BF16 Mean-OOD pAUROC@20 (0.8558) within
+  0.01. Below 0.8458 it costs quality, above 0.8658 it helps. The rule against
+  Inkling is unchanged.
+- **Unchanged.** Rows, prompt ids (the FP8 repository's vocabulary file differs
+  in line endings only), gates, seed, vLLM build, canonical block selection,
+  one sequence at a time. All precision changes are made at once, so a score
+  change cannot be assigned to one of them.
+- **Speed, on stock kernels.** The FP8 checkpoint with the recipe's caches and
+  with BF16 caches, on the same GPU: the 96 agent trajectories, and single
+  prompts of 32K, 128K, 256K, 512K and 1M tokens (joined trajectories, three
+  passes after a warmup). FlashInfer autotuning stays on, as in the BF16 run;
+  the recipe turns it off only to start faster. Prefix caching stays off.
+- **Contract.** [`qwen4_35b_a3b_fp8.json`](qwen4_35b_a3b_fp8.json).
+- **Compute.** User authorization 2026-12-12: one Runpod B200, terminated after
+  collection.
+
 ## Interface audit (`audit.py`, CPU only)
 
 | | Qwen4-35B-A3B | Qwen3.8-27B | Inkling, effort none |
@@ -93,7 +123,7 @@ trajectories are timed on the stock kernels.
 ```bash
 python -m experiments.evaluation.qwen4_ood.audit <tokenizer directory>  # transformers + tiktoken
 # on the Pod, after syncing the code, the OOD input and the serving workload
-experiments/evaluation/qwen4_ood/setup.sh
+experiments/evaluation/qwen4_ood/setup.sh      # add "fp8" for the recipe arm, here and below
 experiments/evaluation/qwen4_ood/run.sh        # gates, full suite, agent trajectories
 PYTHONPATH=src:. python -m experiments.evaluation.qwen4_ood.compare     # on the VPS
 ```

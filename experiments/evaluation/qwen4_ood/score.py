@@ -12,10 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from experiments.evaluation.qwen4_ood.interface import (
+    CHECKPOINTS,
     DECISION_PREFIX,
-    MODEL_ID,
     REASONING_EFFORT,
-    REVISION,
     SPARSE_ATTENTION_BUDGET,
     load_reference_tokenizer,
     render_ids,
@@ -51,8 +50,11 @@ def validate_config(config: dict[str, Any]) -> None:
     if config.get("status") != "frozen_evaluation":
         raise ValueError("benchmark config must be frozen before evaluation")
     model, prompt, engine = config["model"], config["prompt"], config["engine"]
-    if (model["id"], model["revision"]) != (MODEL_ID, REVISION):
-        raise ValueError("frozen model must be the pinned Qwen 4 revision")
+    revision, cache = CHECKPOINTS.get(model["id"], (None, None))
+    if model["revision"] != revision:
+        raise ValueError("frozen model must be a pinned Qwen 4 revision")
+    if engine.get("cache_args", {}) != cache:
+        raise ValueError("cache precision differs from the checkpoint's contract")
     if prompt["role"] != "teacher":
         raise ValueError("benchmark must use the full teacher prompt")
     if prompt["reasoning_effort"] != REASONING_EFFORT:
@@ -154,6 +156,7 @@ def run(args: argparse.Namespace) -> None:
         max_num_batched_tokens=int(engine["max_num_batched_tokens"]),
         enable_prefix_caching=False,
         seed=int(engine["seed"]),
+        **engine.get("cache_args", {}),
     )
     runtime = {
         "vllm_version": vllm.__version__,

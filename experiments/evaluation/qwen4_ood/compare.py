@@ -1,6 +1,7 @@
-"""Compare Qwen4-35B-A3B with Inkling 2 Mini and Qwen3.8-27B on the strict OOD
-suite, overall and on either side of the sparse attention's 2,048-token budget.
-Reads collected results only; light enough for the VPS."""
+"""Compare Qwen4-35B-A3B, in BF16 and as the FP8 recipe, with Inkling 2 Mini and
+Qwen3.8-27B on the strict OOD suite, overall and on either side of the sparse
+attention's 2,048-token budget. Reads collected results only; light enough for
+the VPS."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ ROOT = next(
 OUT = ROOT / "results/qwen4_ood"
 RUNS = {
     "qwen4_35b_a3b": OUT / "qwen4_35b_a3b",
+    "qwen4_35b_a3b_fp8": OUT / "qwen4_35b_a3b_fp8",
     "inkling2_mini": ROOT / "results/inkling_ood/inkling_effort_none",
     "qwen38_27b": ROOT / "results/qwen27b_generations_ood/qwen38_27b",
 }

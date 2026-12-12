@@ -14,6 +14,17 @@ from typing import Any
 
 MODEL_ID = "Qwen/Qwen4-35B-A3B"
 REVISION = "c93e56b88723044caa5fb44d752795e41f7a0cc8"
+FP8_MODEL_ID = "Qwen/Qwen4-35B-A3B-FP8"
+FP8_REVISION = "96ea0a8503cae69ab63ba4710bce595e50d2998e"
+# vLLM's recipe for the FP8 checkpoint: the KV cache the model was trained for.
+RECIPE_CACHE = {
+    "kv_cache_dtype": "nvfp4",
+    "attention_config": {"indexer_kv_dtype": "fp8"},
+}
+CHECKPOINTS = {  # pinned revision, required cache arguments
+    MODEL_ID: (REVISION, {}),
+    FP8_MODEL_ID: (FP8_REVISION, RECIPE_CACHE),
+}
 REASONING_EFFORT = "off"
 EFFORT_LINE = "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n"
 ASSISTANT_SUFFIX = "<|im_end|>\n<|im_start|>assistant\n<think></think>"
@@ -23,6 +34,8 @@ SPARSE_ATTENTION_BUDGET = 2048  # text_config.indexer_budget
 TOKENIZER_SHA256 = {
     "encoding_qwen4.py": "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7",  # noqa: E501
     "tiktoken.model": "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315",  # noqa: E501
+    # The FP8 repository's copy: the same 248,044 tokens and ranks, other line ends.
+    "tiktoken.model (FP8)": "8dde380a6405e935f5de16a99eb61c824f3f814dd1ed298784c72babb7a03cdd",  # noqa: E501
     "tokenization_qwen4.py": "ce4252e2cbc736892abbb28b20270c3aa72246c42699367d926de1128e6eaa18",  # noqa: E501
     "tokenizer_config.json": "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15",  # noqa: E501
 }
@@ -34,8 +47,11 @@ def load_reference_tokenizer(snapshot: Path) -> Any:
     import hashlib
 
     snapshot = Path(snapshot)
-    for name, expected in TOKENIZER_SHA256.items():
-        if hashlib.sha256((snapshot / name).read_bytes()).hexdigest() != expected:
+    accepted: dict[str, set[str]] = {}
+    for name, digest in TOKENIZER_SHA256.items():
+        accepted.setdefault(name.partition(" ")[0], set()).add(digest)
+    for name, digests in accepted.items():
+        if hashlib.sha256((snapshot / name).read_bytes()).hexdigest() not in digests:
             raise ValueError(f"tokenizer file differs from the audited one: {name}")
     package = "qwen4_reference_tokenizer"
     for module in (

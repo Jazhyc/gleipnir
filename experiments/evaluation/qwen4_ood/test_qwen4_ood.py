@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from experiments.evaluation.qwen4_ood.agent_bench import QWEN_HEAD, QWEN_TAIL, user_text
+from experiments.evaluation.qwen4_ood.agent_bench import (
+    LONG_TOKENS,
+    QWEN_HEAD,
+    QWEN_TAIL,
+    long_rows,
+    server_args,
+    user_text,
+)
 from experiments.evaluation.qwen4_ood.interface import (
     ASSISTANT_SUFFIX,
     EFFORT_LINE,
@@ -19,6 +26,7 @@ from experiments.evaluation.qwen4_ood.score import repeat_summary, validate_conf
 
 HERE = Path(__file__).parent
 CONFIG = json.loads((HERE / "qwen4_35b_a3b.json").read_text())
+FP8 = json.loads((HERE / "qwen4_35b_a3b_fp8.json").read_text())
 
 
 class FakeTokenizer:
@@ -129,8 +137,47 @@ def test_setup_installs_the_frozen_build():
         CONFIG["engine"]["vllm_version"],
         CONFIG["engine"]["vllm_commit"],
         CONFIG["model"]["revision"],
+        FP8["model"]["id"],
+        FP8["model"]["revision"],
     ):
         assert value in setup
+
+
+def test_fp8_config_changes_only_precision():
+    validate_config(FP8)
+    for key in ("scope", "prompt", "scoring", "stop_conditions"):
+        assert FP8[key] == CONFIG[key]
+    ours, frozen = dict(FP8["engine"]), dict(CONFIG["engine"])
+    assert ours.pop("cache_args") == {
+        "kv_cache_dtype": "nvfp4",
+        "attention_config": {"indexer_kv_dtype": "fp8"},
+    }
+    frozen.pop("kv_cache_dtype")
+    assert ours == frozen
+
+
+@pytest.mark.parametrize("cache", [None, {"kv_cache_dtype": "fp8"}])
+def test_fp8_config_refuses_another_cache(cache):
+    engine = {**FP8["engine"], "cache_args": cache or {}}
+    with pytest.raises(ValueError):
+        validate_config({**FP8, "engine": engine})
+
+
+def test_server_arguments_by_cache_and_length():
+    plain = server_args("bf16", long=False)
+    assert "--kv-cache-dtype" not in plain
+    long = server_args("nvfp4", long=True)
+    assert long[long.index("--kv-cache-dtype") + 1] == "nvfp4"
+    assert long[long.index("--attention-config.indexer_kv_dtype") + 1] == "fp8"
+    assert long[long.index("--max-model-len") + 1] == "1048576"
+    assert server_args("bf16", long=False) == plain
+
+
+def test_long_prompts_have_exact_lengths_and_distinct_starts():
+    rows = [{"prompt": [i] * 5000} for i in range(96)]
+    built = long_rows(rows)
+    assert tuple(len(r["prompt"]) for r in built) == LONG_TOKENS
+    assert len({r["prompt"][0] for r in built}) == len(LONG_TOKENS)
 
 
 def test_agent_prompts_lose_only_the_qwen_wrapper():

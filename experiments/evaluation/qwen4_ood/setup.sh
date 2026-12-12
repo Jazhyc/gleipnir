@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# Pod setup: the pinned vLLM nightly in its own environment and the pinned BF16
-# checkpoint on the container disk, fetched side by side.
+# Pod setup: the pinned vLLM nightly in its own environment and one pinned
+# checkpoint on the container disk, fetched side by side. Usage: setup.sh [bf16|fp8]
 set -euo pipefail
 cd /workspace/gleipnir
-L=logs/runpod/qwen4_ood; mkdir -p $L
+case ${1:-bf16} in
+  bf16) L=logs/runpod/qwen4_ood MODEL=Qwen/Qwen4-35B-A3B REV=c93e56b88723044caa5fb44d752795e41f7a0cc8 ;;
+  fp8) L=logs/runpod/qwen4_ood_fp8 MODEL=Qwen/Qwen4-35B-A3B-FP8 REV=96ea0a8503cae69ab63ba4710bce595e50d2998e ;;
+  *) echo "unknown arm $1"; exit 2 ;;
+esac
+mkdir -p $L
 RT=/root/qwen4-vllm
 COMMIT=926d5b192cb02c7aa6d46535c6791408bf7fca71
 command -v uv >/dev/null || pip install -q uv
 export HF_HOME=/root/hf-qwen4 HF_HUB_DISABLE_TELEMETRY=1 HF_XET_HIGH_PERFORMANCE=1
 uv venv -q --python 3.12 /root/hf-dl
 uv pip install -q --python /root/hf-dl/bin/python huggingface_hub hf_xet
-/root/hf-dl/bin/python -c "from huggingface_hub import snapshot_download as s; print(s('Qwen/Qwen4-35B-A3B', revision='c93e56b88723044caa5fb44d752795e41f7a0cc8', max_workers=16))" \
+/root/hf-dl/bin/python -c "from huggingface_hub import snapshot_download as s; print(s('$MODEL', revision='$REV', max_workers=16))" \
   > $L/download.log 2>&1 &
 DL=$!
 uv venv -q --python 3.12 $RT

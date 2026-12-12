@@ -2,6 +2,8 @@
 """Qwen4-35B-A3B on the 96 agent trajectories of the serving benchmark: the
 protocol of `experiments/evaluation/inkling_ood/agent_bench.py` (closed loop, 8
 then 1 concurrent requests, three passes each after one warmup pass).
+``--long`` times single prompts of 32K to 1M tokens instead, built by joining
+the same trajectories' ids.
 
 Requests carry reference-tokenizer ids over localhost HTTP to a stock
 `vllm serve`, so latency includes HTTP, queueing and inference but not
@@ -21,8 +23,9 @@ import time
 from pathlib import Path
 
 from experiments.evaluation.qwen4_ood.interface import (
+    CHECKPOINTS,
     MODEL_ID,
-    REVISION,
+    RECIPE_CACHE,
     load_reference_tokenizer,
     render_ids,
 )
@@ -34,6 +37,8 @@ QWEN_HEAD = "<|im_start|>user\n"
 QWEN_TAIL = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nPrediction:"
 LEVELS = (8, 1)  # the report's levels; warmup at 8
 REPEATS = 3
+LONG_TOKENS = (32_768, 131_072, 262_144, 524_288, 1_048_000)
+LONG_MAX_MODEL_LEN = 1_048_576
 PORT = 8010
 SERVER_ARGS = [
     "--served-model-name", "qwen4",
@@ -49,6 +54,36 @@ SERVER_ARGS = [
     "--host", "127.0.0.1",
     "--port", str(PORT),
 ]  # fmt: skip
+CACHE_FLAGS = {
+    "bf16": [],
+    "nvfp4": [
+        "--kv-cache-dtype", RECIPE_CACHE["kv_cache_dtype"],
+        "--attention-config.indexer_kv_dtype",
+        RECIPE_CACHE["attention_config"]["indexer_kv_dtype"],
+    ],
+}  # fmt: skip
+
+
+def server_args(cache: str, long: bool) -> list[str]:
+    args = SERVER_ARGS + CACHE_FLAGS[cache]
+    if long:
+        args[args.index("--max-model-len") + 1] = str(LONG_MAX_MODEL_LEN)
+    return args
+
+
+def long_rows(rows: list[dict]) -> list[dict]:
+    """One prompt per length; each starts at another trajectory."""
+    out = []
+    for offset, tokens in enumerate(LONG_TOKENS):
+        ids: list[int] = []
+        index = offset
+        while len(ids) < tokens:
+            ids += rows[index % len(rows)]["prompt"]
+            index += 1
+        out.append(
+            {"id": f"long{tokens}", "prompt": ids[:tokens], "prompt_tokens": tokens}
+        )
+    return out
 
 
 def user_text(prompt: str) -> str:
@@ -155,22 +190,46 @@ async def measure(out: Path, rows: list[dict], token_ids: list[int]) -> dict:
     return summary
 
 
+async def measure_long(out: Path, rows: list[dict], token_ids: list[int]) -> dict:
+    """Median latency per length over three passes, after one warmup pass."""
+    prompts = long_rows(rows)
+    await trial(prompts, 1, token_ids)
+    seconds: dict[int, list[float]] = {tokens: [] for tokens in LONG_TOKENS}
+    for repeat in range(REPEATS):
+        values, _ = await trial(prompts, 1, token_ids)
+        for value in values:
+            seconds[value["prompt_tokens"]].append(value["latency_seconds"])
+        print(f"long repeat {repeat}: {seconds}", flush=True)
+    (out / "long_latencies.json").write_text(json.dumps(seconds) + "\n")
+    return {
+        str(tokens): {
+            "median_seconds": statistics.median(values),
+            "prompt_tokens_per_second": tokens / statistics.median(values),
+        }
+        for tokens, values in seconds.items()
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--model", choices=sorted(CHECKPOINTS), default=MODEL_ID)
+    parser.add_argument("--cache", choices=sorted(CACHE_FLAGS), default="bf16")
+    parser.add_argument("--long", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
 
     import httpx
     from huggingface_hub import snapshot_download
 
-    snapshot = snapshot_download(MODEL_ID, revision=REVISION)
+    revision = CHECKPOINTS[args.model][0]
+    snapshot = snapshot_download(args.model, revision=revision)
     tokenizer = load_reference_tokenizer(Path(snapshot))
     token_ids = [tokenizer.tokenize_segment(v)[0] for v in ("0", "1")]
     rows = agent_rows(tokenizer)
     command = [
         sys.executable, "-m", "vllm.entrypoints.cli.main", "serve", snapshot,
-        *SERVER_ARGS,
+        *server_args(args.cache, args.long),
     ]  # fmt: skip
     log = (args.output / "server.log").open("w")
     started = time.time()
@@ -187,12 +246,14 @@ def main() -> None:
             time.sleep(5)
         startup = time.time() - started
         print(f"server ready after {startup:.0f}s", flush=True)
-        summary = asyncio.run(measure(args.output, rows, token_ids))
+        protocol = measure_long if args.long else measure
+        summary = asyncio.run(protocol(args.output, rows, token_ids))
         prompt_tokens = sum(r["prompt_tokens"] for r in rows)
         qwen_tokens = sum(r["qwen_prompt_tokens"] for r in rows)
         report = {
-            "model": MODEL_ID,
-            "revision": REVISION,
+            "model": args.model,
+            "revision": revision,
+            "cache": args.cache,
             "command": command,
             "startup_seconds": startup,
             "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
