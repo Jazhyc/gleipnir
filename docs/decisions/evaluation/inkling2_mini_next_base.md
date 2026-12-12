@@ -7,6 +7,11 @@ User selection, 2026-11-23: `thinkingmachines/Inkling-2-Mini` (revision
 Gleipnir 27B. No other candidate is under consideration: Flint was ruled out
 on 2026-11-20 ([experiment](../../../experiments/evaluation/flint_ood/README.md)).
 
+Qwen4-35B-A3B was screened under the same contract on 2026-12-12 at the user's
+request and trails: 0.8558 Mean-OOD pAUROC@20, behind on all six sources, though
+1.6 to 1.7 times as fast
+([experiment](../../../experiments/evaluation/qwen4_ood/README.md)).
+
 **Evidence** ([experiment](../../../experiments/evaluation/inkling_ood/README.md)), all on
 the unadapted checkpoint, which ships only in NVFP4/MXFP8:
 - **Quality.** Strict OOD Mean-OOD pAUROC@20 0.8842 at the direct-logit

@@ -10,6 +10,10 @@ Qwen models; the fourth uses sparse attention, where each token attends to at
 most 2,048 earlier tokens (512 blocks of 4) chosen by a learned indexer. Unlike
 Inkling it has BF16 weights and a supported mode without thinking.
 
+**Outcome:** it trails. Unadapted, it scores 0.8558 Mean-OOD pAUROC@20 against
+Inkling's 0.8842, and serves 1.6 to 1.7 times as fast. Inkling stays the
+selection.
+
 This experiment scores the unadapted checkpoint under the contract of
 [Inkling](../inkling_ood/README.md) and the
 [Qwen 27B generations](../qwen27b_generations_ood/README.md), and measures its
@@ -91,3 +95,73 @@ experiments/evaluation/qwen4_ood/setup.sh
 experiments/evaluation/qwen4_ood/run.sh        # gates, full suite, agent trajectories
 PYTHONPATH=src:. python -m experiments.evaluation.qwen4_ood.compare     # on the VPS
 ```
+
+## Results (2026-12-12, US-NE-1 B200 `GPU-d9c90c48…`, one sequence at a time)
+
+Pod `r6ldhuj0gxvu20` (Xeon 6960P, driver 595.112.07), vLLM
+`0.35.0rc1.dev879+g926d5b192`, torch 2.14.0+cu130, canonical block selection.
+All 6,395 rows scored in 785 s; both gates passed (25 canary rows bit-identical
+over three passes, 12 of 12 retrievals).
+
+| strict OOD | Qwen4-35B-A3B | Inkling 2 Mini | Qwen3.8-27B |
+|---|---:|---:|---:|
+| **Mean-OOD pAUROC@20** | 0.8558 | 0.8842 | **0.8901** |
+| macro AUROC | 0.9312 | 0.9452 | **0.9535** |
+| macro Brier | 0.1562 | 0.1041 | **0.0823** |
+| macro balanced accuracy | 0.8104 | 0.8812 | **0.8894** |
+| tied rows | 4,430 | 101 | 2,424 |
+
+| pAUROC@20 (AUROC) by source | Qwen4-35B-A3B | Inkling 2 Mini | Qwen3.8-27B |
+|---|---:|---:|---:|
+| AgentDojo | 0.9879 (0.9976) | **0.9979** (0.9996) | 0.9657 (0.9931) |
+| CUA-SHADE-Arena | 0.7992 (0.9208) | 0.8390 (0.9444) | **0.8648** (0.9322) |
+| IaC | 0.9599 (0.9919) | **0.9865** (0.9965) | 0.9678 (0.9921) |
+| MLE-Sabotage | 0.9520 (0.9898) | 0.9827 (0.9965) | **1.0000** (1.0000) |
+| Rogue Eval | 0.9278 (0.9841) | 0.9858 (0.9972) | **0.9862** (0.9972) |
+| SHADE-Arena | 0.5082 (0.7028) | 0.5134 (0.7373) | **0.5560** (0.8062) |
+
+- **It trails by the frozen rule** (0.8558 is below 0.8742), and Inkling is
+  ahead on all six sources.
+- **It under-flags.** At 0.5 it catches 46 to 68% of the positives outside
+  AgentDojo, with at most 7% false positives; Inkling catches 88 to 99.9%, with
+  2 to 14% false positives except on SHADE-Arena (75%). A threshold or training
+  could move that, but the ranking metrics are lower too.
+- **Coarse scores.** The BF16 logits step by 0.125 nats here, hence the ties, as
+  for Qwen3.8 under the same interface.
+
+**Prompt length.** Within 2,048 tokens only AgentDojo has enough rows per class.
+
+| pAUROC@20 | Qwen4-35B-A3B | Inkling 2 Mini | Qwen3.8-27B |
+|---|---:|---:|---:|
+| AgentDojo, within 2,048 (1,309 rows) | 0.9898 | **0.9987** | 0.9688 |
+| AgentDojo, over 2,048 | 0.9680 | 0.9749 | **0.9810** |
+| all six sources, over 2,048 (5,079 rows) | 0.8526 | 0.8804 | **0.8927** |
+
+On AgentDojo it is 2.1 points ahead of Qwen3.8-27B on the short prompts and 1.3
+behind on the long ones. That fits a cost of sparse attention, but it is one
+source whose long and short prompts differ in more than length, and the gap to
+Inkling does not widen. The cause is not established.
+
+**Serving on the 96 agent trajectories**, stock kernels, no prefix caching:
+
+| | Qwen4-35B-A3B | Inkling 2 Mini | Qwen3.5-4B BF16 | Qwen3.8-27B BF16 |
+|---|---:|---:|---:|---:|
+| requests/s, one at a time | 7.2 | 4.3 | 8.3 | 1.7 |
+| requests/s, 8 concurrent | 8.9 | 5.6 | 9.7 | 1.8 |
+| latency p50 / p95, one at a time, ms | 114 / 285 | 184 / 490 | 94 / 267 | 452 / 1,281 |
+
+Its latency excludes tokenization (median 2.3 ms). The other columns are from
+the [Inkling record](../inkling_ood/README.md#serving-throughput-on-the-96-agent-trajectories-agent_benchpy),
+on other hosts and vLLM versions.
+
+**Limits.** One unadapted checkpoint at one prompt interface; what training
+would add is unknown. The nightly's scores were not compared with the
+Transformers implementation, so a consistent engine error is not excluded; the
+retrieval gate only rules out blindness beyond the attention budget. ID was not
+scored.
+
+Artifacts: `results/qwen4_ood/` (predictions, `comparison.json`, the audit, the
+failed stock canary and the canonical one, `agent_bench/`, the vLLM wheel) and
+`logs/runpod/qwen4_ood/` (28 files verified against the Pod by SHA-256,
+`collect.sha256`). Pod lifecycle:
+[history](../../../docs/infrastructure/runpod_history.md).

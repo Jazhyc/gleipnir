@@ -759,3 +759,13 @@ For the [next image's H100 check](../../experiments/release_serving/README.md#ne
 09:17 UTC and was reachable over SSH about half an hour later. The user then
 asked for a Lambda H100, and it was terminated at 09:54 UTC with nothing run
 on it (`podTerminate`; `myself.pods` empty), about $2.70. No Pod remains.
+
+For the [Qwen4-35B-A3B OOD screen](../../experiments/evaluation/qwen4_ood/README.md)
+(user authorization 2026-12-12, one B200, terminated after collection):
+`r6ldhuj0gxvu20` (`gleipnir-qwen4-ood`, US-NE-1, image `1.2`, machine
+`xqngmgt06h2d`, B200 `GPU-d9c90c48…`, Xeon 6960P, driver 595.112.07, 300 GB
+container disk, no volume, $8.99/hour, snapshot `.runpod/qwen4-ood.json`).
+Created at 16:56 UTC, reachable at 17:16 after a 20-minute image pull, set up by
+17:26 (106 GB of weights in 6.5 minutes), scored 17:36–17:51 after two canaries,
+terminated at 17:55 (`podTerminate`; `myself.pods` empty) after verified
+collection of 28 files; about $8.90. No Pod remains.
