@@ -9,8 +9,8 @@ on 2026-11-20 ([experiment](../../../experiments/evaluation/flint_ood/README.md)
 
 Qwen4-35B-A3B was screened under the same contract on 2026-12-12 at the user's
 request and trails: 0.8558 Mean-OOD pAUROC@20, behind on all six sources, though
-1.6 to 1.7 times as fast
-([experiment](../../../experiments/evaluation/qwen4_ood/README.md)).
+1.6 to 1.7 times as fast; its recommended FP8 setup with a 4-bit KV cache scores
+0.8595 ([experiment](../../../experiments/evaluation/qwen4_ood/README.md)).
 
 **Evidence** ([experiment](../../../experiments/evaluation/inkling_ood/README.md)), all on
 the unadapted checkpoint, which ships only in NVFP4/MXFP8:

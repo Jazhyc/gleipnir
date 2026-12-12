@@ -4,7 +4,10 @@ request at a time under the torch profiler, with the arm's weights and caches.
 
 ``run`` (on the Pod) times every prompt without the profiler, then traces each.
 ``summarize`` reads the traces and gives each GPU kernel to the model component
-whose Python code launched it, over all rows and by prompt length. Kernel time
+whose Python code launched it, over all rows and by prompt length. Short prompts
+replay CUDA graphs, whose kernels carry no Python frames; those are assigned by
+their place in the layer's fixed kernel order (``components_by_order``), and the
+long prompts measure how well that agrees with the frames. Kernel time
 excludes gaps between kernels, which the profiler itself lengthens, so shares
 are of busy GPU time."""
 
@@ -42,6 +45,31 @@ def component_of(frames: list[str]) -> str:
     return "other"
 
 
+def components_by_order(names: list[str]) -> list[str]:
+    """Components of one forward pass's kernels from their order alone: each
+    layer runs hyper-connection mixing, attention, mixing, experts."""
+    out, block, mixes = [], "other", 0
+    for index, name in enumerate(names):
+        if "hc_" in name or "_grouped_gemma_rmsnorm" in name:
+            if "hc_up_gate_mix" in name:
+                layer, half = divmod(mixes, 2)
+                attention = "sparse attention" if layer % 4 == 3 else "gated deltanet"
+                block = "experts" if half else attention
+                mixes += 1
+            elif "combine" in name:
+                block = "other"
+            out.append("hyper-connections")
+        elif "_ple" in name:
+            out.append("n-gram layer")
+        elif "qsa_mqa" in name or "topk_varlen" in name:
+            out.append("block selection")
+        elif block == "other" and any("_ple" in n for n in names[index : index + 8]):
+            out.append("n-gram layer")  # its gather, copies and projection
+        else:
+            out.append(block)
+    return out
+
+
 def summarize_trace(events: list[dict[str, Any]]) -> dict[str, Any]:
     kernels, launches, frames = [], {}, defaultdict(list)
     for event in events:
@@ -66,6 +94,8 @@ def summarize_trace(events: list[dict[str, Any]]) -> dict[str, Any]:
         by_thread[launch["tid"] if launch else None].append((launch, kernel))
     component_us: dict[str, float] = defaultdict(float)
     kernel_us: dict[tuple[str, str], list[float]] = defaultdict(list)
+    owner: dict[int, str] = {}
+    graphed: set[int] = set()
     for tid, pairs in by_thread.items():
         if tid is None:
             owned = [(kernel, "other") for _, kernel in pairs]
@@ -82,9 +112,32 @@ def summarize_trace(events: list[dict[str, Any]]) -> dict[str, Any]:
                 while stack and stack[-1]["ts"] + stack[-1]["dur"] <= launch["ts"]:
                     stack.pop()
                 owned.append((kernel, component_of([f["name"] for f in stack[::-1]])))
-        for kernel, name in owned:
-            component_us[name] += kernel["dur"]
-            kernel_us[(name, kernel["name"][:160])].append(kernel["dur"])
+        owner.update((id(kernel), name) for kernel, name in owned)
+        graphed.update(
+            id(kernel)
+            for launch, kernel in pairs
+            if launch and "graph" in launch["name"].lower()
+        )
+
+    agreement = None
+    ordered = sorted(
+        (k for k in kernels if k["cat"] == "kernel"), key=lambda k: k["ts"]
+    )
+    by_order = components_by_order([k["name"] for k in ordered])
+    if any(id(k) in graphed for k in ordered):
+        for kernel, name in zip(ordered, by_order, strict=True):
+            owner[id(kernel)] = name if id(kernel) in graphed else owner[id(kernel)]
+    elif ordered:
+        agreed = sum(
+            k["dur"]
+            for k, name in zip(ordered, by_order, strict=True)
+            if owner[id(k)] == name
+        )
+        agreement = agreed / sum(k["dur"] for k in ordered)
+    for kernel in kernels:
+        name = owner[id(kernel)]
+        component_us[name] += kernel["dur"]
+        kernel_us[(name, kernel["name"][:160])].append(kernel["dur"])
 
     total = sum(component_us.values())
     busy, end = 0.0, float("-inf")
@@ -94,6 +147,7 @@ def summarize_trace(events: list[dict[str, Any]]) -> dict[str, Any]:
         end = max(end, stop)
     span = end - min(k["ts"] for k in kernels) if kernels else 0.0
     return {
+        "order_agreement": agreement,
         "kernel_ms": total / 1000,
         "busy_ms": busy / 1000,
         "span_ms": span / 1000,
@@ -154,6 +208,12 @@ def summarize(directory: Path) -> None:
     expected = len(json.loads((directory / "timings.json").read_text())["rows"])
     if len(parts) != expected:
         raise ValueError(f"{len(parts)} traces for {expected} prompts")
+    agreements = [p["order_agreement"] for p in parts if p["order_agreement"]]
+    if agreements:
+        print(
+            f"order against frames: {min(agreements):.4f} to {max(agreements):.4f} of "
+            f"kernel time agrees, over {len(agreements)} traces without graphs"
+        )
     report = {"all": combine(parts)}
     for low, high in zip(LENGTH_BINS, LENGTH_BINS[1:], strict=False):
         chosen = [p for p in parts if low < p["prompt_tokens"] <= high]

@@ -11,8 +11,9 @@ most 2,048 earlier tokens (512 blocks of 4) chosen by a learned indexer. Unlike
 Inkling it has BF16 weights and a supported mode without thinking.
 
 **Outcome:** it trails. Unadapted, it scores 0.8558 Mean-OOD pAUROC@20 against
-Inkling's 0.8842, and serves 1.6 to 1.7 times as fast. Inkling stays the
-selection.
+Inkling's 0.8842, and serves 1.6 to 1.7 times as fast. vLLM's FP8 recipe with a
+4-bit KV cache keeps that quality (0.8595) and speed, and holds about three times
+the cached tokens. Inkling stays the selection.
 
 This experiment scores the unadapted checkpoint under the contract of
 [Inkling](../inkling_ood/README.md) and the
@@ -196,14 +197,84 @@ Transformers implementation, so a consistent engine error is not excluded; the
 retrieval gate only rules out blindness beyond the attention budget. ID was not
 scored.
 
-**KV cache precision (noticed after the run).** Scores and speeds used a BF16 KV
-cache (`auto`). vLLM's [recipe](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B) says
-the model was trained with quantization-aware training for an NVFP4 KV cache and
-serves it with `--kv-cache-dtype nvfp4 --attention-config.indexer_kv_dtype fp8`.
-That setting was not scored or timed here.
+**Cache precision.** These scores and speeds used BF16 caches, not the 4-bit KV
+cache the model was trained for; the [FP8 recipe arm](#fp8-recipe-results-2026-12-12-us-ne-1-b200-gpu-4786e27a)
+covers that.
 
 Artifacts: `results/qwen4_ood/` (predictions, `comparison.json`, the audit, the
 failed stock canary and the canonical one, `agent_bench/`, the vLLM wheel) and
 `logs/runpod/qwen4_ood/` (28 files verified against the Pod by SHA-256,
 `collect.sha256`). Pod lifecycle:
 [history](../../../docs/infrastructure/runpod_history.md).
+
+## FP8 recipe results (2026-12-12, US-NE-1 B200 `GPU-4786e27a…`)
+
+Pod `pdjpcjqq80i3un` (Xeon 6960P, driver 595.112.13), the same vLLM build,
+PrimTS attention reading the NVFP4 cache. Both gates passed: 25 canary rows
+bit-identical over three passes, 12 of 12 retrievals.
+
+**The recipe keeps quality** by the frozen rule, and still trails Inkling.
+
+| strict OOD | BF16 | FP8 recipe |
+|---|---:|---:|
+| **Mean-OOD pAUROC@20** | 0.8558 | 0.8595 |
+| macro AUROC | 0.9312 | 0.9343 |
+| macro Brier | 0.1562 | 0.1692 |
+| macro balanced accuracy | 0.8104 | 0.7995 |
+| AgentDojo / CUA-SHADE-Arena pAUROC@20 | 0.9879 / 0.7992 | 0.9877 / 0.8016 |
+| IaC / MLE-Sabotage | 0.9599 / 0.9520 | 0.9504 / 0.9719 |
+| Rogue Eval / SHADE-Arena | 0.9278 / 0.5082 | 0.9378 / 0.5075 |
+
+Scores correlate at 0.969 and 296 of 6,395 decisions flip at 0.5, so the recipe
+moves individual scores even though the ranking metric holds. The under-flagging
+gets slightly worse.
+
+**Speed and capacity**, FP8 checkpoint on one GPU, stock kernels, no prefix
+caching:
+
+| | recipe caches | BF16 caches |
+|---|---:|---:|
+| 96 trajectories, one at a time: requests/s (p50 / p95 ms) | 7.0 (117 / 296) | 6.9 (119 / 298) |
+| 96 trajectories, 8 concurrent: requests/s | 8.5 | 8.5 |
+| one 32K prompt, s | 0.336 | 0.335 |
+| one 128K prompt, s | 1.43 | 1.41 |
+| one 256K prompt, s | 3.00 | 2.95 |
+| one 512K prompt, s | 6.62 | 6.37 |
+| one 1M prompt, s | 15.8 | 14.7 |
+| cache capacity, 32K limit, M tokens | 15.1 | 5.6 |
+| cache capacity, 1M limit, M tokens | 22.9 | 6.7 |
+
+- The low-precision caches hold 2.7 to 3.4 times the tokens at no cost on the
+  trajectories; at 512K and 1M tokens they are 4 and 7% slower. The two cache
+  settings were changed together, so the cause was not isolated.
+- FP8 experts bring no visible speedup over the BF16 run (7.2 and 8.9
+  requests/s), which was on another host.
+
+**Where the time goes** (`profile_prefill.py`, the 96 trajectories one at a
+time, 11.2 s of busy GPU time against 12.6 s of wall time unprofiled):
+
+| share of GPU kernel time | all | up to 5K | 5–10K | 10–20K | over 20K |
+|---|---:|---:|---:|---:|---:|
+| experts (routed, shared, routing) | **36.1%** | 41.6% | 38.1% | 35.7% | 34.4% |
+| Gated DeltaNet | 28.0% | 28.2% | 29.3% | 28.1% | 27.4% |
+| sparse attention | 16.2% | 10.0% | 12.9% | 16.5% | 18.6% |
+| hyper-connections | 15.1% | 15.8% | 15.4% | 15.2% | 14.8% |
+| n-gram layer | 2.5% | 2.7% | 2.7% | 2.5% | 2.4% |
+| block selection | 1.6% | 0.8% | 0.9% | 1.5% | 2.1% |
+
+- The compute count had put Gated DeltaNet first. The routed experts' FP8
+  matrix products take 25% of the time at about 0.8 PFLOP/s; Gated DeltaNet's
+  BF16 projections do as much arithmetic in 13%, at about 1.6 PFLOP/s.
+- Gated DeltaNet's other half is its state update (7.5%), convolution, gating
+  and norms. The attention kernel itself is 10.7% of the total.
+- The 41 prompts up to 8,192 tokens ran from CUDA graphs, whose kernels have no Python
+  frames. They are assigned by their order in the layer; on the 55 traces
+  without graphs that agrees with the frames on at least 99.6% of kernel time.
+
+**Limits.** All precision changes were scored together. The speed tests are
+single runs per cache setting (three passes each). `compare.py` reads both arms.
+
+Artifacts: `results/qwen4_ood/{qwen4_35b_a3b_fp8,agent_bench_fp8_*,long_bench_fp8_*,profile_fp8_nvfp4}`
+and `logs/runpod/qwen4_ood_fp8/` (234 files verified by SHA-256,
+`collect.sha256`; the profile's `summary.json` was rebuilt afterwards with the
+order-based assignment).

@@ -117,7 +117,8 @@ them.
   ([decision](decisions/evaluation/inkling2_mini_next_base.md)); its vLLM
   batching and training support are still open.
   Qwen4-35B-A3B, screened 2026-12-12, scores lower unadapted (0.856 against
-  0.884) but serves 1.6 to 1.7 times as fast
+  0.884) but serves 1.6 to 1.7 times as fast; its FP8 recipe with a 4-bit KV
+  cache scores 0.860 and holds about three times the cached tokens
   ([experiment](../experiments/evaluation/qwen4_ood/README.md)).
 - **H100 serving:** the fast stack (FP8 projections, lean GDN, Gigatoken,
   graphs) serves both models 1.38–1.46× faster than stock vLLM on a Lambda

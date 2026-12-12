@@ -769,3 +769,13 @@ Created at 16:56 UTC, reachable at 17:16 after a 20-minute image pull, set up by
 17:26 (106 GB of weights in 6.5 minutes), scored 17:36–17:51 after two canaries,
 terminated at 17:55 (`podTerminate`; `myself.pods` empty) after verified
 collection of 28 files; about $8.90. No Pod remains.
+
+For its [FP8 recipe arm](../../experiments/evaluation/qwen4_ood/README.md#fp8-recipe-arm-frozen-2026-12-12-before-its-scoring)
+(user authorization 2026-12-12, one B200, terminated after collection):
+`pdjpcjqq80i3un` (`gleipnir-qwen4-fp8`, US-NE-1, image `1.2`, machine
+`hl6nl0vylakn`, B200 `GPU-4786e27a…`, Xeon 6960P, driver 595.112.13, 300 GB
+container disk, no volume, $8.99/hour, snapshot `.runpod/qwen4-fp8.json`).
+Created at 19:19 UTC, reachable by 19:27, set up by 19:34 (57 GB of weights), run
+19:37–20:19 (about three idle minutes before it, when a chained start failed),
+terminated at 20:20 (`podTerminate`; `myself.pods` empty) after verified
+collection of 234 files; about $9.20. No Pod remains.

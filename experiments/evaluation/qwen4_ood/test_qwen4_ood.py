@@ -268,3 +268,18 @@ def test_profile_gives_kernels_to_the_innermost_component():
     assert both["prompt_tokens"] == 12
     assert both["components"]["hyper-connections"]["share"] == pytest.approx(0.4)
     assert both["kernels"][0]["calls"] == 2
+
+
+def test_graph_kernels_are_placed_by_layer_order():
+    from experiments.evaluation.qwen4_ood.profile_prefill import components_by_order
+
+    layer = [
+        "_hc_combine_norm_kernel", "hc_down_silu_kernel", "hc_up_gate_mix_kernel",
+        "nvjet", "_hc_combine_norm_kernel", "hc_down_silu_kernel",
+        "hc_up_gate_mix_kernel", "nvjet", "moe::bmm",
+    ]  # fmt: skip
+    found = components_by_order(["gather", "_ple_ngram_ids_kernel", *(layer * 4)])
+    assert found[:2] == ["n-gram layer"] * 2
+    blocks = [name for name in found[2:] if name != "hyper-connections"]
+    assert blocks[:3] == ["gated deltanet", "experts", "experts"]
+    assert blocks[-3:] == ["sparse attention", "experts", "experts"]
