@@ -78,18 +78,22 @@ run it:
      to about 0.005 per row
      ([check](experiments/release_serving/README.md)).
    - **Prefix caching** stays off, matching the evaluated setup.
-3. **Optimized B200 serving** (fastest; one NVIDIA B200, or a B300). The image
-   quantizes the BF16 checkpoint at load (FP8 attention projections, FP4
-   MLP/GDN, MXFP8 attention). With one request at a time, one B200 scores an
-   agent trajectory of about 10,000 tokens in 48 ms with the 4B (205K prompt
-   tokens/s) and in 192 ms with the 27B (51K). Sending 8 requests at once
-   raises the throughput to 230K and 53K and the latency about ninefold
-   ([measurements](experiments/serving/serving_concurrency/README.md)).
+3. **Optimized serving** (fastest; one NVIDIA B200 or H100). The image
+   quantizes the BF16 checkpoint at load: on a B200, FP8 attention
+   projections, FP4 MLP/GDN and MXFP8 attention; on an H100, FP8 projections
+   (and an FP8 KV cache for the 27B). With one request at a time, one B200
+   scores an agent trajectory of about 10,000 tokens in 48 ms with the 4B
+   (205K prompt tokens/s) and in 192 ms with the 27B (51K). Sending 8
+   requests at once raises the throughput to 230K and 53K and the latency
+   about ninefold ([measurements](experiments/serving/serving_concurrency/README.md)).
+   An H100 scores the same trajectories at 80K (4B) and 15K (27B) tokens/s;
+   it costs less per hour but more per token
+   ([H100 finding](docs/findings/serving/h100_serving_port.md)).
 
    ```bash
    docker run --gpus all -p 8000:8000 \
      -v "$HOME/gleipnir-models:/models" -e GLEIPNIR_MODEL_CACHE=/models \
-     ghcr.io/jazhyc/gleipnir-serve:1.2 4b    # or 27b
+     ghcr.io/jazhyc/gleipnir-serve:1.3 4b    # or 27b
 
    curl -s localhost:8000/v1/monitor/score -H 'Content-Type: application/json' \
      -d '{"model": "monitor", "prompt": "<rendered prompt ending in Prediction:>"}'
@@ -99,7 +103,7 @@ run it:
    - **First start.** The image downloads and verifies the checkpoint (8.8 GB
      or 52 GB) and is ready in about 2 to 5 minutes (4B) or 5 to 8 minutes
      (27B), most of it download. The `/models` mount keeps the download
-     across restarts, after which a start takes about 2 minutes.
+     across restarts, after which a start takes about 1 to 2 minutes.
    - **Since image 1.0** the 4B captures CUDA graphs for prompts of up to
      4,096 tokens and both models tokenize with Gigatoken. Neither changes a
      score at one request at a time; `--recorded-graphs` and
@@ -114,13 +118,32 @@ run it:
      to get SSH beside the server, or `/start.sh` for a shell only. `/tmp`
      is writable by all users, so `apt-get` works, and the layers are zstd
      compressed (15.3 GB), which unpack faster on a first pull.
-   - **Prompts.** At most 262,144 tokens, the checkpoints' native range
-     (`--max-model-len 32768` restores the 0.1 limit). Image 0.1 serves at
-     most 32,768.
+   - **Since image 1.3** prompts may have up to 1,048,576 tokens, the image
+     runs on an H100, and prefix caching serves many sessions better; the
+     image is also smaller (5.8 GB), so it pulls in about a minute. The
+     changes are listed in the
+     [release notes](experiments/release_serving/README.md#image-13-release-notes).
+   - **Prompts.** At most 1,048,576 tokens: the image extends the
+     checkpoints' native 262,144 positions with static YaRN x4. On the H100
+     this moved frozen-ID AUROC by at most 0.0003 for both models; scores
+     shift slightly per row, so recheck a threshold set on earlier images,
+     or pass `--native-rope` for native RoPE (at most 262,144 tokens; on a
+     B200 the scores of image 1.2). Image 0.1 serves at most 32,768.
    - **Prefix caching** is off. Append `--prefix-caching` (e.g. `... 4b
      --prefix-caching`) to rescore a growing session faster; cached scores
      can differ from uncached ones by up to about 0.15, so keep it off for
-     evaluation.
+     evaluation. With it on, the image scores one request at a time and
+     picks the waiting request with the least uncached work next, keeping
+     the waiting sessions' cached prefixes from eviction; on a replay of
+     coding-agent sessions this cut mean latency by 60–94% against arrival
+     order at 16 to 32 concurrent sessions. `--kv-offload-gib auto` adds a
+     host-memory tier that keeps evicted prefixes in RAM (all available
+     memory but 30 GiB)
+     ([scheduling finding](docs/findings/serving/h100_tracelab_scheduling.md)).
+   - **GPUs and drivers.** A driver for CUDA 13; on an H100, driver 580 or
+     later (older drivers can make the 27B's scores drift between starts,
+     and the server warns). The B300 support of image 1.1 is kept but was
+     not rechecked for 1.3.
    - **Mounts.** Do not mount volumes over `/tmp` or `/workspace`, which hold
      the pinned runtime and code; on Runpod, attach volumes elsewhere, for
      example `/models`.

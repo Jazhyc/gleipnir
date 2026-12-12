@@ -98,8 +98,8 @@ checkpoint wraps the language model. `mamba_ssm_dtype` keeps the GDN state
 in FP32, as in the project's runs. Send the same rendered prompt as in the
 Transformers example.
 
-For the highest throughput, on one NVIDIA B200 or B300, use the project's
-optimized serving image `ghcr.io/jazhyc/gleipnir-serve:1.2`, which loads this
+For the highest throughput, on one NVIDIA B200 or H100, use the project's
+optimized serving image `ghcr.io/jazhyc/gleipnir-serve:1.3`, which loads this
 checkpoint and quantizes it at load time; see "Optimized serving image" in the
 [main model card](https://huggingface.co/Jazhyc/Gleipnir-4B-LoRA).
 
@@ -119,6 +119,8 @@ optimized serving image does not run on that GPU.
 
 ## Changelog
 
+- **Card update (2026-12).** Points to serving image 1.3 (B200 or H100);
+  files unchanged.
 - **v1.0.** Card updated for the technical report; the files are those of
   v0.4.
 - **v0.4 (2026-10-20).** First release: the v0.3 adapter merged into

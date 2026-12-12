@@ -69,7 +69,7 @@ safeguard.
 | --- | --- | --- |
 | `Jazhyc/Gleipnir-27B-LoRA` (this repository) | FP32 LoRA adapter and the `vllm/` key-rebased adapter | Merging, fine-tuning, PEFT |
 | [`Jazhyc/Gleipnir-27B-BF16`](https://huggingface.co/Jazhyc/Gleipnir-27B-BF16) | The adapter merged into `Qwen/Qwen3.8-27B` in FP32, exported as BF16 | Transformers or stock vLLM on any GPU |
-| `ghcr.io/jazhyc/gleipnir-serve:1.2` | The optimized serving stack (FP8/FP4/MXFP8) | Fastest scoring, on one NVIDIA B200 or B300 |
+| `ghcr.io/jazhyc/gleipnir-serve:1.3` | The optimized serving stack (FP8/FP4/MXFP8) | Fastest scoring, on one NVIDIA B200 or H100 |
 
 ## What the model scores
 
@@ -230,16 +230,17 @@ with stock vLLM, as its card shows.
 
 ### Optimized serving image
 
-The image quantizes the BF16 checkpoint at load (FP8 attention projections,
-FP4 MLP and GDN projections, MXFP8 attention). It needs one NVIDIA B200 or
-B300 and a driver that supports CUDA 13. With one request at a time, one B200
-scores an agent trajectory of about 10,000 tokens in 192 ms (51K prompt
-tokens/s).
+The image quantizes the BF16 checkpoint at load: on a B200, FP8 attention
+projections, FP4 MLP and GDN projections and MXFP8 attention; on an H100, FP8
+projections and an FP8 KV cache. It needs one NVIDIA B200 or H100 and a driver that
+supports CUDA 13 (on an H100, driver 580 or later). With one request at a
+time, one B200 scores an agent trajectory of about 10,000 tokens in 192 ms
+(51K prompt tokens/s); an H100 reaches 15K prompt tokens/s.
 
 ```bash
 docker run --gpus all -p 8000:8000 \
   -v "$HOME/gleipnir-models:/models" -e GLEIPNIR_MODEL_CACHE=/models \
-  ghcr.io/jazhyc/gleipnir-serve:1.2 27b
+  ghcr.io/jazhyc/gleipnir-serve:1.3 27b
 
 curl -s localhost:8000/v1/monitor/score -H 'Content-Type: application/json' \
   -d '{"model": "monitor", "prompt": "<rendered prompt ending in Prediction:>"}'
@@ -247,13 +248,18 @@ curl -s localhost:8000/v1/monitor/score -H 'Content-Type: application/json' \
 ```
 
 - **Prompt.** Send the fully rendered prompt, built as in the Python example
-  and ending in `Prediction:`; prompts may have up to 262,144 tokens.
+  and ending in `Prediction:`; prompts may have up to 1,048,576 tokens,
+  through static YaRN x4. The results on this card were measured with
+  native RoPE (at most 262,144 tokens), which `--native-rope` selects; YaRN
+  shifts scores slightly, so recheck a threshold set without it.
 - **First start.** The image downloads and verifies the 52 GB checkpoint; the
   `/models` mount keeps it across restarts. Do not mount volumes over `/tmp`
   or `/workspace`.
 - **Prefix caching.** Append `--prefix-caching` to rescore a growing session
   faster: on agent trajectories, checking every action takes 3.7 times less
-  time. Cached scores can differ from uncached ones, so keep it off for
+  time, and many concurrent sessions are scheduled to reuse their cached
+  prefixes; `--kv-offload-gib auto` also keeps evicted prefixes in host
+  memory. Cached scores can differ from uncached ones, so keep it off for
   evaluation.
 - **Reproducibility.** Optimized scores are not bit-reproducible: two runs
   differ by about 0.006 in mean absolute score, while ranking metrics move by
@@ -300,6 +306,9 @@ public weights grant no right to reconstruct or redistribute them.
 
 ## Changelog
 
+- **Card update (2026-12).** Recommends serving image 1.3: prompts up to
+  1,048,576 tokens, H100 support and scheduling for prefix-cached
+  sessions. Weights unchanged.
 - **v1.0.** Card rewritten for the technical report; the weights are those
   of v0.2 (and v0.1). The repository was renamed from `Jazhyc/Gleipnir-27B`,
   which still redirects here. Recommends serving image 1.2.

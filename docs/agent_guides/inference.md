@@ -57,9 +57,15 @@ repeat scoring only when measuring serving variability or changing its recipe.
 
 ## Released optimized serving image
 
-`ghcr.io/jazhyc/gleipnir-serve:1.2` (digest `f3a0503f…`) serves the released
-Gleipnir 4B v0.4 and 27B v0.2 through their validated optimized stacks on one
-B200, at up to 262,144 tokens, with opt-in `--prefix-caching`. It is `0.2`
+`ghcr.io/jazhyc/gleipnir-serve:1.3` (digest `aabbf2a8…`, from `1.3-rc7`)
+serves the released Gleipnir 4B v0.4 and 27B v0.2 on one B200 or H100, at up
+to 1,048,576 tokens (static YaRN x4; `--native-rope` for 262,144), with
+opt-in `--prefix-caching` under the `protect` scheduler and an optional
+host-memory KV tier (`--kv-offload-gib`). Its
+[release notes](../../experiments/release_serving/README.md#image-13-release-notes)
+list the changes from `1.2` (`f3a0503f…`), which is described next. `1.2`
+serves through the validated optimized stacks on one B200, at up to 262,144
+tokens. It is `0.2`
 (`ba602599…`) plus larger 4B CUDA graphs (up to 4,096 tokens, scores
 unchanged at one request at a time) and an effective Gigatoken tokenizer
 (both since `1.0`, `d85c1ffd…`; `--recorded-graphs` and
@@ -70,7 +76,7 @@ given; with `PUBLIC_KEY` set, SSH starts beside the server), makes `/tmp` mode
 1777, and ships zstd layers (15.3 GB, byte-identical files); serving is
 `1.1`'s (`272f4a4d…`). See `experiments/release_serving/README.md`. `0.1`
 (`15673c65…`) is the earlier 32K image. It is a frozen snapshot of the
-recorded runs' command, environment, receipts and runtimes. Use it to score released models on a B200 without
+recorded runs' command, environment, receipts and runtimes. Use the image to score released models without
 restoring the volume stack:
 
 - **Launching on Runpod.**
@@ -78,9 +84,10 @@ restoring the volume stack:
     `/tmp`; the image keeps its repository at `/workspace/gleipnir` and its
     runtimes under `/tmp`.
   - Runpod's REST API is gone (2026-11-19) and GraphQL cannot override the
-    entrypoint. With `1.2`, set the start command to `/start.sh` for a shell
+    entrypoint. Since `1.2`, set the start command to `/start.sh` for a shell
     only, or to `4b`/`27b` to serve with SSH beside it (`PUBLIC_KEY` set).
-  - In a shell, serve with `/opt/nvidia/nvidia_entrypoint.sh /opt/gleipnir-release/entrypoint.sh {4b|27b} --port 8000`.
+  - In a `1.3` shell, serve with `/opt/gleipnir-release/entrypoint.sh {4b|27b} --port 8000`
+    (`1.2`: prefix it with `/opt/nvidia/nvidia_entrypoint.sh`).
     It fetches `Jazhyc/Gleipnir-*-BF16@<version>`, verifies the hashes in
     `experiments/release_serving/targets.py`, and replays the recorded
     server command (`experiments/release_serving/serve.py`).
@@ -93,7 +100,11 @@ restoring the volume stack:
   or stack changes still go through the volume stack, merged parity and the
   serving decision above.
 - **Rebuilding.** Follow the procedure in
-  `experiments/release_serving/README.md`:
+  `experiments/release_serving/README.md`. Since `1.3`, build
+  `image/slim/Dockerfile` from `1.2`'s trees with Docker on a GPU host,
+  capture each GPU's caches with `capture_caches.sh` (file entries only;
+  B200 caches through `pod_capture_caches.sh` on a Pod), and validate on
+  fresh machines. Through `1.2`:
   - restore on an EU-RO-1 Pod with the volume;
   - remerge with byte identity;
   - trace, build with `crane`;

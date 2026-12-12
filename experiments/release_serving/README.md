@@ -14,10 +14,11 @@ These are packaging releases: the weights are unchanged.
 - **No pre-quantized repo.** The optimized stack quantizes the BF16
   checkpoint online at load: NVFP4 MLP/GDN, FP8 attention projections and
   MXFP8 attention.
-- **Serving image** `ghcr.io/jazhyc/gleipnir-serve` (image version 1.0;
-  0.2 lacks the larger 4B graphs and tokenizes with Transformers, 0.1 is
-  the earlier 32K build). It
-  is a frozen snapshot of the validated stack, not a redesign. It contains:
+- **Serving image** `ghcr.io/jazhyc/gleipnir-serve` (current version 1.3,
+  see its [release notes](#image-13-release-notes); 0.2 lacks the larger 4B
+  graphs and tokenizes with Transformers, 0.1 is the earlier 32K build).
+  Through 1.2 it was a frozen snapshot of the validated stack, not a
+  redesign. It contains:
   - both serving runtimes and the native FA4, MXFP8 and Triton trees;
   - the receipts the integrity checks bind;
   - the small native kernel caches (FlashInfer, cuDNN frontend, CuTe DSL;
@@ -452,6 +453,54 @@ The 27B was checked on ID only, to fit the cluster time limit. The servers
 were ready after 230 s (4B) and 150 s (27B), downloads included. The
 cluster's default `.venv` (vLLM 0.24) returned NaN logits with this recipe
 (job 33132534).
+
+## Image 1.3 release notes
+
+`ghcr.io/jazhyc/gleipnir-serve:1.3`, to be tagged from `1.3-rc7` (digest
+`aabbf2a8…`, 5.81 GB) on the user's go-ahead. The weights are unchanged (4B
+v0.4, 27B v0.2). The changes, decided 2026-12-09 to 2026-12-12:
+
+- **Million-token prompts.** Both models serve static YaRN x4 to 1,048,576
+  tokens by default; `--native-rope` keeps native RoPE (at most 262,144,
+  and on a B200 the scores of 1.2). On the H100, YaRN moved no frozen-ID
+  AUROC by more than 0.0003 and 4B OOD AUROC by 0.002; per-row scores move
+  slightly (H100 row MAE 0.013–0.018; on the B200's 248 synthetic check
+  prompts 0.05 for the 4B and 0.07 for the 27B, with no frozen-ID rescoring
+  there, by user decision), so a threshold set on earlier scores is worth
+  rechecking. A 1M-token prompt scores in about 34 s (4B) and 115 s (27B)
+  on a B200.
+- **H100 support.** On an H100 the image serves the H100 stack (FP8
+  projections, lean GDN, Gigatoken, CUDA graphs; the 27B with an FP8 KV
+  cache and torch's rowwise FP8 GEMM): 80K (4B) and 15K (27B) prompt
+  tokens/s on the agent trajectories one at a time, 1.38–1.46× stock vLLM,
+  and more per token than a B200 ([finding](../../docs/findings/serving/h100_serving_port.md)).
+  It needs driver 580 or later and warns below it
+  ([finding](../../docs/findings/serving/h100_fp8_warm_start_race.md#driver-dependence)).
+- **Scheduling with prefix caching.** With `--prefix-caching` the image
+  scores one request at a time with the `protect` scheduler: the waiting
+  request with the least uncached work goes next, and waiting sessions'
+  cached blocks are kept from eviction. `--scheduler calibrated` drops the
+  protection and `fcfs` restores arrival order. On TraceLab coding-agent
+  sessions on an H100, the cheapest-first order cut mean latency 60–94%
+  against arrival order at 16–32 sessions, and the protection a further 13%
+  at 32 (42% with the host tier) ([finding](../../docs/findings/serving/h100_tracelab_scheduling.md)).
+- **Host-memory KV tier.** `--kv-offload-gib N` (or `auto`: available
+  memory, respecting a container's limit, minus 30 GiB) keeps evicted
+  prefix-cache blocks in pinned host memory and reloads them instead of
+  recomputing. It needs `--prefix-caching` and refuses a tier larger than
+  the memory available; reloaded scores matched GPU-cached ones exactly in
+  the checks.
+- **Smaller, faster image.** NVIDIA's CUDA 13 base with 1.2's runtimes
+  pruned (5.81 GB compressed, from 15.3 GB) and compile caches captured on
+  each GPU, so warm starts skip compilation: ready in about 1 to 2 minutes
+  once the weights are cached. `tini` reaps the server's children; `/tmp` is
+  mode 1777.
+- **Unchanged.** The B200 kernels and receipts, the API, and prefix caching
+  off by default. The B300 path from 1.1 is kept but was not rechecked.
+
+Validation: the [H100 checks](#next-image-h100-validation-frozen-2026-12-10-before-its-run)
+and the [B200 checks](#next-image-b200-validation-frozen-2026-12-12-before-its-run),
+ending with fresh-machine runs of `1.3-rc7` on both GPUs.
 
 ## Next image: H100 validation (frozen 2026-12-10, before its run)
 
