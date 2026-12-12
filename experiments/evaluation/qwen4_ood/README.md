@@ -101,6 +101,10 @@ cache it says the model was trained for:
   prompts of 32K, 128K, 256K, 512K and 1M tokens (joined trajectories, three
   passes after a warmup). FlashInfer autotuning stays on, as in the BF16 run;
   the recipe turns it off only to start faster. Prefix caching stays off.
+- **Profile.** Last, the 96 agent trajectories one at a time under the torch
+  profiler with the recipe's setup (`profile_prefill.py`), to see which
+  component takes the time, overall and by prompt length. Compute counted from layer shapes suggests Gated
+  DeltaNet (35%), then the routed experts (33%).
 - **Contract.** [`qwen4_35b_a3b_fp8.json`](qwen4_35b_a3b_fp8.json).
 - **Compute.** User authorization 2026-12-12: one Runpod B200, terminated after
   collection.

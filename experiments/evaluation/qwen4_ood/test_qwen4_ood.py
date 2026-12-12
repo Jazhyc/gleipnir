@@ -221,3 +221,50 @@ def test_patch_runs_before_the_stock_kernels():
     assert patched.index("canonical_topk(") < patched.index(module.ANCHOR)
     with pytest.raises(ValueError):
         module.patched_source("def _topk():\n")
+
+
+def test_profile_gives_kernels_to_the_innermost_component():
+    from experiments.evaluation.qwen4_ood.profile_prefill import (
+        combine,
+        summarize_trace,
+    )
+
+    def event(cat, name, ts, dur, tid=1, correlation=None):
+        args = {} if correlation is None else {"correlation": correlation}
+        return {
+            "ph": "X", "cat": cat, "name": name, "ts": ts, "dur": dur, "tid": tid,
+            "args": args,
+        }  # fmt: skip
+
+    report = summarize_trace(
+        [
+            event("python_function", "nn.Module: Qwen4ExpDecoderLayer_3", 0, 100),
+            event("python_function", "nn.Module: Qwen4ExpQSAAttention_0", 10, 40),
+            event("python_function", "nvidia/qsa_indexer.py(270): select", 12, 8),
+            event("python_function", "nn.Module: GatedResidual_1", 60, 20),
+            event("cuda_runtime", "cudaLaunchKernel", 15, 1, correlation=1),
+            event("cuda_runtime", "cudaLaunchKernel", 30, 1, correlation=2),
+            event("cuda_runtime", "cudaLaunchKernel", 70, 1, correlation=3),
+            event("cuda_runtime", "cudaLaunchKernel", 90, 1, correlation=4),
+            event("kernel", "topk", 200, 10, tid=7, correlation=1),
+            event("kernel", "attend", 210, 30, tid=7, correlation=2),
+            event("kernel", "mix", 250, 40, tid=7, correlation=3),
+            event("kernel", "add", 290, 20, tid=7, correlation=4),
+        ]
+    )
+    shares = {name: part["ms"] * 1000 for name, part in report["components"].items()}
+    assert shares == pytest.approx(
+        {
+            "hyper-connections": 40,
+            "sparse attention": 30,
+            "other": 20,
+            "block selection": 10,
+        }
+    )
+    assert report["busy_ms"] == pytest.approx(0.1)
+    assert report["span_ms"] == pytest.approx(0.11)
+
+    both = combine([{"prompt_tokens": 5, **report}, {"prompt_tokens": 7, **report}])
+    assert both["prompt_tokens"] == 12
+    assert both["components"]["hyper-connections"]["share"] == pytest.approx(0.4)
+    assert both["kernels"][0]["calls"] == 2

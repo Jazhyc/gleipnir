@@ -38,5 +38,9 @@ else
     bench agent_bench_fp8_$cache --model Qwen/Qwen4-35B-A3B-FP8 --cache $cache
     bench long_bench_fp8_$cache --model Qwen/Qwen4-35B-A3B-FP8 --cache $cache --long
   done
+  P=results/qwen4_ood/profile_fp8_nvfp4
+  $PY -m experiments.evaluation.qwen4_ood.profile_prefill run --config $E/$NAME.json --output $P > $L/profile.log 2>&1
+  $PY -m experiments.evaluation.qwen4_ood.profile_prefill summarize --output $P > $L/profile_summary.txt 2>&1
+  echo "profile done $(date -Is)"
 fi
 echo "ALL_DONE $(date -Is)"
