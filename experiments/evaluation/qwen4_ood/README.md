@@ -162,6 +162,12 @@ Transformers implementation, so a consistent engine error is not excluded; the
 retrieval gate only rules out blindness beyond the attention budget. ID was not
 scored.
 
+**KV cache precision (noticed after the run).** Scores and speeds used a BF16 KV
+cache (`auto`). vLLM's [recipe](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B) says
+the model was trained with quantization-aware training for an NVFP4 KV cache and
+serves it with `--kv-cache-dtype nvfp4 --attention-config.indexer_kv_dtype fp8`.
+That setting was not scored or timed here.
+
 Artifacts: `results/qwen4_ood/` (predictions, `comparison.json`, the audit, the
 failed stock canary and the canonical one, `agent_bench/`, the vLLM wheel) and
 `logs/runpod/qwen4_ood/` (28 files verified against the Pod by SHA-256,
