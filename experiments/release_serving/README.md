@@ -773,6 +773,60 @@ well under rc6's cold time) and on a fresh Lambda H100 (pull, both models'
 default smoke, H100 caches hit). A failing case is debugged on the Pod, then
 recorded with its fix; B300 is not validated for the new options.
 
+**Run (2026-12-12, user request).** Every case passed on `1.3-rc7`.
+- **rc6** (`gleipnir-serve:1.3-rc6`, `ff7fec67` baked in, digest
+  `0459d50e…`, zstd, pushed; campaign `rc6-h100`, us-southeast-1, driver
+  580.105.08): built with `h100cache05`'s `caches.tar`; `h100rc51` 6 of 6;
+  `h100warm03` two starts per model skipped compilation (torch.compile 0.4 s
+  4B, 0.9 s 27B) with rc5's scores. Instance terminated after the push.
+- **B200 Pod** `qvm9jjei2p1a9b` (US-NE-1, $8.99/h, `GPU-894b3998…`, driver
+  595.112.13, 377 GB memory limit, no volume), started from rc6 with
+  `/start.sh`: SSH came up. Three slim-image defects showed up:
+  - FlashInfer's B200 modules (FP4 quantization, sampling, FMHA) rebuilt at
+    startup and failed: the slim base lacks the cuRAND and NVTX headers
+    their recorded dependencies name, and its gcc headers are newer than
+    1.2's objects (`b200cache01_failed_headers`). Touching the objects only
+    invalidated ninja's stored dependencies.
+  - `/tmp` was 775 and `/root` 775 (`apt-get` failed): `capture_caches.sh`
+    put directory entries in `caches.tar`, which reset their modes.
+  - 1.2's B200 compile caches no longer hit (native starts compiled for 15
+    s, 4B, and 20 s, 27B).
+  With `libcurand-dev-13-0` and `cuda-nvtx-13-0` installed in the Pod, the
+  modules rebuilt once and `pod_capture_caches.sh` ran the six
+  configurations (`b200cache01`, every smoke passed).
+- **`b200val01`** (frozen cases, same Pod): 10 of 10. Native RoPE: 0 of 248
+  identity scores differ from image 1.0's B200 rows, for both models, with
+  the rebuilt modules. YaRN to 1,048,576: 200K / 512K / 1M scored in 8.8 /
+  9.5 / 33.6 s (4B) and 7.2 / 33.4 / 115 s (27B). `protect` reordered the
+  burst (3–5 orderings, one at a time, `PoolingPrefillScheduler`); `auto`
+  chose 320 GiB (4B) and 291 GiB (27B) from the Pod's cgroup limit, both in
+  huge pages, populated in 13.4 / 7.1 s, and the host reload matched the
+  GPU-cached score exactly. On the synthetic identity prompts YaRN moved the
+  B200 scores by MAE 0.049 (4B, 33 of 248 flip at 0.5) and 0.073 (27B, 64
+  flips) against native; not comparable with the H100's frozen-ID deltas
+  (other prompts), and within reach of the earlier B200 27B leaderboard
+  range (0.011–0.053). No gate (user decision above).
+- **rc7** (`gleipnir-serve:1.3-rc7`, digest `aabbf2a8…`, 5.81 GB,
+  pushed): rc6 plus three layers by `crane append`, file entries only
+  (SHA-256 in `b200cache01/`): the two files changed since rc6
+  (`39e5f767`: the Dockerfile adds the two packages, `capture_caches.sh`
+  writes file entries only), the two packages with their dpkg records and
+  `/tmp` 1777 and `/root` 700 (`packages.tar`, 136 MB), and every cache file
+  written on the Pod since the first capture began (`caches_all.tar`, 558
+  MB; the first attempt's compile caches predate `b200cache01`'s marker).
+- **Fresh checks of rc7.** B200 Pod `4ato6aq5k9y93r` (no volume; Runpod
+  placed it on the same host and GPU, so the pull may have been warm):
+  `/tmp` 1777, `apt-get update` without `TMPDIR`; `b200fresh01` 6 of 6
+  (native, default, `protect` per model), torch.compile 0.9–1.4 s, no ninja
+  build, native identity equal to 1.0's rows and YaRN identity equal to
+  `b200val01`'s (0 of 248, both models). Lambda H100 without a filesystem
+  (campaign `fresh-h100`, us-southeast-1, driver 580.105.08): pulled in 62 s;
+  `h100fresh01` served both models through the entrypoint (weights
+  downloaded and verified), default and prefix-cached, ready in 78 / 59 s
+  (4B) and 113 / 81 s (27B), torch.compile 0.4 / 0.9 s, scores equal to the
+  H100 references, scheduler receipts `protect`. Both terminated after the
+  results were copied to the Storage Box.
+
 ## Deferred image features
 
 - **Optional persistent compile-cache mount**, mirroring

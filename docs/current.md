@@ -160,9 +160,12 @@ them.
   and the server warns below 580
   ([finding](findings/serving/h100_fp8_warm_start_race.md#driver-dependence)).
   `1.3-rc5` (`protect` as the prefix-caching default, not pushed) passed
-  every H100 check on driver 580, with six identical warm restarts per model;
-  it is saved on the `gleipnir-h100` filesystem. Before 1.3: the B200
-  validation, then the push.
+  every H100 check on driver 580, with six identical warm restarts per model.
+  The B200 path gained YaRN, `protect` and the host tier (user, 2026-12-12);
+  `1.3-rc7` (pushed as a candidate) passed the B200 checks and fresh-machine
+  checks on a B200 and an H100
+  ([run](../experiments/release_serving/README.md#next-image-b200-validation-frozen-2026-12-12-before-its-run)).
+  Before 1.3: the release docs, then tagging rc7 as `1.3` (user go-ahead).
 - Build a new `gleipnir-serve` image from the promoted stack.
 - Released adapters never adapted the Gated DeltaNet projections. Include them,
   or ablate them, in future training.
