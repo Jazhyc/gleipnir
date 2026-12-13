@@ -28,3 +28,4 @@ Training throughput, kernels, precision and compilation on B200. Add new experim
 | [`monitoring_sequence_packing`](monitoring_sequence_packing/) | Independent monitoring sequences in packed Qwen3.5 training |
 | [`monitoring_training_throughput`](monitoring_training_throughput/) | Monitoring-training throughput screen |
 | [`qwen38_27b_training_speed`](qwen38_27b_training_speed/) | Qwen3.8-27B training speed on the ten-update benchmark |
+| [`qwen4_training_bringup`](qwen4_training_bringup/) | Qwen4-35B-A3B packed LoRA training on CPU, before GPU validation |

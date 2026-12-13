@@ -46,6 +46,29 @@ def record_packing_canary(
             output.write_text(json.dumps(metadata, indent=2, allow_nan=False) + "\n")
 
 
+def validate_packed_losses(training: Mapping[str, Any]) -> None:
+    """Packing supports only per-example binary LM-head losses."""
+    if (
+        any(
+            training.get(key, 0)
+            for key in [
+                "completion_loss_weight",
+                "pairwise_loss_weight",
+                "mil_loss_weight",
+                "prefix_loss_weight",
+                "ordinal_soft_loss_weight",
+            ]
+        )
+        or training.get("decision_head_mode", "token_logits") != "token_logits"
+    ):
+        raise ValueError("ordinary packing supports per-example binary LM-head losses")
+    if training.get("aux_loss_weight", 0) and (
+        training.get("last_layer_trim", False) or not training.get("soft_loss_weight")
+    ):
+        # The trim computes the last layer only at decision positions.
+        raise ValueError("auxiliary continuation KL needs untrimmed soft packing")
+
+
 def validate_packed_training_config(student: Mapping[str, Any]) -> bool:
     """Reject unsupported ordinary packing before loading the model."""
     training = student["training"]
@@ -63,8 +86,17 @@ def validate_packed_training_config(student: Mapping[str, Any]) -> bool:
     enabled = training.get("sequence_packing", False)
     if type(enabled) is not bool:
         raise ValueError("sequence_packing must be boolean")
+    from gleipnir.training.backends import qwen4
+
+    recipe = qwen4.packing_recipe(training)
     if not enabled:
+        if recipe != qwen4.DEFAULT_PACKING_RECIPE:
+            raise ValueError("a packing recipe requires sequence_packing")
         return False
+    if recipe == qwen4.PACKING_RECIPE:
+        validate_packed_losses(training)
+        validate_learning_tolerance(training.get("packing_learning_gradient_tolerance"))
+        return qwen4.validate_packed_config(student)
     quantization = student.get("quantization", {})
     fp4_mlp_lora = validate_fp4_mlp_lora_config(student)
     compile_policy = training.get("selective_torch_compile_policy")
@@ -88,25 +120,7 @@ def validate_packed_training_config(student: Mapping[str, Any]) -> bool:
         and student.get("lora", {}).get("dropout") == 0
     ):
         raise ValueError("ordinary packing requires the verified BF16 FlashQLA recipe")
-    if (
-        any(
-            training.get(key, 0)
-            for key in [
-                "completion_loss_weight",
-                "pairwise_loss_weight",
-                "mil_loss_weight",
-                "prefix_loss_weight",
-                "ordinal_soft_loss_weight",
-            ]
-        )
-        or training.get("decision_head_mode", "token_logits") != "token_logits"
-    ):
-        raise ValueError("ordinary packing supports per-example binary LM-head losses")
-    if training.get("aux_loss_weight", 0) and (
-        training.get("last_layer_trim", False) or not training.get("soft_loss_weight")
-    ):
-        # The trim computes the last layer only at decision positions.
-        raise ValueError("auxiliary continuation KL needs untrimmed soft packing")
+    validate_packed_losses(training)
     validate_compile_cache_limit(training.get("packing_compile_cache_limit", 64))
     tolerance = training.get("packing_learning_gradient_tolerance")
     validate_learning_tolerance(tolerance)
@@ -193,6 +207,14 @@ def packed_training_runtime(student: Mapping[str, Any]) -> Iterator[dict[str, An
     metadata: dict[str, Any] = {"enabled": enabled}
     if not enabled:
         yield metadata
+        return
+    from gleipnir.training.backends import qwen4
+
+    if qwen4.packing_recipe(student["training"]) == qwen4.PACKING_RECIPE:
+        # No segmented router or compiler patches: see backends/qwen4.py.
+        with qwen4.packing_runtime(student) as qwen4_metadata:
+            metadata.update(qwen4_metadata)
+            yield metadata
         return
     from torch._inductor import config as inductor_config
 

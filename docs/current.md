@@ -118,8 +118,10 @@ them.
   replacing Inkling 2 Mini for its upgrade path and long contexts. Unadapted it
   scores 0.860 in its FP8 recipe with a 4-bit KV cache (Inkling 0.884) and
   serves about 1.6 times as fast
-  ([experiment](../experiments/evaluation/qwen4_ood/README.md)). Training it is
-  untested.
+  ([experiment](../experiments/evaluation/qwen4_ood/README.md)). The trainer
+  supports it through an opt-in recipe, checked only on CPU
+  ([bring-up](../experiments/systems/qwen4_training_bringup/README.md)); GPU
+  training waits for funding.
 - **H100 serving:** the fast stack (FP8 projections, lean GDN, Gigatoken,
   graphs) serves both models 1.38–1.46× faster than stock vLLM on a Lambda
   H100 with negligible quality change; FP8 attention does not help

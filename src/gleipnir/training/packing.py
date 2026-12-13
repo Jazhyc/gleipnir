@@ -448,7 +448,14 @@ def _forward_packed_selected(
 ) -> tuple[torch.Tensor, Any]:
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
-    if not getattr(
+    from gleipnir.training.backends import qwen4
+
+    sparse_attention = qwen4.is_qwen4(model)
+    if sparse_attention:
+        # Qwen 4 builds its packed sparse-attention selection from cu_seq_lens.
+        if not qwen4.packing_active():
+            raise ValueError("Qwen 4 packed readout requires the Qwen 4 runtime")
+    elif not getattr(
         ALL_ATTENTION_FUNCTIONS["sdpa"], "_gleipnir_packed_boundaries", False
     ):
         raise ValueError("packed readout requires the isolated SDPA router")
@@ -456,7 +463,8 @@ def _forward_packed_selected(
     if input_ids.shape != (1, layout.total_tokens):
         raise ValueError("packed input shape disagrees with sequence lengths")
     kwargs = layout.kernel_kwargs(input_ids.device)
-    kwargs["attention_mask"] = {"full_attention": None, "linear_attention": None}
+    if not sparse_attention:
+        kwargs["attention_mask"] = {"full_attention": None, "linear_attention": None}
     kwargs["logits_to_keep"] = keep
     if inputs_embeds is None:
         kwargs["input_ids"] = input_ids

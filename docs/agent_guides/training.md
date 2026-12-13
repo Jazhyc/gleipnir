@@ -108,3 +108,12 @@ checkpointing of all GDN layers and attention layers 3, 19, 35 and 51, with
 the other 12 attention layers stored. See the
 [27B decision](../decisions/systems/qwen38_27b_b200_training_default.md), including
 what the first 27B campaign must still validate.
+
+## Qwen4-35B-A3B training
+
+Qwen 4 trains only with `packing_recipe: qwen4_transformers_qsa`, in a separate
+environment (Transformers ≥ 5.26, PEFT ≥ 0.22; `uv.lock` keeps the frozen
+recipes' pins). The [bring-up record](../../experiments/systems/qwen4_training_bringup/README.md)
+lists what the recipe refuses, the expert-rank budget and the GPU checks still
+owed. Adapt the Gated DeltaNet projections and give the routed experts their own
+`expert_rank`; never adapt the indexer.

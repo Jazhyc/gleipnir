@@ -137,6 +137,8 @@ def training_command(job: dict[str, Any]) -> list[str]:
         "native_fp4_mlp_parity_policy",
         "native_fp4_sdpa_composite_authority",
         "systems_adapter_scratch",
+        "packing_recipe",
+        "experts_implementation",
     ):
         if key in job:
             value = job[key]
@@ -188,6 +190,14 @@ def training_command(job: dict[str, Any]) -> list[str]:
         command.append(f"student.model={model}")
     if model_revision := job.get("model_revision"):
         command.append(f"student.model_revision={model_revision}")
+    if tokenizer_loader := job.get("tokenizer_loader"):
+        command.append(f"++student.tokenizer_loader={tokenizer_loader}")
+    if "lora_expert_rank" in job:
+        command.append(f"++student.lora.expert_rank={int(job['lora_expert_rank'])}")
+    for key in ("lora_target_modules", "lora_target_parameters"):
+        if key in job:
+            names = ",".join(str(name) for name in job[key])
+            command.append(f"++student.lora.{key.removeprefix('lora_')}=[{names}]")
     if hydra_log_dir := job.get("hydra_log_dir"):
         command.append(f"hydra.run.dir={hydra_log_dir}/{job['job_name']}")
     selection = job.get("selection_manifest")

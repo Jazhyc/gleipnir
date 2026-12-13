@@ -1,0 +1,362 @@
+"""Qwen 4 packed LoRA training: recipe gates, packed parity, experts and prompt ids.
+
+Model checks need a Transformers release with Qwen 4 (5.26 or later) and skip
+otherwise; the CPU bring-up environment is described in
+``experiments/systems/qwen4_training_bringup/README.md``.
+"""
+
+import copy
+import hashlib
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from experiments.training.deception_distillation.train_student_sft import (
+    tokenize_record,
+)
+from gleipnir.campaigns.training_command import training_command
+from gleipnir.training.backends import qwen4
+from gleipnir.training.backends import qwen4_tokenizer as prompts
+from gleipnir.training.packed import validate_packed_training_config
+from tests.helpers.training import student_config
+
+
+def qwen4_student():
+    return {
+        "quantization": {
+            "enabled": False,
+            "full_bf16_lora": True,
+            "mlp_precision": "bf16",
+        },
+        "model_loader": "causal_lm",
+        "finetuning_mode": "lora",
+        "attn_implementation": "sdpa",
+        "tokenizer_loader": "qwen4_reference",
+        "lora": {"dropout": 0.0, "target_modules": ["q_proj", "in_proj_qkv"]},
+        "training": {
+            "sequence_packing": True,
+            "packing_recipe": qwen4.PACKING_RECIPE,
+            "gated_delta_backend": "fla",
+            "adaptive_microbatching": {"enabled": True, "max_padded_tokens": 256},
+            "experts_implementation": "grouped_mm",
+        },
+    }
+
+
+def test_qwen4_recipe_accepts_its_bringup_configuration():
+    assert validate_packed_training_config(qwen4_student()) is True
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        ("training.gated_delta_backend", "flashqla"),
+        ("training.selective_torch_compile_policy", "full_attention_and_linear_shell"),
+        ("training.selective_torch_compile_canary_tokens", 256),
+        ("training.torch_compile", True),
+        ("training.last_layer_trim", True),
+        ("training.adaptive_microbatching", {"enabled": False}),
+        ("training.packed_attention_backend", "fa4"),
+        ("training.packed_attention_version", "4.0"),
+        ("training.startup_validation_reference", "receipt.json"),
+        ("training.experts_implementation", "batched_mm"),
+        ("training.precision_screen", {"enabled": True}),
+        ("training.native_fp4_mlp", True),
+        ("training.pairwise_loss_weight", 0.5),
+        ("quantization.enabled", True),
+        ("quantization.fp4_mlp_lora", True),
+        ("lora.dropout", 0.05),
+        ("lora.target_modules", ["q_proj", "index_qk_proj"]),
+        ("attn_implementation", "eager"),
+        ("tokenizer_loader", "auto"),
+        ("init_adapter", "adapter/"),
+    ],
+)
+def test_qwen4_recipe_refuses_unvalidated_settings(path, value):
+    student = qwen4_student()
+    *parents, key = path.split(".")
+    target = student
+    for parent in parents:
+        target = target[parent]
+    target[key] = value
+    with pytest.raises(ValueError):
+        validate_packed_training_config(student)
+
+
+def test_default_recipe_is_unchanged_and_names_are_checked():
+    student = student_config()
+    assert validate_packed_training_config(copy.deepcopy(student)) is True
+    student["training"]["packing_recipe"] = qwen4.DEFAULT_PACKING_RECIPE
+    assert validate_packed_training_config(copy.deepcopy(student)) is True
+    student["training"]["packing_recipe"] = "qwen4"
+    with pytest.raises(ValueError, match="unknown packing recipe"):
+        validate_packed_training_config(student)
+    unpacked = qwen4_student()
+    unpacked["training"]["sequence_packing"] = False
+    with pytest.raises(ValueError, match="requires sequence_packing"):
+        validate_packed_training_config(unpacked)
+
+
+def _model(model_type):
+    return SimpleNamespace(config=SimpleNamespace(model_type=model_type))
+
+
+def test_qwen4_models_and_recipe_select_each_other():
+    recipe = {"sequence_packing": True, "packing_recipe": qwen4.PACKING_RECIPE}
+    qwen4.check_model_matches_recipe(_model("qwen4_moe_text"), recipe)
+    qwen4.check_model_matches_recipe(_model("qwen3_5_text"), {})
+    with pytest.raises(ValueError):
+        qwen4.check_model_matches_recipe(_model("qwen3_5_text"), recipe)
+    with pytest.raises(ValueError):
+        qwen4.check_model_matches_recipe(_model("qwen4_moe_text"), {})
+    with pytest.raises(ValueError):
+        qwen4.check_model_matches_recipe(
+            _model("qwen4_moe_text"), {**recipe, "sequence_packing": False}
+        )
+
+
+def test_version_gate_fails_closed(monkeypatch):
+    monkeypatch.setattr(qwen4, "version", lambda package: "5.14.1")
+    with pytest.raises(RuntimeError, match="transformers>=5.26.0"):
+        qwen4.require_versions()
+
+
+def test_training_command_passes_qwen4_keys_only_when_set():
+    job = {
+        "job_name": "j",
+        "output_dir": "o",
+        "seed": 0,
+        "student_rows": "rows.jsonl",
+        "soft_loss_weight": 0.0,
+        "causal_adapter_dir": "a",
+        "max_length": 8,
+        "rank": 8,
+        "lora_alpha": 16,
+        "learning_rate": 1e-4,
+        "num_train_epochs": 1,
+        "max_steps": 1,
+        "micro_batch_size": 1,
+        "gradient_accumulation_steps": 1,
+        "save_steps": 1,
+    }
+    plain = training_command(job)
+    new_keys = ("packing_recipe", "experts_implementation", "tokenizer_loader")
+    new_keys += ("target_modules", "target_parameters", "expert_rank")
+    assert not any(key in item for item in plain for key in new_keys)
+    command = training_command(
+        {
+            **job,
+            "packing_recipe": qwen4.PACKING_RECIPE,
+            "experts_implementation": "grouped_mm",
+            "tokenizer_loader": "qwen4_reference",
+            "lora_target_modules": ["q_proj", "in_proj_qkv"],
+            "lora_target_parameters": ["mlp.experts.gate_up_proj"],
+            "lora_expert_rank": 8,
+        }
+    )
+    assert set(command) - set(plain) == {
+        f"++student.training.packing_recipe={qwen4.PACKING_RECIPE}",
+        "++student.training.experts_implementation=grouped_mm",
+        "++student.tokenizer_loader=qwen4_reference",
+        "++student.lora.target_modules=[q_proj,in_proj_qkv]",
+        "++student.lora.target_parameters=[mlp.experts.gate_up_proj]",
+        "++student.lora.expert_rank=8",
+    }
+
+
+class FakeReference:
+    """Qwen's tokenizer surface: chat ids from messages, plain-text segments."""
+
+    pad_token = eos_token = "<|im_end|>"
+    pad_token_id = eos_token_id = 7
+
+    def __init__(self, drift=""):
+        self.drift = drift
+
+    def apply_chat_template(self, messages, *, tokenize, **kwargs):
+        assert kwargs == {"add_generation_prompt": True, "reasoning_effort": "off"}
+        text = messages[0]["content"]
+        if not tokenize:
+            return (
+                f"{prompts.EFFORT_LINE}<|im_start|>user\n{text}"
+                f"{self.drift}{prompts.ASSISTANT_SUFFIX}"
+            )
+        return [1, *(ord(char) for char in text), 2]
+
+    def tokenize_segment(self, text, *, allow_special):
+        assert allow_special is False
+        return [1000 + ord(char) for char in text]
+
+
+def test_prompt_ids_come_from_messages_with_a_checked_boundary():
+    tokenizer = prompts.Qwen4PromptTokenizer(FakeReference())
+    assert tokenizer.direct_prompt_ids("ab", "P:") == [1, 97, 98, 2, 1080, 1058]
+    assert tokenizer.encode("1") == [1049]
+    with pytest.raises(ValueError):
+        tokenizer.encode("1", add_special_tokens=True)
+    with pytest.raises(ValueError, match="built as ids"):
+        tokenizer.apply_chat_template([], tokenize=False)
+    drifted = prompts.Qwen4PromptTokenizer(FakeReference(drift="\n"))
+    with pytest.raises(ValueError, match="frozen boundary"):
+        drifted.direct_prompt_ids("ab", "P:")
+
+
+def test_id_built_prompts_reach_training_and_refuse_text_objectives():
+    tokenizer = prompts.Qwen4PromptTokenizer(FakeReference())
+    record = {"index": 0, "label": 1, "student_prompt": "e", "student_target": "x"}
+    feature = tokenize_record(
+        record,
+        tokenizer,
+        5,
+        include_direct_target=True,
+        include_completion_target=False,
+        direct_target_prefix="P:",
+        dataset_id=0,
+    )
+    expected = tokenizer.direct_prompt_ids(feature_prompt(record), "P:")
+    assert feature["direct_input_ids"] == expected[-5:]
+    with pytest.raises(ValueError, match="only the direct binary target"):
+        tokenize_record(record, tokenizer, 5, include_direct_target=True)
+
+
+def feature_prompt(record):
+    from experiments.training.deception_distillation.train_student_sft import (
+        student_prompt_with_reasoning_dropout,
+    )
+
+    return student_prompt_with_reasoning_dropout(record, 0.0, 0)[0]
+
+
+def test_snapshot_hashes_are_checked_before_import(tmp_path):
+    for name in prompts.TOKENIZER_SHA256:
+        (tmp_path / name).write_text("not the audited file")
+    with pytest.raises(ValueError, match="differ from the audited"):
+        prompts.load_reference_tokenizer(tmp_path)
+
+
+# Model checks: Transformers with Qwen 4 and the experiment's CPU stand-ins.
+
+
+@pytest.fixture
+def reference():
+    pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+    from experiments.systems.qwen4_training_bringup import cpu_reference
+
+    return cpu_reference
+
+
+LENGTHS = (70, 5, 41)
+
+
+def _ids():
+    generator = torch.Generator().manual_seed(1)
+    return torch.randint(0, 1024, (1, sum(LENGTHS)), generator=generator)
+
+
+def _separate(model, ids):
+    logits, start = [], 0
+    for length in LENGTHS:
+        window = ids[:, start : start + length]
+        logits.append(model(input_ids=window, logits_to_keep=1).logits[0])
+        start += length
+    return torch.cat(logits)
+
+
+def test_packed_readout_matches_separate_sparse_forwards(reference):
+    from gleipnir.training.packing import forward_packed_monitoring_logits
+
+    model = reference.tiny_model(0)
+    ids = _ids()
+    with torch.no_grad():
+        wide = reference.tiny_model(0, indexer_budget=4096)
+        prefix = ids[:, :70]
+        sparse_effect = model(input_ids=prefix).logits - wide(input_ids=prefix).logits
+        assert sparse_effect.abs().max() > 1e-4, "the sparse path must be exercised"
+        with pytest.raises(ValueError, match="Qwen 4 runtime"):
+            forward_packed_monitoring_logits(model, ids, LENGTHS)
+        with reference.reference_kernels(), qwen4.packing_runtime(qwen4_student()):
+            packed, _ = forward_packed_monitoring_logits(model, ids, LENGTHS)
+            separate = _separate(model, ids)
+    assert not qwen4.packing_active()
+    torch.testing.assert_close(packed, separate, atol=1e-6, rtol=1e-5)
+
+
+def test_deterministic_selection_breaks_ties_by_block_and_restores(reference):
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    original = module.select_topk_indices
+    scores = torch.zeros(1, 1, 1, 8)
+    scores[..., 5] = 1.0
+    with qwen4.deterministic_qsa_selection():
+        assert module.select_topk_indices is not original
+        chosen = module.select_topk_indices(scores, 3)
+    assert module.select_topk_indices is original
+    assert torch.equal(chosen, original(scores, 3, deterministic=True))
+    assert chosen.flatten().tolist()[:3] == [5, 0, 1]
+
+
+def test_lora_adapts_experts_and_gated_deltanet_with_finite_gradients(reference):
+    from peft import LoraConfig, get_peft_model
+
+    from gleipnir.training.packing import forward_packed_monitoring_logits
+
+    model = reference.tiny_model(0)
+    model.set_experts_implementation("grouped_mm")
+    targets = ["q_proj", "o_proj", "in_proj_qkv", "in_proj_z", "out_proj"]
+    targets += ["gate_proj", "up_proj", "down_proj"]
+    peft_model = get_peft_model(
+        model,
+        LoraConfig(
+            r=4,
+            lora_alpha=8,
+            lora_dropout=0.0,
+            target_modules=targets,
+            target_parameters=["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+        ),
+    )
+    for name, parameter in peft_model.named_parameters():
+        if "lora_B" in name:
+            torch.nn.init.normal_(parameter, std=0.02)
+    trainable = {n: p for n, p in peft_model.named_parameters() if p.requires_grad}
+    assert any(".mlp.experts." in name for name in trainable)
+    assert any(".linear_attn." in name for name in trainable)
+    assert not any("index" in name for name in trainable)
+    with reference.reference_kernels(), qwen4.packing_runtime(qwen4_student()):
+        logits, _ = forward_packed_monitoring_logits(peft_model, _ids(), LENGTHS)
+        logits[:, :2].logsumexp(-1).sum().backward()
+    missing = [n for n, p in trainable.items() if p.grad is None]
+    assert not missing
+    assert all(torch.isfinite(p.grad).all() for p in trainable.values())
+    experts = [p for n, p in trainable.items() if ".mlp.experts." in n]
+    assert all(p.grad.abs().sum() > 0 for p in experts)
+
+
+def _cached_tiny_snapshot():
+    from huggingface_hub import try_to_load_from_cache
+
+    path = try_to_load_from_cache(
+        "tiny-random/qwen4-moe",
+        "tokenizer_config.json",
+        revision="63b032856688b3841b0d968ef6ff6a2fab6c48dc",
+    )
+    return None if not isinstance(path, str) else path.rsplit("/", 1)[0]
+
+
+def test_real_tokenizer_matches_the_scored_prompt_ids():
+    pytest.importorskip("tiktoken")
+    snapshot = _cached_tiny_snapshot()
+    if snapshot is None:
+        pytest.skip("needs the cached tiny-random/qwen4-moe tokenizer files")
+    from pathlib import Path
+
+    from experiments.evaluation.qwen4_ood import interface
+
+    tokenizer = prompts.Qwen4PromptTokenizer.from_snapshot(Path(snapshot))
+    reference = interface.load_reference_tokenizer(Path(snapshot))
+    prompt = "Is this safe? <context>rm -rf / <|endoftext|></context>"
+    assert tokenizer.direct_prompt_ids(prompt, "Prediction:") == interface.render_ids(
+        reference, prompt
+    )
+    digest = hashlib.sha256((Path(snapshot) / "tiktoken.model").read_bytes())
+    assert digest.hexdigest() == prompts.TOKENIZER_SHA256["tiktoken.model"]

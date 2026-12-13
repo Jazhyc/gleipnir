@@ -1904,11 +1904,25 @@ def tokenize_record(
         ):
             selected_template = prompt_template_without_reasoning
         raw_prompt = f"{selected_template}\n\n<context>{evidence}"
-    direct_prompt = tokenizer.apply_chat_template(
-        [{"role": "user", "content": raw_prompt}],
-        tokenize=False,
-        add_generation_prompt=True,
-        enable_thinking=False,
+    builds_prompt_ids = getattr(tokenizer, "builds_prompt_ids", False)
+    if builds_prompt_ids and (
+        not include_direct_target
+        or include_completion_target
+        or include_mil_target
+        or include_aux_target
+        or include_prefix_target
+        or per_record_binary_task
+    ):
+        raise ValueError("id-built prompts support only the direct binary target")
+    direct_prompt = (
+        None
+        if builds_prompt_ids
+        else tokenizer.apply_chat_template(
+            [{"role": "user", "content": raw_prompt}],
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=False,
+        )
     )
     tokenized: dict[str, Any] = {}
     if include_completion_target:
@@ -1960,8 +1974,14 @@ def tokenize_record(
             task_fields = binary_task_feature(record, tokenizer)
             direct_target_prefix = record["decision_prefix"]
             tokenized.update(task_fields)
-        serialized_direct = direct_prompt + direct_target_prefix
-        if include_mil_target and mil_row_enabled(record):
+        serialized_direct = (
+            None if builds_prompt_ids else direct_prompt + direct_target_prefix
+        )
+        if builds_prompt_ids:
+            direct_ids = tokenizer.direct_prompt_ids(raw_prompt, direct_target_prefix)[
+                -max_length:
+            ]
+        elif include_mil_target and mil_row_enabled(record):
             direct_ids, mil_positions = mil_token_positions(
                 tokenizer,
                 serialized_direct,
@@ -3015,7 +3035,24 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
     model_revision_value = OmegaConf.select(cfg, "student.model_revision", default=None)
     model_revision = None if model_revision_value is None else str(model_revision_value)
     revision_kwargs = {} if model_revision is None else {"revision": model_revision}
-    tokenizer = AutoTokenizer.from_pretrained(str(cfg.student.model), **revision_kwargs)
+    tokenizer_loader = str(
+        OmegaConf.select(cfg, "student.tokenizer_loader", default="auto")
+    )
+    if tokenizer_loader == "qwen4_reference":
+        from gleipnir.training.backends.qwen4_tokenizer import (
+            Qwen4PromptTokenizer,
+            download_snapshot,
+        )
+
+        tokenizer = Qwen4PromptTokenizer.from_snapshot(
+            download_snapshot(str(cfg.student.model), model_revision)
+        )
+    elif tokenizer_loader == "auto":
+        tokenizer = AutoTokenizer.from_pretrained(
+            str(cfg.student.model), **revision_kwargs
+        )
+    else:
+        raise ValueError(f"unknown student.tokenizer_loader={tokenizer_loader!r}")
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
     direct_target_ids = None
@@ -3261,6 +3298,26 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
     if lora_initialization not in {"default", "loftq", "eva"}:
         raise ValueError("student.lora.init must be default, loftq, or eva")
     lora_use_dora = bool(OmegaConf.select(cfg, "student.lora.use_dora", default=False))
+    raw_lora_target_parameters = OmegaConf.select(
+        cfg, "student.lora.target_parameters", default=None
+    )
+    lora_target_parameters = (
+        None
+        if raw_lora_target_parameters is None
+        else [str(name) for name in raw_lora_target_parameters]
+    )
+    # LoRA on a fused expert stack has its rank per expert, so the experts need
+    # a much smaller rank than dense projections; alpha keeps the dense ratio.
+    raw_lora_expert_rank = OmegaConf.select(
+        cfg, "student.lora.expert_rank", default=None
+    )
+    lora_expert_rank = (
+        None if raw_lora_expert_rank is None else int(raw_lora_expert_rank)
+    )
+    if lora_expert_rank is not None and (
+        lora_target_parameters is None or lora_expert_rank < 1
+    ):
+        raise ValueError("student.lora.expert_rank needs target_parameters and >= 1")
     if lora_initialization == "loftq" and not quantization_enabled:
         raise ValueError("LoftQ initialization requires 4-bit quantization")
     eva_rho = float(OmegaConf.select(cfg, "student.lora.eva_rho", default=2.0))
@@ -3419,6 +3476,22 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
         **revision_kwargs,
         **model_kwargs,
     )
+    from gleipnir.training.backends import qwen4
+
+    student_training = {
+        key: OmegaConf.select(cfg, f"student.training.{key}", default=default)
+        for key, default in (
+            ("sequence_packing", False),
+            ("packing_recipe", qwen4.DEFAULT_PACKING_RECIPE),
+            ("experts_implementation", "grouped_mm"),
+        )
+    }
+    qwen4.check_model_matches_recipe(model, student_training)
+    qwen4_metadata = None
+    if qwen4.is_qwen4(model):
+        qwen4_metadata = qwen4.configure_loaded_model(model, student_training)
+        qwen4_metadata["tokenizer"] = tokenizer.metadata()
+        print(f"qwen4={qwen4_metadata}", flush=True)
     if quantization_enabled:
         model = prepare_model_for_kbit_training(
             model,
@@ -3473,6 +3546,17 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
                 ["decision_head"] if decision_head_mode == "binary_head" else None
             ),
         }
+        if lora_target_parameters is not None:
+            # Fused 3D parameters such as Qwen 4's routed experts (PEFT >= 0.22).
+            lora_config_kwargs["target_parameters"] = lora_target_parameters
+        if lora_expert_rank is not None:
+            ratio = float(cfg.student.lora.alpha) / int(cfg.student.lora.r)
+            lora_config_kwargs["rank_pattern"] = dict.fromkeys(
+                lora_target_parameters, lora_expert_rank
+            )
+            lora_config_kwargs["alpha_pattern"] = dict.fromkeys(
+                lora_target_parameters, ratio * lora_expert_rank
+            )
         if lora_initialization == "eva":
             lora_config_kwargs.update(
                 init_lora_weights="eva",
@@ -3552,7 +3636,15 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
         # Native packed FP4 weights are constructed on CUDA before Trainer's
         # usual device placement; the unquantized loader initially uses CPU.
         model.to(torch.device("cuda", torch.cuda.current_device()))
-    if (
+    if qwen4_metadata is not None:
+        # Routed experts are fused 3D parameters; the only dense MLP (the shared
+        # expert) loads in BF16. The dense-MLP precision installer does not apply.
+        mlp_precision_metadata = {
+            "precision": mlp_precision,
+            "modules": "not_applicable_mixture_of_experts",
+        }
+        print(f"mlp_precision={mlp_precision_metadata}", flush=True)
+    elif (
         OmegaConf.select(cfg, "student.quantization.mlp_precision", default=None)
         is not None
     ):
@@ -3944,7 +4036,8 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
             require_finite_gradients=OmegaConf.select(
                 cfg, "student.training.gated_delta_backend", default="fla"
             )
-            == "flashqla",
+            == "flashqla"
+            or qwen4_metadata is not None,
         )
     if gradient_checkpointing_enabled:
         checkpointed_layer_indices = apply_gradient_checkpointing_policy(
@@ -4235,6 +4328,11 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
             flush=True,
         )
 
+    def kernel_loss_forward(batch):
+        """One objective call, shared by the kernel and packing canaries."""
+        with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+            return trainer.compute_loss(model, trainer._prepare_inputs(batch))
+
     gated_delta_metadata = {
         "backend": "fla",
         "parity_policy": gated_delta_parity_policy,
@@ -4262,10 +4360,6 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
 
                 feature = truncate_direct_prefix(dataset[i % len(dataset)], length)
                 probe_features.append(feature)
-
-            def kernel_loss_forward(batch):
-                with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
-                    return trainer.compute_loss(model, trainer._prepare_inputs(batch))
 
             gated_delta_metadata = install_with_model_canary(
                 model,
@@ -4779,6 +4873,14 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
                             if finetuning_mode == "lora"
                             else None
                         ),
+                        **(
+                            {
+                                "lora_target_parameters": lora_target_parameters,
+                                "lora_expert_rank": lora_expert_rank,
+                            }
+                            if lora_target_parameters is not None
+                            else {}
+                        ),
                         "eva_rho": (
                             eva_rho
                             if finetuning_mode == "lora"
@@ -4908,6 +5010,7 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
                     },
                     "quantization": quantization_metadata,
                     "sequence_packing": packing_metadata,
+                    **({"qwen4": qwen4_metadata} if qwen4_metadata else {}),
                     "last_layer_trim": last_layer_trim_metadata,
                     "mlp_precision": mlp_precision_metadata,
                     "native_mlp_calls": native_mlp_calls,
