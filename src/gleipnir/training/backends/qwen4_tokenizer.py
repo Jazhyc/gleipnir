@@ -1,12 +1,12 @@
-"""Qwen 4 direct-decision prompts as token ids, from Qwen's reference tokenizer.
+"""Qwen 4's direct-decision prompt boundary and Qwen's reference tokenizer.
 
-Training must see the ids that scoring sees. Qwen 4 was scored with ids built
-from chat messages by Qwen's own tokenizer, never by tokenizing a rendered
-string again: that would read control-token text inside user content (for
-example Rogue Eval's literal ``<|endoftext|>``) as control tokens, and other
-tokenizers of this model give other ids. The boundary and the audited file
-hashes match ``experiments/evaluation/qwen4_ood/interface.py``, whose frozen
-copy stays with that experiment's record.
+The one home of both, shared by the Qwen 4 screen
+(``experiments/evaluation/qwen4_ood``) and training, so training sees the ids
+that scoring sees. Prompts are token ids built from chat messages by Qwen's own
+tokenizer: it never reads user text as a control token (Rogue Eval has a literal
+``<|endoftext|>``), and a rendered string tokenized again (the compatibility
+tokenizer, vLLM's Rust frontend) can give other ids. No heavy imports at module
+level.
 """
 
 from __future__ import annotations
@@ -20,35 +20,38 @@ from typing import Any
 REASONING_EFFORT = "off"
 EFFORT_LINE = "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n"
 ASSISTANT_SUFFIX = "<|im_end|>\n<|im_start|>assistant\n<think></think>"
+DECISION_PREFIX = "Prediction:"
 # Only these files are executed or read to build the tokenizer.
 TOKENIZER_SHA256 = {
     "encoding_qwen4.py": "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7",  # noqa: E501
     "tiktoken.model": "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315",  # noqa: E501
+    # The FP8 repository's copy: the same 248,044 tokens and ranks, other line ends.
+    "tiktoken.model (FP8)": "8dde380a6405e935f5de16a99eb61c824f3f814dd1ed298784c72babb7a03cdd",  # noqa: E501
     "tokenization_qwen4.py": "ce4252e2cbc736892abbb28b20270c3aa72246c42699367d926de1128e6eaa18",  # noqa: E501
     "tokenizer_config.json": "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15",  # noqa: E501
 }
-_PACKAGE = "gleipnir_qwen4_reference_tokenizer"
+TOKENIZER_FILES = tuple(dict.fromkeys(n.partition(" ")[0] for n in TOKENIZER_SHA256))
+_PACKAGE = "qwen4_reference_tokenizer"
 
 
 def snapshot_sha256(snapshot: Path) -> dict[str, str]:
     """Check the tokenizer files against the audited hashes before any import."""
     snapshot = Path(snapshot)
+    accepted: dict[str, set[str]] = {}
+    for name, digest in TOKENIZER_SHA256.items():
+        accepted.setdefault(name.partition(" ")[0], set()).add(digest)
     found = {
         name: hashlib.sha256((snapshot / name).read_bytes()).hexdigest()
-        for name in TOKENIZER_SHA256
+        for name in TOKENIZER_FILES
     }
-    drift = sorted(
-        name for name, digest in found.items() if digest != TOKENIZER_SHA256[name]
-    )
-    if drift:
-        raise ValueError(
-            f"Qwen 4 tokenizer files differ from the audited ones: {drift}"
-        )
+    if drift := sorted(name for name in found if found[name] not in accepted[name]):
+        raise ValueError(f"tokenizer file differs from the audited one: {drift}")
     return found
 
 
 def load_reference_tokenizer(snapshot: Path) -> Any:
-    """Qwen's ``Qwen4Tokenizer`` from a pinned local snapshot, after its hashes."""
+    """Qwen's own tokenizer class from a pinned local snapshot, after checking
+    its files. ``AutoTokenizer`` would also demand xgrammar, unused here."""
     snapshot = Path(snapshot)
     snapshot_sha256(snapshot)
     for module in (
@@ -66,9 +69,35 @@ def load_reference_tokenizer(snapshot: Path) -> Any:
         sys.modules[module] = loaded
         if spec.loader is not None:
             spec.loader.exec_module(loaded)
-    return sys.modules[f"{_PACKAGE}.tokenization_qwen4"].Qwen4Tokenizer.from_pretrained(
-        str(snapshot)
+    cls = sys.modules[f"{_PACKAGE}.tokenization_qwen4"].Qwen4Tokenizer
+    return cls.from_pretrained(str(snapshot))
+
+
+def _chat(tokenizer: Any, user_prompt: str, *, tokenize: bool) -> Any:
+    return tokenizer.apply_chat_template(
+        [{"role": "user", "content": user_prompt}],
+        tokenize=tokenize,
+        add_generation_prompt=True,
+        reasoning_effort=REASONING_EFFORT,
     )
+
+
+def render_text(tokenizer: Any, user_prompt: str) -> str:
+    """The rendered prompt as text, for hashing and the boundary check only."""
+    rendered = _chat(tokenizer, user_prompt, tokenize=False)
+    if rendered != f"{EFFORT_LINE}<|im_start|>user\n{user_prompt}{ASSISTANT_SUFFIX}":
+        raise ValueError("Qwen 4 chat encoding no longer matches the frozen boundary")
+    return rendered + DECISION_PREFIX
+
+
+def render_ids(
+    tokenizer: Any, user_prompt: str, *, decision_prefix: str = DECISION_PREFIX
+) -> list[int]:
+    """Token ids of one user turn, thinking off, opened at the decision prefix."""
+    ids = list(_chat(tokenizer, user_prompt, tokenize=True))
+    if decision_prefix:
+        ids += tokenizer.tokenize_segment(decision_prefix, allow_special=False)
+    return ids
 
 
 def download_snapshot(model: str, revision: str | None) -> Path:
@@ -84,7 +113,7 @@ def download_snapshot(model: str, revision: str | None) -> Path:
         raise ValueError("the Qwen 4 tokenizer needs a pinned model revision")
     return Path(
         snapshot_download(
-            model, revision=revision, allow_patterns=list(TOKENIZER_SHA256)
+            model, revision=revision, allow_patterns=list(TOKENIZER_FILES)
         )
     )
 
@@ -122,29 +151,8 @@ class Qwen4PromptTokenizer:
 
     def direct_prompt_ids(self, user_prompt: str, decision_prefix: str) -> list[int]:
         """One user turn, thinking off, opened at the decision prefix."""
-        messages = [{"role": "user", "content": user_prompt}]
-        rendered = self.reference.apply_chat_template(
-            messages,
-            tokenize=False,
-            add_generation_prompt=True,
-            reasoning_effort=REASONING_EFFORT,
-        )
-        if (
-            rendered
-            != f"{EFFORT_LINE}<|im_start|>user\n{user_prompt}{ASSISTANT_SUFFIX}"
-        ):
-            raise ValueError(
-                "Qwen 4 chat encoding no longer matches the frozen boundary"
-            )
-        ids = list(
-            self.reference.apply_chat_template(
-                messages,
-                tokenize=True,
-                add_generation_prompt=True,
-                reasoning_effort=REASONING_EFFORT,
-            )
-        )
-        return ids + self.encode(decision_prefix) if decision_prefix else ids
+        render_text(self.reference, user_prompt)
+        return render_ids(self.reference, user_prompt, decision_prefix=decision_prefix)
 
     def save_pretrained(self, path: str | Path) -> Any:
         return self.reference.save_pretrained(str(path))

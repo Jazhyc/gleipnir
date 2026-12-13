@@ -29,8 +29,6 @@ from contextvars import ContextVar
 from importlib.metadata import version
 from typing import Any
 
-MODEL_ID = "Qwen/Qwen4-35B-A3B"
-REVISION = "c93e56b88723044caa5fb44d752795e41f7a0cc8"
 TEXT_MODEL_TYPES = frozenset({"qwen4_moe_text"})
 # The checkpoint says "full_attention"; Transformers renames it on load.
 ATTENTION_LAYER_TYPES = frozenset({"full_attention", "indexed_attention"})

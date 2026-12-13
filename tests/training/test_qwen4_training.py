@@ -231,7 +231,7 @@ def feature_prompt(record):
 def test_snapshot_hashes_are_checked_before_import(tmp_path):
     for name in prompts.TOKENIZER_SHA256:
         (tmp_path / name).write_text("not the audited file")
-    with pytest.raises(ValueError, match="differ from the audited"):
+    with pytest.raises(ValueError, match="differs from the audited"):
         prompts.load_reference_tokenizer(tmp_path)
 
 
