@@ -67,7 +67,8 @@ A new B200 Pod can start warm from
    run them eagerly.
 4. **Expert path.** Measure how routing, permutation and the grouped GEMMs split
    the time (Transformers `grouped_mm` today). Candidates: fused permutation
-   (Megatron's `--moe_permute_fusion`) or a fused MoE kernel. Activation-side
+   (Megatron's `--moe_permute_fusion`) or a fused MoE kernel, first of all
+   SonicMoE (see "Custom B200 kernels" below). Activation-side
    expert LoRA tied PEFT's weight delta in BF16 (30.2 vs 30.0 s), but becomes
    necessary with an FP8 base (lever 6).
 5. **QSA on FlashAttention 4.** NeMo runs QSA through FA4 with a byte mask
@@ -84,6 +85,55 @@ A new B200 Pod can start warm from
    LoRA on activations, and a parity check against BF16.
 7. **Multi-GPU expert parallelism** is how NeMo and Megatron-SWIFT scale (EP4
    to EP16). It matters for a full run, but not for single-GPU efficiency.
+
+## Custom B200 kernels
+
+Judge them by step time, not MFU. MFU's 6 × parameters count assumes full
+training. With a frozen base we skip the base weight gradients, so the real
+work is about 4 × parameters per token. By the 6× convention a perfect LoRA run
+tops out near 67%, and our honest figure is about 2.3%. The trim and
+decision-only logits cut real work without raising MFU. On one B200 we also
+have no expert-parallel communication, which NeMo's benchmark pays for.
+
+Candidates, in the order the profile is most likely to justify them:
+
+1. **Experts: start from [SonicMoE](https://arxiv.org/abs/2512.14080)** (Tri
+   Dao's group, open source, CuTe-DSL). It's built for fine-grained MoE with
+   small experts: it fuses the gather and scatter into the grouped GEMMs and
+   never stores the per-token, per-expert tensors (45% less activation memory).
+   It now runs on B200/B300, 28.7% / 22.1% faster than DeepGEMM forward /
+   backward on an OLMoE-sized 7B model
+   ([Blackwell post](https://tridao.me/blog/2026/sonicmoe-blackwell/)).
+   - Adopt it unchanged first, behind the packing canary and a matched timing.
+   - The custom work most worth doing is fusing our rank-8 activation-side
+     expert LoRA (`x·A`, then `·B`) into its prologue and epilogue, instead of
+     extra launches.
+   - Its token-rounding routing changes which experts tokens go to; keep
+     Qwen 4's own top-8 routing.
+2. **Hyper-connections.** A fused kernel for the four-stream mixing, norm and
+   residual, in one pass over memory. It's simple and likely pays off.
+3. **QSA.** ART's TileLang kernel pads 8 query heads per KV head to 16, so half
+   its work is wasted. A B200-tuned version or FA4's block-sparse path could
+   remove that.
+4. **Launch overhead.** Bucket pack lengths so CUDA graphs or `torch.compile`
+   can capture whole layers.
+
+Gated DeltaNet is a poor target: FlashQLA tied FLA in the bring-up.
+
+**Cautions:**
+- **Our kernel record is mixed.** The MXFP8 attention kernels failed numerical
+  parity, native FP4 MLPs were 53% slower than BF16, and the Four Over Six FP4
+  work failed its compile gates. Every kernel needs the canary and a matched
+  end-to-end timing. A fast isolated benchmark proves nothing: TileLang QSA was
+  0.73× in isolation and still won end to end.
+- **Weigh the effort against what runs cost.** A full epoch is estimated at
+  4.5–5 h on one B200 (about $40–45 at $8.99/h), assuming release-pool updates
+  are as long as the 27B's (310K tokens). Going from 30 s to 10 s per update
+  saves about $30 per run. That pays back only over many runs (sweeps, seeds,
+  variants), and kernel development needs GPU time too.
+
+So: profile, take the memory and overhead levers above, adopt SonicMoE
+unchanged, and write our own kernels only for what still dominates after that.
 
 ## FP4 compute: not expected to help yet
 
