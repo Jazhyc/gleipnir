@@ -5,11 +5,13 @@ convolution and gated-delta rule ignore sequence boundaries; only the GPU
 ``causal-conv1d`` and ``flash-linear-attention`` kernels honour them. These
 stand-ins run each packed segment on its own through the same references, so
 the rest of the stack (sparse attention, hyper-connections, experts, PEFT and
-the trainer) is exercised unchanged. They are for checks only, never training.
+the trainer) is exercised unchanged. They are for checks only, never training;
+on GPU they are the reference the kernels are compared with.
 """
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -73,13 +75,29 @@ def _segments(boundaries: list[int]) -> list[tuple[int, int]]:
     return list(zip(boundaries[:-1], boundaries[1:], strict=True))
 
 
+def torch_function(installed: Any) -> Any:
+    """The plain torch function under the Qwen 4 GDN slots and Transformers'
+    kernel dispatch, so that on GPU the reference never runs a CUDA kernel."""
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    from gleipnir.training.backends.qwen4 import hub_kernel_closure
+
+    function = inspect.unwrap(hub_kernel_closure(installed)["torch_function"])
+    if function.__module__ != module.__name__ or function.__name__ not in {
+        "causal_conv1d_fn",
+        "torch_chunk_gated_delta_rule",
+    }:
+        raise RuntimeError(f"not a Qwen 4 torch reference: {function!r}")
+    return function
+
+
 @contextmanager
 def reference_kernels() -> Iterator[None]:
     """Replace the packed kernels with per-segment references, then restore."""
     from transformers.models.qwen4_moe import modeling_qwen4_moe as module
 
-    convolution = module.causal_conv1d_fn
-    chunk_rule = module.torch_chunk_gated_delta_rule
+    installed = module.causal_conv1d_fn, module.torch_chunk_gated_delta_rule
+    convolution, chunk_rule = (torch_function(f) for f in installed)
 
     def packed_convolution(hidden_states, weight, *args, seq_idx=None, **kwargs):
         if seq_idx is None:
@@ -125,5 +143,4 @@ def reference_kernels() -> Iterator[None]:
     try:
         yield
     finally:
-        module.causal_conv1d_fn = convolution
-        module.torch_chunk_gated_delta_rule = chunk_rule
+        module.causal_conv1d_fn, module.torch_chunk_gated_delta_rule = installed

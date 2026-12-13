@@ -470,6 +470,10 @@ def _forward_packed_selected(
         kwargs["input_ids"] = input_ids
     else:
         kwargs["inputs_embeds"] = inputs_embeds
+        if sparse_attention:
+            # Qwen 4's n-gram embedding needs the token ids; without them it
+            # recovers them by matching embeddings against the whole vocabulary.
+            kwargs["ple_input_ids"] = input_ids
     token = _HOST_CUTS.set((kwargs["cu_seq_lens_q"], layout.offsets))
     try:
         outputs = model(**kwargs)

@@ -126,8 +126,13 @@ def packing_isolation_canary(
     capture_layers: bool = True,
     learning_tolerance: float | None = None,
     timing_authority: str | None = None,
+    checkpointed_objective: bool = False,
 ) -> dict:
     """Test identical-shape independence and matched singleton adapter gradients.
+
+    ``checkpointed_objective`` runs the objective comparison in training mode,
+    where Transformers applies gradient checkpointing; only for models whose
+    sole training-mode behaviour is dropout, and with dropout off (Qwen 4).
 
     Tolerances are fixed before GPU execution. Identical-shape perturbations
     permit 1e-6 absolute logit drift and 1e-8 cross-input gradients; numerical
@@ -172,7 +177,15 @@ def packing_isolation_canary(
                 )
                 logits[1].float().square().mean().backward()
             if embeds.grad is None or not torch.isfinite(embeds.grad).all():
-                raise ValueError("missing/nonfinite packed input gradients")
+                raise ValueError(
+                    f"missing/nonfinite packed input gradients: {lengths}, "
+                    + (
+                        "missing"
+                        if embeds.grad is None
+                        else f"{int((~torch.isfinite(embeds.grad)).sum())} "
+                        f"nonfinite of {embeds.grad.numel()}"
+                    )
+                )
             cross = float(embeds.grad[:, : lengths[0]].float().abs().max())
             own = float(embeds.grad[:, lengths[0] :].float().abs().max())
             if cross > 1e-8 or own <= 0:
@@ -187,12 +200,15 @@ def packing_isolation_canary(
                 }
             )
         # Equal example weighting and the actual monitoring objective, same backend.
-        model.eval()
+        model.train(checkpointed_objective)
         model.zero_grad(set_to_none=True)
         activations: dict = {}
         independent_activations: dict = {}
         packed_activations: dict = {}
         hooks = []
+        # A checkpointed backward reruns each layer's forward; record only the
+        # forward pass itself.
+        recording = [True]
         for name, module in model.named_modules() if capture_layers else []:
             parts = name.split(".")
             if (
@@ -205,6 +221,8 @@ def packing_isolation_canary(
             ):
 
                 def capture(module, args, output, name=name):
+                    if not recording[0]:
+                        return
                     tensor = output[0] if isinstance(output, tuple) else output
                     activations.setdefault(name, []).append(tensor.detach().cpu())
 
@@ -215,11 +233,14 @@ def packing_isolation_canary(
             for item in items:
                 loss = loss_forward(collator([item])) / len(items)
                 independent_loss += float(loss.detach())
+                recording[0] = False
                 loss.backward()
+                recording[0] = True
             independent = [p.grad.detach().float().clone() for p in parameters]
             model.zero_grad(set_to_none=True)
             activations = packed_activations
             packed_loss = loss_forward(collate_packed_monitoring(items))
+            recording[0] = False
             packed_loss.backward()
         finally:
             for hook in hooks:
@@ -236,6 +257,7 @@ def packing_isolation_canary(
         receipt = {
             "passed": False,
             "execution_mode": "eager" if capture_layers else "compiled",
+            "objective_mode": "train" if checkpointed_objective else "eval",
             "cases": rows,
             "independent_loss": independent_loss,
             "packed_loss": packed_value,

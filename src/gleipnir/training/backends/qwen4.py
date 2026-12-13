@@ -42,6 +42,12 @@ PACKING_RECIPES = frozenset({DEFAULT_PACKING_RECIPE, PACKING_RECIPE})
 MINIMUM_VERSIONS = {"transformers": "5.26.0", "peft": "0.22.0"}
 EXPERTS_IMPLEMENTATIONS = frozenset({"eager", "grouped_mm"})
 GATED_DELTA_BACKENDS = frozenset({"fla", "flashqla"})
+QSA_ATTENTION_BACKENDS = frozenset({"sdpa", "tilelang_qsa"})
+EXPERT_LORA_APPLICATIONS = frozenset({"weight_delta", "activations"})
+EXPERT_PARAMETERS = ("gate_up_proj", "down_proj")
+# cuDNN 9.24's masked SDPA backward returns NaN at head dim 256 below about 124
+# tokens (measured on B200; is_causal and head dim 128 are unaffected).
+CUDNN_SHORT_MASKED_TOKENS = 256
 # Options that reach the GDN kernel call but that it never reads: packing
 # metadata (the kernels take cu_seqlens) and the model's output flags.
 IGNORED_GDN_KWARGS = frozenset(
@@ -142,10 +148,6 @@ def _failures(student: Mapping[str, Any]) -> list[str]:
             training.get("startup_validation_reference"),
             None,
         ),
-        "training.packing_timing_authority": (
-            training.get("packing_timing_authority"),
-            None,
-        ),
         "training.decision_head_mode": (
             training.get("decision_head_mode", "token_logits"),
             "token_logits",
@@ -173,13 +175,30 @@ def _failures(student: Mapping[str, Any]) -> list[str]:
             failures.append(f"{key} (dense-MLP FP4 does not apply to experts)")
     if training.get("precision_screen", {}).get("enabled"):
         failures.append("training.precision_screen.enabled")
+    authority = training.get("packing_timing_authority")
+    if authority is not None and not (isinstance(authority, str) and authority.strip()):
+        # A recorded authority waives only the canary's loss and gradient
+        # parity; its isolation checks stay exact. MoE routing turns BF16
+        # kernel noise into parity gaps (see the bring-up README).
+        failures.append("training.packing_timing_authority (needs a recorded string)")
     if training.get("gated_delta_backend") not in GATED_DELTA_BACKENDS:
         failures.append(
             f"training.gated_delta_backend={training.get('gated_delta_backend')!r}"
         )
+    if qsa_attention_backend(training) not in QSA_ATTENTION_BACKENDS:
+        failures.append(
+            f"training.qsa_attention_backend={qsa_attention_backend(training)!r}"
+        )
     implementation = training.get("experts_implementation", "grouped_mm")
     if implementation not in EXPERTS_IMPLEMENTATIONS:
         failures.append(f"training.experts_implementation={implementation!r}")
+    application = expert_lora_application(training)
+    if application not in EXPERT_LORA_APPLICATIONS:
+        failures.append(f"training.expert_lora_application={application!r}")
+    elif application == "activations" and implementation != "grouped_mm":
+        failures.append(
+            "training.expert_lora_application='activations' needs grouped_mm"
+        )
     if student.get("tokenizer_loader") != "qwen4_reference":
         failures.append("tokenizer_loader (needs 'qwen4_reference')")
     targets = [str(name) for name in lora.get("target_modules", [])]
@@ -213,6 +232,91 @@ def check_model_matches_recipe(model: Any, training: Mapping[str, Any]) -> None:
             "Qwen 4 models train only with sequence_packing and "
             f"packing_recipe={PACKING_RECIPE!r}, and that recipe only with Qwen 4"
         )
+
+
+def expert_lora_application(training: Mapping[str, Any]) -> str:
+    return str(training.get("expert_lora_application", "weight_delta"))
+
+
+def qsa_attention_backend(training: Mapping[str, Any]) -> str:
+    return str(training.get("qsa_attention_backend", "sdpa"))
+
+
+@contextmanager
+def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
+    """Run the QSA layers on masked SDPA or on ART's TileLang sparse kernel.
+
+    ``sdpa`` keeps Transformers' dense boolean mask and stock SDPA, but sends
+    masked calls shorter than :data:`CUDNN_SHORT_MASKED_TOKENS` past cuDNN.
+    ``tilelang_qsa`` skips the mask and gathers only the selected keys; it
+    accepts only BF16 CUDA inputs, so it never falls back to ART's reference.
+    Calls without QSA indices go to the original interface either way.
+    """
+    import torch
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    if backend not in QSA_ATTENTION_BACKENDS:
+        raise ValueError(f"unsupported QSA attention backend: {backend}")
+    original = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    original_mask = module.build_attention_mask_from_topk
+    receipt: dict[str, Any] = {"backend": backend}
+
+    if backend == "sdpa":
+        receipt["cudnn_short_masked_tokens"] = CUDNN_SHORT_MASKED_TOKENS
+
+        def interface(attention, query, key, value, attention_mask, **kwargs):
+            short = min(query.shape[-2], key.shape[-2]) < CUDNN_SHORT_MASKED_TOKENS
+            if query.is_cuda and attention_mask is not None and short:
+                with sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]):
+                    return original(
+                        attention, query, key, value, attention_mask, **kwargs
+                    )
+            return original(attention, query, key, value, attention_mask, **kwargs)
+
+    else:
+        from gleipnir.kernels import tilelang_qsa
+
+        if not tilelang_qsa._TILELANG_AVAILABLE:
+            # ART falls back to its gather reference without TileLang.
+            raise RuntimeError("TileLang QSA needs an importable TileLang")
+        receipt["kernel"] = tilelang_qsa.PROVENANCE
+
+        def interface(attention, query, key, value, attention_mask, **kwargs):
+            indices = kwargs.get("indices")
+            if indices is None:
+                return original(attention, query, key, value, attention_mask, **kwargs)
+            if attention_mask is not None or kwargs.get("dropout", 0.0):
+                raise ValueError("TileLang QSA takes indices only, without dropout")
+            if not (query.is_cuda and query.dtype is torch.bfloat16):
+                raise ValueError(
+                    f"TileLang QSA needs BF16 CUDA inputs, got {query.dtype}"
+                )
+            output = tilelang_qsa.qsa_sparse_gqa(
+                query.transpose(1, 2).contiguous(),
+                key.transpose(1, 2).contiguous(),
+                value.transpose(1, 2).contiguous(),
+                indices,
+                scale=kwargs["scaling"],
+            )
+            return output, None
+
+        def build_attention_mask_from_topk(
+            config, topk_indices, query_states, kv_length
+        ):
+            return None
+
+        build_attention_mask_from_topk.__wrapped__ = original_mask
+        module.build_attention_mask_from_topk = build_attention_mask_from_topk
+
+    interface.__wrapped__ = original
+    ALL_ATTENTION_FUNCTIONS.register("sdpa", interface)
+    try:
+        yield receipt
+    finally:
+        ALL_ATTENTION_FUNCTIONS.register("sdpa", original)
+        module.build_attention_mask_from_topk = original_mask
 
 
 @contextmanager
@@ -257,13 +361,16 @@ def packing_runtime(student: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
             if torch.cuda.is_available()
             else {"device": "cpu", "constrained": False}
         )
-        with deterministic_qsa_selection() as selection:
+        with (
+            deterministic_qsa_selection() as selection,
+            qsa_attention(qsa_attention_backend(student["training"])) as attention,
+        ):
             yield {
                 "enabled": True,
                 "recipe": PACKING_RECIPE,
                 "versions": versions,
                 "bf16_matmul": bf16_matmul,
-                "full_attention": "transformers_qsa_topk_mask_sdpa",
+                "full_attention": attention,
                 "qsa_selection": selection,
                 "convolution": "seq_idx",
                 "recurrent_state": "cu_seq_lens",
@@ -283,6 +390,48 @@ def packing_runtime(student: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
 
 
 _CURRENT_GDN: ContextVar[Any] = ContextVar("gleipnir_qwen4_gdn", default=None)
+
+
+def hub_kernel_closure(installed: Any) -> dict[str, Any]:
+    """The closure of Transformers' kernel-dispatch wrapper around a Qwen 4
+    module-level function: ``torch_function`` and the ``implementation`` it
+    dispatches to on supported devices. Under the GDN slots, the wrapper they
+    replaced. Raises if the wrapper layout is not the audited one."""
+    import torch
+
+    function = getattr(installed, "__wrapped__", installed)  # the GDN slots
+    if isinstance(function, torch.nn.Module):  # kernels' Func module
+        cells = type(function).forward.__closure__ or ()
+        wrapped = [c.cell_contents for c in cells if callable(c.cell_contents)]
+        wrapped = [f for f in wrapped if hasattr(f, "__wrapped__")]
+        function = wrapped[0] if len(wrapped) == 1 else None
+    names = getattr(getattr(function, "__code__", None), "co_freevars", ())
+    if "implementation" not in names or "torch_function" not in names:
+        raise RuntimeError("unexpected Transformers kernel wrapper layout")
+    return dict(
+        zip(names, (c.cell_contents for c in function.__closure__), strict=True)
+    )
+
+
+def bound_kernel_modules() -> dict[str, str]:
+    """Modules of the kernels Transformers bound for Qwen 4's convolution and
+    GDN on supported devices (``torch`` modules mean the reference fallback)."""
+    import inspect
+
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    def bound(name: str) -> str:
+        installed = getattr(module, name)
+        try:
+            return hub_kernel_closure(installed)["implementation"].__module__
+        except RuntimeError:
+            # Replaced outright (the CPU bring-up's reference kernels).
+            return inspect.unwrap(installed).__module__
+
+    return {
+        name: bound(name)
+        for name in ("causal_conv1d_fn", "torch_chunk_gated_delta_rule")
+    }
 
 
 def _default_gated_delta_kernel(original: Any) -> Any:
@@ -365,11 +514,92 @@ def expose_gated_delta_kernels(model: Any) -> int:
     return len(layers)
 
 
+def packed_dilated_causal_conv1d(
+    hidden_states: Any,
+    weight: Any,
+    bias: Any,
+    activation: str | None,
+    dilation: int,
+    seq_idx: Any,
+) -> Any:
+    """Depthwise causal convolution over packed sequences, any dilation.
+
+    Matches Transformers' torch ``causal_conv1d_fn`` run on each sequence alone
+    (zero left padding): every tap is masked where it would reach into the
+    previous sequence. ``hidden_states`` is ``[batch, channels, time]``,
+    ``weight`` ``[channels, width]`` and ``seq_idx`` ``[batch, time]``.
+    """
+    import torch
+    import torch.nn.functional as F
+    from transformers.activations import ACT2FN
+
+    x = hidden_states.to(weight.dtype)
+    length = x.shape[-1]
+    if seq_idx.shape != (x.shape[0], length):
+        raise ValueError("seq_idx must be [batch, time]")
+    positions = torch.arange(length, device=x.device).expand_as(seq_idx)
+    is_start = F.pad(seq_idx[:, 1:] != seq_idx[:, :-1], (1, 0), value=True)
+    starts = torch.where(is_start, positions, torch.zeros_like(positions))
+    position = positions - torch.cummax(starts, dim=-1).values
+    width = weight.shape[-1]
+    out = None
+    for tap in range(width):
+        offset = (width - 1 - tap) * dilation
+        shifted = F.pad(x, (offset, 0))[..., :length] if offset else x
+        term = shifted * weight[:, tap, None]
+        if offset:
+            term = term * (position >= offset).unsqueeze(1).to(term.dtype)
+        out = term if out is None else out + term
+    if bias is not None:
+        out = out + bias[:, None]
+    if activation is not None:
+        out = ACT2FN[activation](out)
+    return out.to(hidden_states.dtype)
+
+
+def install_packed_dilated_convolution() -> None:
+    """Route Qwen 4's dilated packed convolution (the per-layer-embedding
+    block) to :func:`packed_dilated_causal_conv1d`. Dao's kernel has no
+    dilation, so Transformers would fall back to torch, which refuses packing;
+    undilated calls and unpacked calls keep Transformers' dispatch."""
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    original = module.causal_conv1d_fn
+    if getattr(original, "_gleipnir_qwen4_conv", False):
+        return
+
+    def convolution(
+        hidden_states, weight, bias=None, activation=None, dilation=1, **kwargs
+    ):
+        seq_idx = kwargs.get("seq_idx")
+        if dilation != 1 and seq_idx is not None:
+            return packed_dilated_causal_conv1d(
+                hidden_states, weight, bias, activation, dilation, seq_idx
+            )
+        return original(
+            hidden_states,
+            weight,
+            bias,
+            activation=activation,
+            dilation=dilation,
+            **kwargs,
+        )
+
+    convolution._gleipnir_qwen4_conv = True
+    convolution.__wrapped__ = original
+    module.causal_conv1d_fn = convolution
+
+
 def configure_loaded_model(model: Any, training: Mapping[str, Any]) -> dict[str, Any]:
     """Select the expert kernel and record the architecture this run trained."""
     implementation = training.get("experts_implementation", "grouped_mm")
+    if getattr(model, "use_kernels", False):
+        # Transformers >= 5.2x kernelizes on every train()/eval() switch,
+        # replacing the pinned kernels with downloaded Hub builds.
+        raise ValueError("Hub kernels are enabled; set USE_HUB_KERNELS=0")
     model.set_experts_implementation(implementation)
     gated_delta_layers = expose_gated_delta_kernels(model)
+    install_packed_dilated_convolution()
     config = text_config(model)
     layer_types = list(config.layer_types)
     return {
@@ -387,4 +617,154 @@ def configure_loaded_model(model: Any, training: Mapping[str, Any]) -> dict[str,
         "hc_count": int(config.hc_count),
         "router_aux_loss": "not_applied",
         "gated_delta_slots": gated_delta_layers,
+        "bound_kernel_modules": bound_kernel_modules(),
+        "dilated_packed_convolution": "gleipnir_masked_torch",
     }
+
+
+def _expert_lora_factors(wrapper: Any, dtype: Any) -> tuple[Any, Any, float] | None:
+    """``(A [E, in, r], B [E, r, out], scaling)`` of a ParamWrapper's adapter.
+
+    PEFT stores ``lora_A`` rows expert-major (``expert * r + rank``) and
+    ``lora_B`` columns rank-major (``rank * E + expert``); see
+    ``ParamWrapper.get_delta_weight``.
+    """
+    if wrapper.disable_adapters:
+        return None
+    adapters = [name for name in wrapper.active_adapters if name in wrapper.lora_A]
+    if len(adapters) != 1:
+        raise ValueError(f"activation expert LoRA needs one adapter, got {adapters}")
+    (adapter,) = adapters
+    experts = wrapper.num_experts
+    weight_a = wrapper.lora_A[adapter].weight
+    weight_b = wrapper.lora_B[adapter].weight
+    factor_a = weight_a.reshape(experts, -1, weight_a.shape[-1]).transpose(-2, -1)
+    factor_b = weight_b.reshape(weight_b.shape[0], -1, experts).permute(2, 1, 0)
+    return (
+        factor_a.to(dtype),
+        factor_b.to(dtype).contiguous(),
+        float(wrapper.scaling[adapter]),
+    )
+
+
+def lora_grouped_mm_experts_forward(
+    experts: Any,
+    gate_up: tuple[Any, Any, float] | None,
+    down: tuple[Any, Any, float] | None,
+    hidden_states: Any,
+    top_k_index: Any,
+    top_k_weights: Any,
+) -> Any:
+    """Transformers' grouped-mm experts forward, with LoRA on the activations.
+
+    Each projection adds ``scaling * (x A_e^T) B_e^T`` through two rank-``r``
+    grouped GEMMs instead of building ``W_e + B_e A_e`` for every expert.
+    """
+    import torch
+    from transformers.integrations import moe
+
+    num_top_k = top_k_index.size(-1)
+    num_tokens, hidden_dim = hidden_states.shape
+    sample_weights = top_k_weights.reshape(-1)
+    expert_ids, permutation = torch.sort(top_k_index.reshape(-1))
+    selected = hidden_states[permutation // num_top_k]
+    counts_input = (
+        expert_ids.float()
+        if hidden_states.device.type in ("cpu", "mps")
+        else expert_ids.int()
+    )
+    tokens_per_expert = torch.histc(
+        counts_input, bins=experts.num_experts, min=0, max=experts.num_experts - 1
+    )
+    offsets = torch.cumsum(tokens_per_expert, dim=0, dtype=torch.int32)
+
+    def project(
+        inputs: Any, weight: Any, factors: tuple[Any, Any, float] | None
+    ) -> Any:
+        output = moe._grouped_linear(inputs, weight, offsets, is_transposed=False)
+        if factors is None:
+            return output
+        factor_a, factor_b, scaling = factors
+        low_rank = moe._grouped_mm(inputs, factor_a, offs=offsets)
+        return output + scaling * moe._grouped_mm(low_rank, factor_b, offs=offsets)
+
+    projected = experts._apply_gate(project(selected, experts.gate_up_proj, gate_up))
+    projected = project(projected, experts.down_proj, down)
+    projected = moe._unsort(projected, permutation)
+    output = moe._weighted_sum(
+        projected.view(num_tokens, num_top_k, hidden_dim),
+        sample_weights.view(num_tokens, num_top_k),
+    )
+    return output.to(hidden_states.dtype)
+
+
+def install_activation_expert_lora(model: Any) -> int:
+    """Route each PEFT-wrapped expert block through the activation-side forward.
+
+    The PEFT parameters, initialization and saved adapter stay unchanged; only
+    the forward of the outermost ``ParamWrapper`` is replaced.
+    """
+    from peft.tuners.lora.layer import ParamWrapper
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    wrappers = [m for m in model.modules() if isinstance(m, ParamWrapper)]
+    inner = {id(m.base_layer) for m in wrappers}
+    installed = 0
+    for outer in wrappers:
+        if id(outer) in inner:
+            continue
+        chain, layer = [], outer
+        while isinstance(layer, ParamWrapper):
+            chain.append(layer)
+            layer = layer.base_layer
+        if not isinstance(layer, module.Qwen4MoeTextExperts):
+            raise ValueError(
+                f"unexpected target_parameters base {type(layer).__name__}"
+            )
+        by_name = {wrapper.parameter_name: wrapper for wrapper in chain}
+        if sorted(by_name) != sorted(EXPERT_PARAMETERS) or len(chain) != 2:
+            raise ValueError(
+                f"expert LoRA must adapt {EXPERT_PARAMETERS}, got {sorted(by_name)}"
+            )
+        layout = (
+            layer.has_gate,
+            layer.has_bias,
+            layer.is_transposed,
+            layer.is_concatenated,
+            layer.has_post_expert_norm,
+            layer._is_expert_parallel,
+            layer.config._experts_implementation,
+        )
+        if layout != (True, False, False, True, False, False, "grouped_mm"):
+            raise ValueError(f"unexpected Qwen 4 experts layout {layout}")
+
+        def forward(
+            hidden_states, top_k_index, top_k_weights, _by_name=by_name, _experts=layer
+        ):
+            if any(wrapper.merged for wrapper in _by_name.values()):
+                raise ValueError("activation expert LoRA does not run merged adapters")
+            dtype = _experts.gate_up_proj.dtype
+            return lora_grouped_mm_experts_forward(
+                _experts,
+                _expert_lora_factors(_by_name["gate_up_proj"], dtype),
+                _expert_lora_factors(_by_name["down_proj"], dtype),
+                hidden_states,
+                top_k_index,
+                top_k_weights,
+            )
+
+        outer.forward = forward
+        outer._gleipnir_activation_expert_lora = True
+        installed += 1
+    return installed
+
+
+def configure_adapted_model(model: Any, training: Mapping[str, Any]) -> dict[str, Any]:
+    """Apply the selected expert LoRA forward once PEFT has wrapped the model."""
+    application = expert_lora_application(training)
+    receipt: dict[str, Any] = {"application": application}
+    if application == "activations":
+        receipt["expert_blocks"] = install_activation_expert_lora(model)
+        if receipt["expert_blocks"] == 0:
+            raise ValueError("activation expert LoRA found no adapted expert blocks")
+    return receipt

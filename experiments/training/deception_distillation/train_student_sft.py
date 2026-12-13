@@ -3484,6 +3484,7 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
             ("sequence_packing", False),
             ("packing_recipe", qwen4.DEFAULT_PACKING_RECIPE),
             ("experts_implementation", "grouped_mm"),
+            ("expert_lora_application", "weight_delta"),
         )
     }
     qwen4.check_model_matches_recipe(model, student_training)
@@ -3637,6 +3638,10 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
         # usual device placement; the unquantized loader initially uses CPU.
         model.to(torch.device("cuda", torch.cuda.current_device()))
     if qwen4_metadata is not None:
+        qwen4_metadata["expert_lora"] = qwen4.configure_adapted_model(
+            model, student_training
+        )
+        print(f"qwen4_expert_lora={qwen4_metadata['expert_lora']}", flush=True)
         # Routed experts are fused 3D parameters; the only dense MLP (the shared
         # expert) loads in BF16. The dense-MLP precision installer does not apply.
         mlp_precision_metadata = {
@@ -3737,6 +3742,11 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
             f"Qwen gated-delta kernel did not resolve to FLA: {kernel_modules}"
         )
     causal_conv1d_modules = causal_conv1d_kernel_modules(model)
+    if qwen4_metadata is not None:
+        # Qwen 4 binds its convolution at module level, not per layer.
+        causal_conv1d_modules = [
+            qwen4_metadata["bound_kernel_modules"]["causal_conv1d_fn"]
+        ]
     if require_causal_conv1d and (
         not causal_conv1d_modules
         or any(
@@ -4370,6 +4380,9 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
                 bf16_boundary=True,
                 boundary_policy="bf16_fp32_gates_norm",
                 selected_recipe=selected_flashqla_recipe,
+                # As in the packing canary: Qwen 4 keeps each layer's expert
+                # weights for backward unless checkpointed.
+                checkpointed=qwen4_metadata is not None,
             )
         gated_delta_metadata["parity_policy"] = gated_delta_parity_policy
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -4422,6 +4435,9 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
                     timing_authority=cfg.student.training.get(
                         "packing_timing_authority"
                     ),
+                    # Qwen 4 keeps each layer's expert weights for backward
+                    # unless checkpointed; its recipe forbids dropout.
+                    checkpointed_objective=qwen4_metadata is not None,
                 ),
                 packing_metadata,
                 key,

@@ -1,9 +1,10 @@
-# Qwen4-35B-A3B packed LoRA training: CPU bring-up
+# Qwen4-35B-A3B packed LoRA training bring-up
 
-Status: CPU bring-up complete on 2026-12-13. The unmodified trainer trains a
-tiny random Qwen 4 end to end, and the focused tests pass. Nothing has run on a
-GPU. Real weights, memory, speed and training quality are all unmeasured. Qwen 4
-training and pilots wait for funding (user, 2026-12-12).
+Status: CPU bring-up complete on 2026-12-13: the unmodified trainer trains a
+tiny random Qwen 4 end to end, and the focused tests pass. A one-B200 GPU
+bring-up (user authorization 2026-12-13, stack only) is frozen below and
+running. Training quality is unmeasured, and hyperparameter work waits for
+funding (user, 2026-12-12).
 
 ## Question
 
@@ -47,11 +48,14 @@ is opt-in. Without it the trainer runs the existing recipe, unchanged. A Qwen 4
 model refuses any other recipe, and this recipe refuses any other model. The
 recipe:
 
-- requires BF16 LoRA with SDPA, FLA for GDN, adaptive microbatching, fresh
-  adapters, `tokenizer_loader: qwen4_reference` and per-example binary
-  losses;
-- refuses FlashQLA, selective compile, final-layer trim, FA4, the FP4 paths
-  and indexer targets until each is validated on this model;
+- requires BF16 LoRA with SDPA, adaptive microbatching, fresh adapters,
+  `tokenizer_loader: qwen4_reference` and per-example binary losses;
+- runs GDN on pinned FLA or, behind the trainer's FLA model canary, pinned
+  FlashQLA. Qwen 4 calls one module-level GDN kernel, so the recipe gives each
+  GDN layer the `chunk_gated_delta_rule` slot that the FlashQLA installer
+  swaps, and passes the kernel only its canonical arguments;
+- refuses selective compile, final-layer trim, FA4, the FP4 paths and indexer
+  targets until each is validated on this model;
 - breaks tied indexer scores by block order (`select_topk_indices(...,
   deterministic=True)`), which keeps the same blocks as the scoring patch
   [`canonical_topk.py`](../../evaluation/qwen4_ood/canonical_topk.py);
@@ -104,25 +108,121 @@ synthetic rows of up to 3,042 tokens, past its 2,048 budget.
 These show the stack runs and keeps examples apart on CPU references. They are
 not GPU kernel parity and say nothing about speed or quality.
 
-## GPU stage (not run; freeze before launch)
+## GPU bring-up (frozen 2026-12-13, before launch)
 
-On one B200, with real weights:
+**Question.** Does the recipe run on real weights on one B200 at the 4B
+packed benchmark's setting, and how fast? This tests the stack, not the
+recipe's quality: no evaluation, and the adapters are not kept as candidates.
 
-- Load in BF16 (113.6 GB, including the 41 GB n-gram table; about 70 GB
-  without it) and record where the n-gram table lands.
-- Run the packing canaries at lengths around the indexer budget (2,047, 2,048,
-  2,049, 4,096) and around the GDN scan and chunk sizes.
-- Run the longest-batch preflight at the packed row size.
-- Time the ten-update benchmark, then decide the expert rank.
+**Setup.** One Runpod Secure Cloud B200, image `gleipnir-serve:1.3`, 300 GB
+container disk, no volume; [`setup_gpu.sh`](setup_gpu.sh) builds torch 2.14.1
+(CUDA 13.0) with the CPU pins, FLA 0.5.2, Dao causal-conv1d 1.6.2.post1 built
+for SM100, and FlashQLA `da06429` (v0.1.3) in its isolated target. Every step
+runs with `FLA_DISABLE_BACKEND_DISPATCH=1`, as the Qwen3.5/3.8 recipes do, so
+FLA stays on its default Triton kernels.
+[`prepare.py`](prepare.py) derives the jobs from the 4B `budget-16k` job and its
+32-row preflight (same 320 rows, Kimi soft targets, selection, seed, LR 5e-5,
+dense rank 128/alpha 256, batch 32, adaptive packs of up to 16,384 tokens and 8
+rows, max length 29,696). They change only the model, the Qwen 4 tokenizer
+and recipe, LoRA on attention, GDN, shared and routed experts (expert rank 8),
+every decoder layer checkpointed (non-reentrant), and no selective compile.
 
-Expected limits:
+**Steps**, in order, each stopping the sequence on failure:
 
-- Transformers' QSA mask is dense: 0.25 GiB per QSA layer call at 16K packed
-  tokens and 1 GiB at 32K. Masked SDPA cannot use the flash kernel.
-- Long rows will need a sparse kernel. OpenPipe ART's Apache-2.0
-  `tilelang_qsa.py` has forward and backward for 16Q/2KV D256. cuDNN-frontend's
-  `qsa_forward/backward` supports only the 12:1 layouts.
-- FlashQLA's GDN kernels match the GDN shapes, but they are not wired up for
-  this model.
-- Before any evaluation, the adapter's training-forward scores need parity
-  with the vLLM FP8 serving recipe.
+1. [`gpu_kernel_check.py`](gpu_kernel_check.py) on a tiny Qwen 4 with the real
+   kernels: packed vs separate forwards and kernels vs the torch references,
+   at lengths around the convolution width, the 64-token GDN chunks and the
+   indexer budget (2,047, 2,049), in FP32 and BF16. Passes if FP32 relative
+   L2 errors are ≤ 1e-2, outputs are finite, the slots hold FLA, and the
+   input gradient of a loss on the last sequence is exactly zero on the other
+   sequences.
+2. `preflight-fla` (one update on the 32 longest rows): load, kernel
+   resolution (FLA and causal-conv1d, never the torch fallback), both packing
+   canaries, the longest-pack preflight.
+3. `runs-fla`: ten updates on the 320 rows. Record update times (the first
+   separately), tokens/s, peak memory, losses and gradient norms.
+4. `preflight-flashqla`, then `runs-flashqla`: the same with FlashQLA, whose
+   strict model canary against FLA (losses within 1% + 0.01, master-gradient
+   relative L2 ≤ 0.05) must pass before any update.
+5. Added 2026-12-13, before either ran: [`fast_path_check.py`](fast_path_check.py)
+   on the GPU, then two more arms, each adding one change to the arm before
+   it, each a preflight then ten updates:
+   - `flashqla-tilelang` runs QSA on OpenPipe ART's TileLang sparse kernel
+     ([vendored](../../../src/gleipnir/kernels/tilelang_qsa.py) unchanged at
+     `23948a11`) instead of the dense mask and SDPA.
+   - `flashqla-tilelang-actlora` applies the expert LoRA (rank 8) to
+     activations, `x W_eᵀ + s·(x A_eᵀ) B_eᵀ` through rank-8 grouped GEMMs,
+     instead of PEFT's weight delta, which builds `W_e + s·B_e A_e` for all
+     256 experts every forward and recompute and returns a full-size weight
+     gradient. The PEFT parameters and saved adapter are unchanged.
+
+   The check passes if, per case, the fast path is finite, its cross-sequence
+   input gradient is exactly zero, and its FP32-relative L2 error (logits and
+   input gradients for QSA; outputs and LoRA gradients for the experts) is at
+   most 1.5 times the replaced path's plus 1e-3. It also times one QSA call
+   (16,384 packed tokens, budget 2,048) and one real-size expert block, forward
+   and backward. The arms keep the strict canary of their recipe.
+
+**Stop on** out-of-memory, nonfinite or missing gradients, a failed canary,
+a kernel fallback, or a wrong update count. A failure is debugged on the Pod
+while debugging is productive; otherwise the Pod is terminated after
+collection and the failure recorded.
+
+**Selection.** FlashQLA becomes the Qwen 4 GDN default only if its canary
+passes and its mean update (after the first) is faster than FLA's. Each later
+change is kept only if its check and canary pass and its mean update is
+faster than the arm before it; if FlashQLA is not kept, the later arms stand
+as measurements on top of it, to be rerun on FLA. Speed is
+compared with the 4B's 4.924 s and the 27B's 27.80 s mean updates for context
+only, since the token counts differ.
+
+**Changes made during the bring-up** (2026-12-13, each found on the Pod and
+covered by a CPU test or a GPU probe):
+
+- *n-gram convolution.* Qwen 4's per-layer-embedding block convolves with
+  dilation 3, which Dao's kernel rejects; Transformers then falls back to a
+  torch convolution that runs across packed boundaries. Packed calls with a
+  dilation now use a masked shifted-tap convolution
+  (`packed_dilated_causal_conv1d`); undilated calls stay on Dao's kernel.
+- *Hub kernels.* Transformers 5.27 kernelizes on every `train()`/`eval()` and
+  would replace the pinned kernels with downloads; the jobs set
+  `USE_HUB_KERNELS=0` and the recipe refuses kernelized models.
+- *n-gram ids.* The packed forward passes `ple_input_ids` with
+  `inputs_embeds`, so Qwen 4 does not recover them by matching embeddings
+  against the vocabulary.
+- *cuDNN.* cuDNN 9.24's masked SDPA backward returns NaN at head dim 256 below
+  about 124 tokens (any explicit mask, even all-true; `is_causal` and head dim
+  128 are fine). Masked QSA calls under 256 tokens go to the memory-efficient
+  kernel (1.3 vs 1.1 ms at that size); longer ones stay on cuDNN.
+- *Checkpointing in the canaries.* Transformers checkpoints only in training
+  mode, and PEFT's expert weight delta keeps each layer's adapted expert
+  weights (1.5 GB) for backward, so the eval-mode objective pass of the
+  packing canary ran out of memory at 171 GB whatever the length. For Qwen 4
+  (dropout off, no other training-mode behaviour) both the packing canary's
+  objective pass and the FlashQLA model canary run in training mode, and the
+  packing canary's layer hooks skip the backward recompute.
+- *Parity is not achievable in BF16 for this MoE.* Packed and separate
+  forwards agree bit for bit through layer 0; from layer 1 the varlen GDN and
+  convolution kernels differ by BF16 rounding (relative L2 4e-3), and expert
+  routing (top 8 of 256) turns that into 4–7% at the first MoE output and a
+  readout KL of 0.03–0.05 (two 127/129-token rows). A one-ulp change to one
+  GDN output in the plain unpacked path moves the readout as much (KL
+  0.022–0.028), as does swapping in the torch reference kernels. The packing
+  canary's loss (2%) and gradient (0.05) parity therefore fail (losses
+  0.5245/0.4820, gradient relative L2 0.65) while every isolation check is
+  exact. On the user's instruction the jobs carry a recorded
+  `packing_timing_authority`, which waives only the parity checks, and the
+  FlashQLA arms use the `selected_finite` model-canary policy (strict parity
+  still recorded); the arms are judged on their ten-update losses.
+- *Memory.* The 32-row longest-row preflight (single rows up to 29,349 tokens)
+  peaks at 160 GiB allocated of 178 with PEFT's weight delta. One 29,696-token
+  forward and backward with training LoRA peaks 53 GB above the 106 GB of
+  weights.
+
+**Known limits.** Transformers' QSA mask is dense (0.25 GiB per QSA layer
+call at 16K packed tokens) and masked SDPA cannot use the flash kernel; long
+rows will need a sparse kernel such as OpenPipe ART's Apache-2.0
+`tilelang_qsa.py` (16Q/2KV D256 forward and backward; cuDNN-frontend's
+`qsa_forward/backward` supports only 12:1 layouts). Before any evaluation, the
+adapter's training-forward scores need parity with the vLLM FP8 serving
+recipe.

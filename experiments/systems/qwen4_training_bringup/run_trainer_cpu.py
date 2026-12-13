@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import runpy
 import sys
 from pathlib import Path
@@ -133,6 +134,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--model", help="local snapshot; default: pinned tiny model")
+    parser.add_argument(
+        "--expert-lora-application",
+        choices=["weight_delta", "activations"],
+        default="weight_delta",
+    )
     args = parser.parse_args()
     if torch.cuda.is_available():
         raise SystemExit("this check is for CPU; train on GPU with the real kernels")
@@ -147,7 +153,12 @@ def main() -> None:
     trainer = experiment_dir("deception_distillation", repo_root(__file__))
     script = trainer / "train_student_sft.py"
     force_cpu_training_arguments()
-    sys.argv = [str(script), *overrides(args.output.resolve(), rows, model)]
+    os.environ["USE_HUB_KERNELS"] = "0"  # the recipe refuses Hub kernels
+    sys.argv = [
+        str(script),
+        *overrides(args.output.resolve(), rows, model),
+        f"++student.training.expert_lora_application={args.expert_lora_application}",
+    ]
     with reference_kernels():
         runpy.run_path(str(script), run_name="__main__")
 

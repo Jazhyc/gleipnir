@@ -194,8 +194,14 @@ def install_with_model_canary(
     layer_indices: list[int] | None = None,
     ten_step_learning_comparison: bool = False,
     selected_recipe: bool = False,
+    checkpointed: bool = False,
 ) -> dict[str, Any]:
-    """Compare native-model losses and unclipped master gradients before updates."""
+    """Compare native-model losses and unclipped master gradients before updates.
+
+    ``checkpointed`` runs the comparison in training mode, where Transformers
+    applies gradient checkpointing; only for models whose sole training-mode
+    behaviour is dropout, with dropout off (Qwen 4).
+    """
     import math
 
     import torch
@@ -228,8 +234,10 @@ def install_with_model_canary(
     config = getattr(config, "text_config", None) or config
     layer_types = getattr(config, "layer_types", None) or []
     expected = sum(kind == "linear_attention" for kind in layer_types)
-    if not modules or len(modules) != expected or any(
-        not f.__module__.startswith("fla.ops.") for _, f in originals
+    if (
+        not modules
+        or len(modules) != expected
+        or any(not f.__module__.startswith("fla.ops.") for _, f in originals)
     ):
         raise ValueError(
             f"expected all {expected} linear-attention layers to use pinned FLA"
@@ -253,7 +261,7 @@ def install_with_model_canary(
     ):
         raise ValueError("selected FlashQLA recipe requires FP32 master adapters")
     training = model.training
-    model.eval()
+    model.train(checkpointed)
     reference_losses = []
     with torch.no_grad():
         reference_losses = [float(loss_forward(b).detach()) for b in batches]

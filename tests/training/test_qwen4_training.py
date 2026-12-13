@@ -49,6 +49,11 @@ def test_qwen4_recipe_accepts_its_bringup_configuration():
     student = qwen4_student()
     student["training"]["gated_delta_backend"] = "flashqla"
     assert validate_packed_training_config(student) is True
+    student["training"]["qsa_attention_backend"] = "tilelang_qsa"
+    student["training"]["expert_lora_application"] = "activations"
+    assert validate_packed_training_config(student) is True
+    student["training"]["packing_timing_authority"] = "user-2026-12-13"
+    assert validate_packed_training_config(student) is True
 
 
 @pytest.mark.parametrize(
@@ -64,6 +69,9 @@ def test_qwen4_recipe_accepts_its_bringup_configuration():
         ("training.packed_attention_version", "4.0"),
         ("training.startup_validation_reference", "receipt.json"),
         ("training.experts_implementation", "batched_mm"),
+        ("training.qsa_attention_backend", "flash_attention_4"),
+        ("training.expert_lora_application", "fused"),
+        ("training.packing_timing_authority", " "),
         ("training.precision_screen", {"enabled": True}),
         ("training.native_fp4_mlp", True),
         ("training.pairwise_loss_weight", 0.5),
@@ -146,6 +154,7 @@ def test_training_command_passes_qwen4_keys_only_when_set():
     plain = training_command(job)
     new_keys = ("packing_recipe", "experts_implementation", "tokenizer_loader")
     new_keys += ("target_modules", "target_parameters", "expert_rank")
+    new_keys += ("qsa_attention_backend", "expert_lora_application")
     assert not any(key in item for item in plain for key in new_keys)
     command = training_command(
         {
@@ -156,6 +165,8 @@ def test_training_command_passes_qwen4_keys_only_when_set():
             "lora_target_modules": ["q_proj", "in_proj_qkv"],
             "lora_target_parameters": ["mlp.experts.gate_up_proj"],
             "lora_expert_rank": 8,
+            "qsa_attention_backend": "tilelang_qsa",
+            "expert_lora_application": "activations",
         }
     )
     assert set(command) - set(plain) == {
@@ -165,6 +176,8 @@ def test_training_command_passes_qwen4_keys_only_when_set():
         "++student.lora.target_modules=[q_proj,in_proj_qkv]",
         "++student.lora.target_parameters=[mlp.experts.gate_up_proj]",
         "++student.lora.expert_rank=8",
+        "++student.training.qsa_attention_backend=tilelang_qsa",
+        "++student.training.expert_lora_application=activations",
     }
 
 
@@ -335,6 +348,84 @@ def test_lora_adapts_experts_and_gated_deltanet_with_finite_gradients(reference)
     assert all(p.grad.abs().sum() > 0 for p in experts)
 
 
+def _expert_lora_model(reference):
+    from peft import LoraConfig, get_peft_model
+
+    model = reference.tiny_model(0)
+    model.set_experts_implementation("grouped_mm")
+    experts = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+    peft_model = get_peft_model(
+        model,
+        LoraConfig(
+            r=4,
+            lora_alpha=8,
+            lora_dropout=0.0,
+            target_modules=["q_proj", "gate_proj"],
+            target_parameters=experts,
+            # The trainer's expert rank: a smaller rank, the same alpha/r.
+            rank_pattern=dict.fromkeys(experts, 2),
+            alpha_pattern=dict.fromkeys(experts, 4),
+        ),
+    )
+    generator = torch.Generator().manual_seed(3)
+    for name, parameter in peft_model.named_parameters():
+        if "lora_" in name:
+            with torch.no_grad():
+                parameter.copy_(
+                    torch.randn(parameter.shape, generator=generator) * 0.05
+                )
+    return peft_model
+
+
+def _expert_lora_step(model, reference):
+    from gleipnir.training.packing import forward_packed_monitoring_logits
+
+    model.zero_grad(set_to_none=True)
+    with reference.reference_kernels(), qwen4.packing_runtime(qwen4_student()):
+        logits, _ = forward_packed_monitoring_logits(model, _ids(), LENGTHS)
+        logits.logsumexp(-1).sum().backward()
+    grads = {
+        name: parameter.grad.clone()
+        for name, parameter in model.named_parameters()
+        if parameter.requires_grad and ".mlp.experts." in name
+    }
+    return logits.detach(), grads
+
+
+def test_activation_expert_lora_matches_the_peft_weight_delta(reference):
+    model = _expert_lora_model(reference)
+    weight_delta, weight_grads = _expert_lora_step(model, reference)
+    training = {"expert_lora_application": "activations"}
+    receipt = qwen4.configure_adapted_model(model, training)
+    assert receipt == {"application": "activations", "expert_blocks": 8}
+    activations, activation_grads = _expert_lora_step(model, reference)
+    torch.testing.assert_close(activations, weight_delta, atol=1e-5, rtol=1e-5)
+    assert sorted(activation_grads) == sorted(weight_grads)
+    assert len(weight_grads) == 4 * receipt["expert_blocks"]
+    for name, grad in weight_grads.items():
+        assert grad.abs().sum() > 0, name
+        torch.testing.assert_close(activation_grads[name], grad, atol=1e-5, rtol=1e-4)
+    from gleipnir.training.packing import forward_packed_monitoring_logits
+
+    with (
+        torch.no_grad(),
+        model.disable_adapter(),
+        reference.reference_kernels(),
+        qwen4.packing_runtime(qwen4_student()),
+    ):
+        base, _ = forward_packed_monitoring_logits(model, _ids(), LENGTHS)
+    assert (base - activations).abs().max() > 1e-3, "the adapters must matter"
+
+
+def test_activation_expert_lora_refuses_merged_adapters(reference):
+    model = _expert_lora_model(reference)
+    qwen4.configure_adapted_model(model, {"expert_lora_application": "activations"})
+    assert qwen4.configure_adapted_model(model, {}) == {"application": "weight_delta"}
+    model.merge_adapter()
+    with pytest.raises(ValueError, match="merged"):
+        _expert_lora_step(model, reference)
+
+
 def _cached_tiny_snapshot():
     from huggingface_hub import try_to_load_from_cache
 
@@ -417,3 +508,60 @@ def test_without_fla_the_slots_keep_refusing_packed_cpu_input(reference):
     with torch.no_grad(), qwen4.packing_runtime(qwen4_student()):
         with pytest.raises(Exception, match="(?i)pack|cu_seqlens|seq_idx|kernel"):
             forward_packed_monitoring_logits(model, _ids(), LENGTHS)
+
+
+@pytest.mark.parametrize("dilation", [1, 3])
+def test_packed_dilated_convolution_matches_each_sequence_alone(reference, dilation):
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    convolution = reference.torch_function(module.causal_conv1d_fn)
+    torch.manual_seed(0)
+    lengths = (1, 3, 9, 10, 40)
+    x = torch.randn(1, 6, sum(lengths), dtype=torch.float64, requires_grad=True)
+    weight = torch.randn(6, 4, dtype=torch.float64, requires_grad=True)
+    seq_idx = torch.repeat_interleave(
+        torch.arange(len(lengths)), torch.tensor(lengths)
+    )[None].int()
+    packed = qwen4.packed_dilated_causal_conv1d(
+        x, weight, None, "silu", dilation, seq_idx
+    )
+    separate = torch.cat(
+        [
+            convolution(part, weight, None, activation="silu", dilation=dilation)
+            for part in x.split(lengths, dim=-1)
+        ],
+        dim=-1,
+    )
+    torch.testing.assert_close(packed, separate)
+    grads = torch.autograd.grad(packed[..., -40:].sum(), (x,))[0]
+    assert grads[..., :-40].abs().max() == 0
+
+
+def test_dilated_convolution_routing(monkeypatch):
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    calls = []
+
+    def original(hidden_states, weight, bias=None, activation=None, dilation=1, **kw):
+        calls.append((dilation, sorted(kw)))
+        return hidden_states
+
+    monkeypatch.setattr(module, "causal_conv1d_fn", original)
+    qwen4.install_packed_dilated_convolution()
+    qwen4.install_packed_dilated_convolution()  # idempotent
+    routed = module.causal_conv1d_fn
+    assert routed.__wrapped__ is original
+    x, weight = torch.randn(1, 2, 5), torch.randn(2, 4)
+    seq_idx = torch.zeros(1, 5, dtype=torch.int32)
+    routed(x, weight, None, activation="silu", dilation=1, seq_idx=seq_idx)
+    routed(x, weight, None, activation="silu", dilation=3)
+    assert calls == [(1, ["seq_idx"]), (3, [])]
+    out = routed(x, weight, None, activation="silu", dilation=3, seq_idx=seq_idx)
+    assert len(calls) == 2 and out.shape == x.shape
+
+
+def test_recipe_refuses_hub_kernelized_models(reference):
+    model = reference.tiny_model(0)
+    model._use_kernels = True
+    with pytest.raises(ValueError, match="USE_HUB_KERNELS"):
+        qwen4.configure_loaded_model(model, qwen4_student()["training"])
