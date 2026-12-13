@@ -15,10 +15,14 @@ validated Qwen3.5/3.8 recipe in three ways:
 - The selection reaches the attention only as indices, so no gradient flows
   into the indexer, and the recipe never adapts ``index_qk_proj``.
 
-The speed work of the Qwen3.5 recipe (FlashQLA, selective compile, final-layer
-trim, FP4 and FA4 paths) is refused here until it is validated on this model.
-Transformers needs the GPU ``causal-conv1d`` and ``flash-linear-attention``
-kernels to keep packed sequences apart, and fails closed without them.
+Gated DeltaNet runs on pinned FLA, or on pinned FlashQLA behind the same
+model canary against FLA as the Qwen3.5 recipe. Qwen 4's GDN calls one
+module-level kernel, so :func:`expose_gated_delta_kernels` gives each layer the
+``chunk_gated_delta_rule`` slot that the FlashQLA installer swaps. The other
+speed work of the Qwen3.5 recipe (selective compile, final-layer trim, FP4 and
+FA4 paths) is refused until it is validated on this model. Transformers needs
+the GPU ``causal-conv1d`` and FLA kernels to keep packed sequences apart, and
+fails closed without them.
 """
 
 from __future__ import annotations
@@ -37,6 +41,13 @@ PACKING_RECIPE = "qwen4_transformers_qsa"
 PACKING_RECIPES = frozenset({DEFAULT_PACKING_RECIPE, PACKING_RECIPE})
 MINIMUM_VERSIONS = {"transformers": "5.26.0", "peft": "0.22.0"}
 EXPERTS_IMPLEMENTATIONS = frozenset({"eager", "grouped_mm"})
+GATED_DELTA_BACKENDS = frozenset({"fla", "flashqla"})
+# Options that reach the GDN kernel call but that it never reads: packing
+# metadata (the kernels take cu_seqlens) and the model's output flags.
+IGNORED_GDN_KWARGS = frozenset(
+    {"seq_idx", "cu_seq_lens_k", "max_length_q", "max_length_k", "position_ids"}
+    | {"output_attentions", "output_hidden_states"}
+)
 
 _ACTIVE: ContextVar[bool] = ContextVar("gleipnir_qwen4_packing", default=False)
 
@@ -101,7 +112,6 @@ def _failures(student: Mapping[str, Any]) -> list[str]:
         "quantization.mlp_precision": (quantization.get("mlp_precision"), "bf16"),
         "lora.dropout": (lora.get("dropout"), 0),
         "lora.init": (lora.get("init", "default"), "default"),
-        "training.gated_delta_backend": (training.get("gated_delta_backend"), "fla"),
         "training.adaptive_microbatching.enabled": (
             training.get("adaptive_microbatching", {}).get("enabled"),
             True,
@@ -163,6 +173,10 @@ def _failures(student: Mapping[str, Any]) -> list[str]:
             failures.append(f"{key} (dense-MLP FP4 does not apply to experts)")
     if training.get("precision_screen", {}).get("enabled"):
         failures.append("training.precision_screen.enabled")
+    if training.get("gated_delta_backend") not in GATED_DELTA_BACKENDS:
+        failures.append(
+            f"training.gated_delta_backend={training.get('gated_delta_backend')!r}"
+        )
     implementation = training.get("experts_implementation", "grouped_mm")
     if implementation not in EXPERTS_IMPLEMENTATIONS:
         failures.append(f"training.experts_implementation={implementation!r}")
@@ -268,10 +282,94 @@ def packing_runtime(student: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
             torch.backends.cuda.preferred_blas_library(previous[2])
 
 
+_CURRENT_GDN: ContextVar[Any] = ContextVar("gleipnir_qwen4_gdn", default=None)
+
+
+def _default_gated_delta_kernel(original: Any) -> Any:
+    """Pinned FLA on GPU (what Transformers itself dispatches to), else the
+    module's own function (CPU checks)."""
+    try:
+        from fla.ops.gated_delta_rule import chunk_gated_delta_rule
+    except ImportError:
+        return original
+    return chunk_gated_delta_rule
+
+
+def expose_gated_delta_kernels(model: Any) -> int:
+    """Give every Qwen 4 GDN layer a swappable ``chunk_gated_delta_rule``.
+
+    The module-level function dispatches to the slot of the layer whose forward
+    is running, with the canonical FLA/FlashQLA arguments only; packing
+    metadata is dropped and any other argument is refused.
+    """
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    layers = [
+        m for m in model.modules() if isinstance(m, module.Qwen4MoeTextGatedDeltaNet)
+    ]
+    original = module.torch_chunk_gated_delta_rule
+    if not getattr(original, "_gleipnir_qwen4_slots", False):
+
+        def dispatch(query, key, value, g, beta, *args, **kwargs):
+            layer = _CURRENT_GDN.get()
+            if layer is None:
+                return original(query, key, value, g, beta, *args, **kwargs)
+            if args:
+                raise TypeError("Qwen 4 GDN slots take keyword options only")
+            unknown = (
+                set(kwargs)
+                - IGNORED_GDN_KWARGS
+                - {
+                    "initial_state",
+                    "output_final_state",
+                    "use_qk_l2norm_in_kernel",
+                    "cu_seqlens",
+                }
+            )
+            if unknown:
+                raise TypeError(f"unexpected Qwen 4 GDN kernel options: {unknown}")
+            return layer.chunk_gated_delta_rule(
+                query,
+                key,
+                value,
+                g,
+                beta,
+                initial_state=kwargs.get("initial_state"),
+                output_final_state=kwargs.get("output_final_state", False),
+                use_qk_l2norm_in_kernel=kwargs.get("use_qk_l2norm_in_kernel", False),
+                cu_seqlens=kwargs.get("cu_seqlens"),
+            )
+
+        dispatch._gleipnir_qwen4_slots = True
+        dispatch.__wrapped__ = original
+        module.torch_chunk_gated_delta_rule = dispatch
+    # Without FLA, keep the function installed before the slots (Transformers'
+    # wrapper): it refuses packed input rather than mixing sequences.
+    before = module.torch_chunk_gated_delta_rule.__wrapped__
+    kernel = _default_gated_delta_kernel(before)
+    for layer in layers:
+        if getattr(layer, "_gleipnir_gdn_slot", False):
+            continue
+        forward = layer.forward
+
+        def scoped_forward(*args, _layer=layer, _forward=forward, **kwargs):
+            token = _CURRENT_GDN.set(_layer)
+            try:
+                return _forward(*args, **kwargs)
+            finally:
+                _CURRENT_GDN.reset(token)
+
+        layer.forward = scoped_forward
+        layer.chunk_gated_delta_rule = kernel
+        layer._gleipnir_gdn_slot = True
+    return len(layers)
+
+
 def configure_loaded_model(model: Any, training: Mapping[str, Any]) -> dict[str, Any]:
     """Select the expert kernel and record the architecture this run trained."""
     implementation = training.get("experts_implementation", "grouped_mm")
     model.set_experts_implementation(implementation)
+    gated_delta_layers = expose_gated_delta_kernels(model)
     config = text_config(model)
     layer_types = list(config.layer_types)
     return {
@@ -288,4 +386,5 @@ def configure_loaded_model(model: Any, training: Mapping[str, Any]) -> dict[str,
         "num_experts_per_tok": int(config.num_experts_per_tok),
         "hc_count": int(config.hc_count),
         "router_aux_loss": "not_applied",
+        "gated_delta_slots": gated_delta_layers,
     }

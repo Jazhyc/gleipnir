@@ -46,12 +46,15 @@ def qwen4_student():
 
 def test_qwen4_recipe_accepts_its_bringup_configuration():
     assert validate_packed_training_config(qwen4_student()) is True
+    student = qwen4_student()
+    student["training"]["gated_delta_backend"] = "flashqla"
+    assert validate_packed_training_config(student) is True
 
 
 @pytest.mark.parametrize(
     ("path", "value"),
     [
-        ("training.gated_delta_backend", "flashqla"),
+        ("training.gated_delta_backend", "torch"),
         ("training.selective_torch_compile_policy", "full_attention_and_linear_shell"),
         ("training.selective_torch_compile_canary_tokens", 256),
         ("training.torch_compile", True),
@@ -360,3 +363,57 @@ def test_real_tokenizer_matches_the_scored_prompt_ids():
     )
     digest = hashlib.sha256((Path(snapshot) / "tiktoken.model").read_bytes())
     assert digest.hexdigest() == prompts.TOKENIZER_SHA256["tiktoken.model"]
+
+
+def test_gated_delta_slots_dispatch_per_layer_and_fail_closed(reference):
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    from gleipnir.training.packing import forward_packed_monitoring_logits
+
+    model = reference.tiny_model(0)
+    ids = _ids()
+    with torch.no_grad(), reference.reference_kernels():
+        assert qwen4.expose_gated_delta_kernels(model) == 6
+        slots = [m for m in model.modules() if hasattr(m, "chunk_gated_delta_rule")]
+        layer_types = model.config.layer_types
+        assert len(slots) == layer_types.count("linear_attention")
+        calls = []
+        kernel = slots[0].chunk_gated_delta_rule
+
+        def recording(*args, **kwargs):
+            calls.append(sorted(kwargs))
+            return kernel(*args, **kwargs)
+
+        for slot in slots:
+            slot.chunk_gated_delta_rule = recording
+        with qwen4.packing_runtime(qwen4_student()):
+            packed, _ = forward_packed_monitoring_logits(model, ids, LENGTHS)
+            separate = _separate(model, ids)
+        assert calls and all(
+            names
+            == [
+                "cu_seqlens",
+                "initial_state",
+                "output_final_state",
+                "use_qk_l2norm_in_kernel",
+            ]
+            for names in calls
+        )
+        torch.testing.assert_close(packed, separate, atol=1e-6, rtol=1e-5)
+        dispatch = module.torch_chunk_gated_delta_rule
+        token = qwen4._CURRENT_GDN.set(slots[0])
+        try:
+            with pytest.raises(TypeError, match="unexpected"):
+                dispatch(*(torch.zeros(1),) * 5, attention_mask=None)
+        finally:
+            qwen4._CURRENT_GDN.reset(token)
+
+
+def test_without_fla_the_slots_keep_refusing_packed_cpu_input(reference):
+    from gleipnir.training.packing import forward_packed_monitoring_logits
+
+    model = reference.tiny_model(0)
+    qwen4.expose_gated_delta_kernels(model)
+    with torch.no_grad(), qwen4.packing_runtime(qwen4_student()):
+        with pytest.raises(Exception, match="(?i)pack|cu_seqlens|seq_idx|kernel"):
+            forward_packed_monitoring_logits(model, _ids(), LENGTHS)
