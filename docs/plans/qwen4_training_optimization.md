@@ -4,6 +4,26 @@ Status: backlog. Nothing is launched. These are the starting notes for the
 profiling round the user called for after the bring-up.
 Date: 2026-12-13.
 
+## Why optimize now
+
+User direction, 2026-12-13: Qwen 4 is the base for both Gleipnir 2 and
+Gleipnir 3. Gleipnir 3 will try many data-generation strategies and scale up to
+the larger models in the Qwen 4 family. So training speed-ups made now pay back
+over many runs, and faster training means more experiments soon. That makes
+deep optimization worth it, including custom kernels. Two consequences:
+
+- **Prefer work that carries over to the larger Qwen 4 models.** Experts,
+  hyper-connections and QSA kernels should be written for general shapes, not
+  tuned only to the 35B-A3B. Larger models will likely need more than one GPU,
+  which brings expert-parallel communication in.
+- **Fixed per-run cost matters too.** In the bring-up, a ten-update job took
+  818 s, of which 341.5 s was training. The other 476 s went to loading the
+  model, the canaries and saving the adapter, and the separate preflight took
+  805 s more. That's small next to an epoch but large for short data-generation
+  pilots. Cutting it means faster loading, canaries reused from an accepted
+  receipt as the 4B recipe does, and keeping one model resident across
+  pilots.
+
 ## Where we are
 
 The [bring-up](../../experiments/systems/qwen4_training_bringup/README.md#gpu-results-2026-12-13-pod-1k90lbhohmi8rl)
@@ -126,14 +146,15 @@ Gated DeltaNet is a poor target: FlashQLA tied FLA in the bring-up.
   work failed its compile gates. Every kernel needs the canary and a matched
   end-to-end timing. A fast isolated benchmark proves nothing: TileLang QSA was
   0.73× in isolation and still won end to end.
-- **Weigh the effort against what runs cost.** A full epoch is estimated at
-  4.5–5 h on one B200 (about $40–45 at $8.99/h), assuming release-pool updates
-  are as long as the 27B's (310K tokens). Going from 30 s to 10 s per update
-  saves about $30 per run. That pays back only over many runs (sweeps, seeds,
-  variants), and kernel development needs GPU time too.
+- **What a run costs.** A full epoch is estimated at 4.5–5 h on one B200
+  (about $40–45 at $8.99/h), scaled from the 27B's epoch time. Going from 30 s
+  to 10 s per update saves about $30 per run on this model. Gleipnir 2 and 3
+  need many runs, and the larger Qwen 4 models cost more per run, which is the
+  case for optimizing now ("Why optimize now"). Kernel development needs GPU
+  time too.
 
 So: profile, take the memory and overhead levers above, adopt SonicMoE
-unchanged, and write our own kernels only for what still dominates after that.
+unchanged, then write our own kernels for whatever still dominates.
 
 ## FP4 compute: not expected to help yet
 
