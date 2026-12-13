@@ -210,7 +210,11 @@ difference over ten updates. Under the selection rule:
   per-update noise) for 1 GiB less peak memory. The expert LoRA is a small
   share of the step, so its 1.18× isolated gain doesn't show.
 
-For context only: the 4B and 27B took 4.92 s and 27.80 s on the same rows.
+For context only: on the same rows (about 131K tokens per update in their
+tokenizer) the 4B took 4.92 s and the 27B 27.80 s with every layer
+checkpointed, as here, or 24.99 s in its selected recipe (trim, 12 stored
+attention layers), so Qwen 4 is 8% and 20% slower than the 27B despite about
+3B active parameters.
 
 **Why a kernel slower in isolation sped the step up.** The first speed check
 timed QSA only on a 16K pack of 4K–8K rows, where TileLang is 0.74× dense
