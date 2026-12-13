@@ -4371,10 +4371,18 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
                 feature = truncate_direct_prefix(dataset[i % len(dataset)], length)
                 probe_features.append(feature)
 
+            pair = [probe_features[0], probe_features[-1]]
+            if qwen4_metadata is not None:
+                # Qwen 4 trains only packed; its padded path leaves padding
+                # queries with no selected keys, and SDPA returns NaN there.
+                from gleipnir.packed_sequences import collate_packed_monitoring
+
+                pair_batch = collate_packed_monitoring(pair)
+            else:
+                pair_batch = collator(pair)
             gated_delta_metadata = install_with_model_canary(
                 model,
-                [collator([feature]) for feature in probe_features]
-                + [collator([probe_features[0], probe_features[-1]])],
+                [collator([feature]) for feature in probe_features] + [pair_batch],
                 kernel_loss_forward,
                 auto_cp=False,
                 bf16_boundary=True,

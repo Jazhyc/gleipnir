@@ -779,3 +779,15 @@ Created at 19:19 UTC, reachable by 19:27, set up by 19:34 (57 GB of weights), ru
 19:37–20:19 (about three idle minutes before it, when a chained start failed),
 terminated at 20:20 (`podTerminate`; `myself.pods` empty) after verified
 collection of 234 files; about $9.20. No Pod remains.
+
+For the [Qwen 4 training bring-up](../../experiments/systems/qwen4_training_bringup/README.md)
+(user authorization 2026-12-13, one B200, terminated after collection):
+`1k90lbhohmi8rl` (`gleipnir-qwen4-train`, US-TX-6, image `1.3`, machine
+`40ko8z1ne43c`, 24 vCPU, 188 GB RAM, no volume, $8.99/hour, snapshot
+`.runpod/qwen4-train.json`). Created at 16:29 UTC; set up the isolated
+`/root/qwen4-train` venv, preflights and four ten-update arms through 19:16
+(eight FLA preflight attempts while fixing the bring-up bugs the experiment
+records); compiled kernels archived to
+`research/gleipnir/.runpod/caches/qwen4-train-b200-kernels.tar.zst`; terminated
+at 19:20 (`podTerminate`; `myself.pods` empty) after collection of receipts and
+logs (adapters not kept); about $26. No Pod remains.

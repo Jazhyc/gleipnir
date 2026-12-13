@@ -147,10 +147,11 @@ every decoder layer checkpointed (non-reentrant), and no selective compile.
 5. Added 2026-12-13, before either ran: [`fast_path_check.py`](fast_path_check.py)
    on the GPU, then two more arms, each adding one change to the arm before
    it, each a preflight then ten updates:
-   - `flashqla-tilelang` runs QSA on OpenPipe ART's TileLang sparse kernel
+   - `fla-tilelang` (first frozen on FlashQLA as `flashqla-tilelang`; moved
+     to FLA before it ran, once FlashQLA failed selection) runs QSA on OpenPipe ART's TileLang sparse kernel
      ([vendored](../../../src/gleipnir/kernels/tilelang_qsa.py) unchanged at
      `23948a11`) instead of the dense mask and SDPA.
-   - `flashqla-tilelang-actlora` applies the expert LoRA (rank 8) to
+   - `fla-tilelang-actlora` applies the expert LoRA (rank 8) to
      activations, `x W_eᵀ + s·(x A_eᵀ) B_eᵀ` through rank-8 grouped GEMMs,
      instead of PEFT's weight delta, which builds `W_e + s·B_e A_e` for all
      256 experts every forward and recompute and returns a full-size weight
@@ -161,7 +162,9 @@ every decoder layer checkpointed (non-reentrant), and no selective compile.
    input gradients for QSA; outputs and LoRA gradients for the experts) is at
    most 1.5 times the replaced path's plus 1e-3. It also times one QSA call
    (16,384 packed tokens, budget 2,048) and one real-size expert block, forward
-   and backward. The arms keep the strict canary of their recipe.
+   and backward; single rows of 16,384 and 29,349 tokens were added to the QSA
+   timing after the arms ran, to explain their result. The arms keep the
+   strict canary of their recipe.
 
 **Stop on** out-of-memory, nonfinite or missing gradients, a failed canary,
 a kernel fallback, or a wrong update count. A failure is debugged on the Pod
@@ -171,10 +174,95 @@ collection and the failure recorded.
 **Selection.** FlashQLA becomes the Qwen 4 GDN default only if its canary
 passes and its mean update (after the first) is faster than FLA's. Each later
 change is kept only if its check and canary pass and its mean update is
-faster than the arm before it; if FlashQLA is not kept, the later arms stand
-as measurements on top of it, to be rerun on FLA. Speed is
+faster than the arm before it; if FlashQLA is not kept, the later arms are
+built on FLA instead. Speed is
 compared with the 4B's 4.924 s and the 27B's 27.80 s mean updates for context
 only, since the token counts differ.
+
+## GPU results (2026-12-13, Pod `1k90lbhohmi8rl`)
+
+Ten updates each on the 320 rows (1,317,981 tokens, about 132K per update, the
+same 75 packs in the same order in every arm), B200, torch 2.14.1+cu130, cuDNN
+9.24, Triton 3.8.0, Transformers 5.27.1, PEFT 0.22.0. Steady means exclude the
+first update, as the selection rule says. Receipts are under `results/qwen4_training_bringup/runs/`,
+logs under `logs/runpod/qwen4_training_bringup/`.
+
+| Arm | Mean (median) s/update, updates 2–10 | Train runtime s | Peak GiB | Loss, updates 1–5 / 6–10 |
+| --- | --- | --- | --- | --- |
+| `fla` | 34.54 (32.40) | 341.5 | 161.6 | 0.2784 / 0.2819 |
+| `flashqla` | 36.53 (34.20) | 386.9 | 161.6 | 0.2982 / 0.2614 |
+| `fla-tilelang` | **29.97** (29.40) | 298.4 | 159.9 | 0.2928 / 0.2623 |
+| `fla-tilelang-actlora` | 30.16 (29.70) | 300.1 | 158.9 | 0.2791 / 0.2761 |
+
+The losses stay in one band (0.26–0.30, gradient norms 2.2–3.0) on every
+path, so the BF16 MoE parity failures below don't show up as a training
+difference over ten updates. Under the selection rule:
+
+- **FlashQLA is not kept.** Its slowest updates coincide with TileLang
+  compiling for new pack lengths (17 compiles), and otherwise it ties FLA, so
+  Gated DeltaNet is not where the time goes. Its model canary against FLA
+  (gradient relative L2 0.63) is the same MoE routing noise as packing (0.65,
+  below). The later arms were moved to FLA before they ran.
+- **ART's TileLang QSA is kept** (−13% per update, −1.7 GiB). Qwen 4 runs set
+  `qsa_attention_backend=tilelang_qsa`, with TileLang from the isolated
+  FlashQLA target on `PYTHONPATH` (`run_gpu.py` does this).
+- **Activation-side expert LoRA is not kept**: 0.6% slower (within the
+  per-update noise) for 1 GiB less peak memory. The expert LoRA is a small
+  share of the step, so its 1.18× isolated gain doesn't show.
+
+For context only: the 4B and 27B took 4.92 s and 27.80 s on the same rows.
+
+**Why a kernel slower in isolation sped the step up.** The first speed check
+timed QSA only on a 16K pack of 4K–8K rows, where TileLang is 0.74× dense
+masked cuDNN. Training packs reach single 29K-token rows, and
+`fast_path_check_lengths.json` (the same check, rerun after the arms at the
+training shapes, with mask building timed separately) shows where it turns
+around. Times are one QSA forward and backward:
+
+| Pack | Masked SDPA | of which mask building | TileLang | Speed-up | Peak GiB SDPA / TileLang |
+| --- | --- | --- | --- | --- | --- |
+| 8K + 4K + 4K | 39.1 ms | 1.0 ms | 52.4 ms | 0.75× | 1.63 / 1.66 |
+| 16,384 | 38.9 ms | 1.0 ms | 53.6 ms | 0.73× | 1.63 / 1.66 |
+| 29,349 | 195.2 ms | 2.7 ms | 95.4 ms | 2.05× | 3.98 / 2.98 |
+
+Masked cuDNN costs five times as much at 1.8 times the length, while TileLang's
+cost grows with length × 2,048. Matching the 75 packs between `fla` and
+`fla-tilelang` (43 s saved over ten updates):
+
+| Pack length | Packs | FLA s | TileLang s | Saved s |
+| --- | --- | --- | --- | --- |
+| under 8K | 20 | 71.8 | 52.9 | 18.9 |
+| 8–16K | 23 | 87.3 | 82.5 | 4.8 |
+| 16–24K | 20 | 92.4 | 86.4 | 6.1 |
+| 24K and over | 12 | 86.8 | 73.7 | 13.1 |
+
+- The packs of 24K and over save about 1.1 s each, as the isolated 2× predicts
+  for ten QSA layers run forward, recomputed and run backward.
+- 16 s comes from one pack (8,664 tokens, six rows, longest 3,122) that takes
+  18.3 s with masked SDPA in `fla` and 20.4 s in `flashqla`, against 2.2 s
+  with TileLang. A second pack of short rows (7,157 tokens, twelve rows) took
+  20.6 s in `flashqla` but 1.7 s in `fla`, so this is not a fixed property of
+  the shape. Both ran near the peak (164 GiB reserved of 178), and the cause
+  was not measured: allocator retries near the memory ceiling, which
+  TileLang's lower peak would avoid, are the leading candidate.
+- The 8–24K packs save 0.2–0.3 s each, which the isolated timing doesn't
+  predict (it predicts a small loss below about 16K). Not explained.
+
+[`fast_path_check.py`](fast_path_check.py) passed in both runs:
+
+- ART's TileLang QSA (compiles with TileLang 0.1.12) is as close to FP32 as
+  masked SDPA in every case (logits 1.31e-2 vs 1.26e-2 at 2,047/2,049/37
+  tokens) with exactly zero cross-sequence input gradients.
+- Activation-side expert LoRA is as close to FP32 as PEFT's weight delta
+  (outputs 5.9e-3 vs 6.1e-3; LoRA gradients 8.2e-3 vs 7.4e-3). One real-size
+  expert block at 16,384 tokens: 8.3 vs 9.9 ms forward and backward (1.18×),
+  2.5 vs 3.8 GiB peak.
+
+The compiled kernels (Triton, TileLang, Inductor, the isolated FlashQLA target
+and the causal-conv1d build for torch 2.14.1+cu130 on B200) are archived on the
+box as `research/gleipnir/.runpod/caches/qwen4-train-b200-kernels.tar.zst`
+(312 MB, SHA-256 `15f0354f…a2166`; extract at `/` on a Pod from image `1.3`
+with the `/root/qwen4-train` venv).
 
 **Changes made during the bring-up** (2026-12-13, each found on the Pod and
 covered by a CPU test or a GPU probe):

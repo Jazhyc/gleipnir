@@ -39,6 +39,8 @@ ATTENTION_OVERRIDES = {
     "num_attention_heads": 16,
     "num_key_value_heads": 2,
     "head_dim": 256,
+    # Qwen 4's indexer: the rotary part of a 256-dim head (64) must fit it.
+    "indexer_head_dim": 128,
 }
 QSA_CASES = [
     {"lengths": (1, 3), "indexer_budget": 16},
@@ -54,6 +56,11 @@ REAL_EXPERTS = {
 }
 EXPERT_RANK = 8
 TIMED_TOKENS = 16384
+# QSA is timed at the packs training builds: the first was the only shape
+# timed before the GPU arms ran; single rows up to the longest training input
+# (29,349 tokens) are where dense masked attention costs most.
+QSA_TIMED_LENGTHS = ((8192, 4096, 4096), (16384,), (29349,))
+MAX_PACKED_TOKENS = 32768
 # A fast path may be at most this much further from FP32 than the path it
 # replaces, plus an absolute floor for near-exact cases.
 ERROR_RATIO = 1.5
@@ -69,7 +76,7 @@ def _student(**training: Any) -> dict:
     return {
         "training": {
             "experts_implementation": "grouped_mm",
-            "adaptive_microbatching": {"max_padded_tokens": TIMED_TOKENS},
+            "adaptive_microbatching": {"max_padded_tokens": MAX_PACKED_TOKENS},
             **training,
         }
     }
@@ -151,8 +158,8 @@ def qsa_case(case: dict) -> dict:
     return result
 
 
-def _capture_qsa_call(tokens: int) -> dict:
-    """The first QSA call of a tiny model's packed forward at ``tokens`` tokens."""
+def _capture_qsa_call(lengths: tuple[int, ...]) -> dict:
+    """The first QSA call of a tiny model's packed forward over ``lengths``."""
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
     model = tiny_model(0, indexer_budget=2048, **ATTENTION_OVERRIDES).to(
@@ -161,8 +168,7 @@ def _capture_qsa_call(tokens: int) -> dict:
     model.set_experts_implementation("grouped_mm")
     qwen4.expose_gated_delta_kernels(model)
     qwen4.install_packed_dilated_convolution()
-    lengths = (tokens // 2, tokens // 4, tokens // 4)
-    ids = torch.randint(0, 1024, (1, tokens), device="cuda")
+    ids = torch.randint(0, 1024, (1, sum(lengths)), device="cuda")
     captured: dict = {}
     with torch.no_grad(), qwen4.packing_runtime(_student(qsa_attention_backend="sdpa")):
         installed = ALL_ATTENTION_FUNCTIONS["sdpa"]
@@ -188,13 +194,13 @@ def _capture_qsa_call(tokens: int) -> dict:
     return captured
 
 
-def qsa_speed() -> dict:
+def qsa_speed(lengths: tuple[int, ...]) -> dict:
     from transformers.integrations.sdpa_attention import sdpa_attention_forward
     from transformers.masking_utils import build_attention_mask_from_topk
 
     from gleipnir.kernels.tilelang_qsa import qsa_sparse_gqa
 
-    call = _capture_qsa_call(TIMED_TOKENS)
+    call = _capture_qsa_call(lengths)
     module, indices, scaling = call["module"], call["indices"], call["scaling"]
     generator = torch.Generator(device="cuda").manual_seed(2)
     shapes = {name: call[name].shape for name in ("query", "key", "value")}
@@ -211,17 +217,22 @@ def qsa_speed() -> dict:
         dtype=torch.bfloat16,
     )
 
+    def build_mask() -> torch.Tensor:
+        return build_attention_mask_from_topk(
+            module.config,
+            topk_indices=indices,
+            query_states=inputs["query"],
+            kv_length=inputs["key"].shape[-2],
+        )
+
+    prebuilt: list[torch.Tensor] = []
+
     def run(backend: str) -> tuple[torch.Tensor, ...]:
         q, k, v = (
             inputs[n].detach().requires_grad_(True) for n in ("query", "key", "value")
         )
-        if backend == "sdpa":
-            mask = build_attention_mask_from_topk(
-                module.config,
-                topk_indices=indices,
-                query_states=q,
-                kv_length=k.shape[-2],
-            )
+        if backend in ("sdpa", "sdpa_prebuilt_mask"):
+            mask = prebuilt[0] if backend == "sdpa_prebuilt_mask" else build_mask()
             output, _ = sdpa_attention_forward(module, q, k, v, mask, scaling=scaling)
         else:
             output = qsa_sparse_gqa(
@@ -238,10 +249,17 @@ def qsa_speed() -> dict:
     tilelang = run("tilelang_qsa")
     sdpa_seconds, sdpa_peak = _timed(lambda: run("sdpa"))
     tile_seconds, tile_peak = _timed(lambda: run("tilelang_qsa"))
+    mask_seconds, mask_peak = _timed(build_mask)
+    prebuilt.append(build_mask())
+    kernel_seconds, _ = _timed(lambda: run("sdpa_prebuilt_mask"))
+    prebuilt.clear()
     valid = (indices >= 0).sum(-1).float()
     return {
-        "tokens": TIMED_TOKENS,
+        "tokens": sum(lengths),
         "lengths": call["lengths"],
+        "mask_build_seconds": mask_seconds,
+        "mask_build_peak_gib": mask_peak,
+        "sdpa_prebuilt_mask_seconds": kernel_seconds,
         "selected_per_query_mean": float(valid.mean()),
         "selected_per_query_max": int(valid.max()),
         "sdpa_mask_seconds": sdpa_seconds,
@@ -421,7 +439,7 @@ def main() -> None:
         print(json.dumps(report["qsa_cases"][-1]), flush=True)
     report["expert_parity"] = expert_parity()
     print(json.dumps(report["expert_parity"]), flush=True)
-    report["qsa_speed"] = qsa_speed()
+    report["qsa_speed"] = [qsa_speed(lengths) for lengths in QSA_TIMED_LENGTHS]
     print(json.dumps(report["qsa_speed"]), flush=True)
     report["expert_speed"] = expert_speed()
     print(json.dumps(report["expert_speed"]), flush=True)

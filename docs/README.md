@@ -215,6 +215,7 @@ Decisions:
 
 Findings:
 
+- [Qwen4-35B-A3B packed LoRA training on one B200](findings/systems/qwen4_b200_training_bringup.md) (2026-12-13): about 30 s per 132K-token update; ART TileLang QSA kept (−13%), FlashQLA and activation-side expert LoRA not; BF16 MoE parity unachievable, canaries waived by the user on ten-update losses.
 - [Direct FROST bindings in FP4 LoRA training](findings/systems/b200_frost_training.md) (2026-10-07): 2026-10-07.
 - [Direct variable-length NVIDIA MXFP8 attention](findings/systems/b200_nvidia_mxfp8_varlen.md) (2026-10-05): 2026-10-05.
 - [NVIDIA MXFP8 causal attention on B200](findings/systems/b200_nvidia_mxfp8.md) (2026-10-05): Strict native numerical parity fails.

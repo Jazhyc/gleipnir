@@ -42,7 +42,12 @@ def environment(job: dict) -> dict[str, str]:
         # the model switches between train() and eval().
         "USE_HUB_KERNELS": "0",
     }
-    if job["gated_delta_backend"] == "flashqla":
+    # The isolated FlashQLA install also carries the TileLang that ART's QSA
+    # kernel compiles with.
+    if (
+        job["gated_delta_backend"] == "flashqla"
+        or job.get("qsa_attention_backend") == "tilelang_qsa"
+    ):
         return flashqla_environment(env)
     return env
 

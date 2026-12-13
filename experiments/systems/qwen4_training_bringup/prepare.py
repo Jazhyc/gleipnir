@@ -6,9 +6,10 @@ and change only what Qwen 4 needs: the model, the Qwen 4 reference tokenizer,
 the opt-in packing recipe, LoRA targets that include the Gated DeltaNet
 projections and the fused experts (expert rank 8), every decoder layer
 checkpointed (non-reentrant), and no selective compile. The arms add one
-change each, cumulatively: Gated DeltaNet on FLA (the baseline), on FlashQLA
-behind the model canary, then QSA on ART's TileLang sparse kernel, then expert
-LoRA applied to activations instead of PEFT's weight delta.
+change each: Gated DeltaNet on FLA (the baseline) or on FlashQLA behind the
+model canary; then, on FLA (FlashQLA was not kept), QSA on ART's TileLang
+sparse kernel, then also expert LoRA applied to activations instead of PEFT's
+weight delta.
 
     python -m experiments.systems.qwen4_training_bringup.prepare
 """
@@ -52,12 +53,14 @@ TIMING_AUTHORITY = "user-2026-12-13-moe-bf16-kernel-noise-judge-ten-update-losse
 ARMS = {
     "fla": {"gated_delta_backend": "fla"},
     "flashqla": {"gated_delta_backend": "flashqla"},
-    "flashqla-tilelang": {
-        "gated_delta_backend": "flashqla",
+    # FlashQLA was not faster than FLA (36.5 vs 34.5 s), so the later arms
+    # build on FLA, as the selection rule asks.
+    "fla-tilelang": {
+        "gated_delta_backend": "fla",
         "qsa_attention_backend": "tilelang_qsa",
     },
-    "flashqla-tilelang-actlora": {
-        "gated_delta_backend": "flashqla",
+    "fla-tilelang-actlora": {
+        "gated_delta_backend": "fla",
         "qsa_attention_backend": "tilelang_qsa",
         "expert_lora_application": "activations",
     },
