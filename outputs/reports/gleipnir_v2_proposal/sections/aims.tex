@@ -1,8 +1,7 @@
 \section{Aims}
 \label{sec:aims}
 Aim~1 brings the quality of Gleipnir 27B to a fraction of its cost, and Aim~2
-sets thresholds on real traffic. Learned token pruning is a stretch goal: the
-new base alone should bring most of the saving.
+sets thresholds on real traffic.
 
 \begin{enumerate}
     \item \textbf{Gleipnir on Qwen4-35B-A3B.} Profile and speed up its
@@ -29,14 +28,16 @@ new base alone should bring most of the saving.
     six benchmarks that it catches.
 \end{enumerate}
 
-\textbf{Stretch goal: learned token pruning.} Train the new monitor to skip
-tokens that do not affect its decision \citep{patel2026tokengate}, losing at
-most 0.01 mean pAUROC@20. The method's authors report 3.8 times faster prefill
-on a hybrid model like Qwen4-35B-A3B; since its attention layers already read
-at most 2,048 earlier tokens, the gain may be smaller.
-
-Robustness to attacks aimed at the monitor, where v1 trails the strongest
-monitors on SleightBench \citep{najt2026sleight}, is out of scope. It needs
-attacks generated against the monitor at scale as training data
-\citep{jotautaite2026monitoringbench}, and is planned as separately funded
-later work.
+\textbf{Later work.} Two directions are left for separate proposals. The
+first is learned token pruning \citep{patel2026tokengate}: training the
+monitor to choose which parts of a transcript to read. Deployments already
+skip parts of transcripts with hand-written rules, but dropping tool outputs,
+the usual rule, cost both v1 monitors about 0.04 mean pAUROC@20 in my own
+tests. A learned filter could keep the important parts, and if it works as
+well as reported it could cut the remaining cost by up to ten times. It needs a
+careful study against such rules and its own attack evaluation, so it does
+not fit in this project; if the budget goes further than planned, I will
+start it here. The second is robustness to attacks aimed at the monitor,
+where v1 trails the strongest monitors on SleightBench
+\citep{najt2026sleight}, which needs attacks generated against the monitor at
+scale as training data \citep{jotautaite2026monitoringbench}.

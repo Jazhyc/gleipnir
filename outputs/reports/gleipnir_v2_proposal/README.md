@@ -2,9 +2,10 @@
 
 Funding proposal for version 2 of the Gleipnir monitors (sole investigator,
 about four and a half weeks from mid-December 2026 to 15 January 2027, fixed by
-the MATS main phase), to be shared with AI safety funders. Core aims: Gleipnir
-on Qwen4-35B-A3B and deployment thresholds at 1% and 0.1% FPR; learned token
-pruning is a stretch goal. The prefill-only scheduling aim was dropped once it
+the MATS main phase), to be shared with AI safety funders. Aims: Gleipnir
+on Qwen4-35B-A3B and deployment thresholds at 1% and 0.1% FPR. Learned token
+pruning is later work for a separate proposal (user, 2026-12-14), started here
+only if budget is left over. The prefill-only scheduling aim was dropped once it
 shipped in serving image 1.3 (2026-12-12); it appears as prior work.
 Status: drafted, revised 2026-12-14.
 
@@ -59,6 +60,9 @@ Before sending, run `make check` and resolve every marker.
   The $0.02 per million on-demand target for Gleipnir 2 is the user's rough
   estimate (2026-12-14; revised from $0.01 for Qwen 4's extra overhead and
   higher on-demand GPU prices), not measured.
+- Tool-output stripping (−0.04 Mean-OOD for both v1 monitors, outside
+  CUA-SHADE-Arena: 4B 0.774→0.737, 27B 0.963→0.922):
+  [experiments/tool_output_ablation](../../../experiments/evaluation/tool_output_ablation/) run01.
 - B200 price: Runpod Secure Cloud list price $8.99/hour on 2026-11-27
   ([Runpod history](../../../docs/infrastructure/runpod_history.md)).
 - SWE-chat context lengths: `max_ctx` (largest per-call agent context, input plus
@@ -68,4 +72,4 @@ Before sending, run `make check` and resolve every marker.
 - PrefillOnly and TokenGate figures: the papers' abstracts and evaluation
   sections (arXiv 2505.07203v1 §7; 2610.26754v1 abstract and §5). TokenGate's
   1.4–11.3× is time to first token against full-context prefill on Qwen3-1.7B
-  tasks; 3.8× is the same on its hybrid Qwen3.5-2B (the figure the stretch goal cites).
+  tasks; 3.8× is the same on its hybrid Qwen3.5-2B (no longer cited; later work names only the method).
