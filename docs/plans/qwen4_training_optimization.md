@@ -49,8 +49,15 @@ dense BF16 for the B200 and 989 TFLOP/s for the H100:
 
 Qwen 4 needs about 9× fewer FLOPs per token than the 27B, yet trains slightly
 slower, so the recipe is about 10× less efficient. At NeMo's 17.5% a B200 would
-do about 22K tokens/s, or roughly 6 s per update. A B200 makes small GEMMs
-relatively worse than an H100 does, so treat that as an upper reference.
+do about 22K tokens/s, or roughly 6 s per update. That is a baseline to beat,
+not a limit (user, 2026-12-14). On one B200 we pay no expert-parallel
+all-to-all, skip the frozen base's weight gradients, compute logits only at
+decision positions, and route 16K-token packs (about 512 tokens per expert per
+layer). After the first round the GEMMs already run at roughly 40–50% of peak
+and take 0.26 s of a 2.1 s 16K pack; everything else is overhead. At that GEMM
+rate an update's GEMMs alone take about 2 s, so 3–4 s per update (25–35% MFU)
+is the target if attention, Gated DeltaNet and the copies come close to their
+own costs, and less if freed memory removes recompute.
 
 17.5% is normal for a fine-grained MoE with this shape. The experts are
 2048 → 512, so each of the 256 sees about 256 tokens per layer at 8K tokens per
