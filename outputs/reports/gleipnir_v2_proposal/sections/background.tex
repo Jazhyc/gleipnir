@@ -47,13 +47,11 @@ question that matters to all monitoring work, and this project measures it.
 
 \subsection{What v1 leaves open for deployment}
 \label{sec:gaps}
-v1 offers a choice between a strong but costly monitor and a cheap but weaker
-one. Served one request at a time on one B200 at on-demand rates, Gleipnir 27B
-costs about \$0.044 per million prompt tokens and scores the 96 agent
-trajectories of the v1 serving benchmark at 4.1 requests per second; Gleipnir
-4B costs about \$0.011 but scores only 0.770 mean pAUROC@20. Per token,
-Gleipnir 27B costs 2.2 times as much at 256,000 tokens and 6 times at one
-million.
+The strongest v1 monitor is still costly at scale. Served one request at a
+time on one B200 at on-demand rates, Gleipnir 27B costs about \$0.044 per
+million prompt tokens and scores the 96 agent trajectories of the v1 serving
+benchmark at 4.1 requests per second. Per token, it costs 2.2 times as much at
+256,000 tokens and 6 times at one million.
 
 The monitors were also trained and evaluated only on trajectories up to 28,000
 tokens, while in real coding-agent sessions \citep{baumann2026swechat} the

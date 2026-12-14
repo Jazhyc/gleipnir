@@ -4,8 +4,7 @@ action they check, and agents in production often work over very long contexts.
 Gleipnir v1 \citep{ferrao2026gleipnir} showed that a small open-weight monitor
 can score an agent trajectory in one forward pass: Gleipnir 27B matches a
 frontier reasoning model on six held-out AI control benchmarks at 229 times
-lower cost. It is still costly at scale and on long contexts, and the cheaper
-Gleipnir 4B is much weaker. This project brings the quality of Gleipnir 27B to
+lower cost, but it is still costly at scale and on long contexts. This project brings the quality of Gleipnir 27B to
 a fraction of its cost. I will train Gleipnir on Qwen4-35B-A3B \citep{qwen4}, a
 mixture-of-experts model with a one-million-token context that already scores
 trajectories faster than Gleipnir 27B, and then set thresholds on real agent
