@@ -22,17 +22,19 @@ probabilities and serving image are public.
 
 \subsection{Why efficient, open monitors matter for safety}
 \label{sec:safety}
-The cost of a monitor decides how much of an agent's activity gets checked. An
-open monitor cheap enough to check every action, at every context length,
-serves two groups:
+The cost of a monitor decides how much of an agent's activity gets checked. A
+cheap open monitor also matters for three other reasons:
 \begin{itemize}
-    \item \textbf{Independent assessors.} Labs have begun to give outside
-    experts deep access to their systems: in OpenAI's first embedded
-    assessments, Apollo Research, METR and others examine its models,
-    training data and monitors \citep{openai2026embedded}. Assessors checking
-    a lab's monitors need one of their own that they can inspect and run over
-    the lab's trajectories, and an efficient one makes that affordable at
-    scale.
+    \item \textbf{Independence.} A lab that monitors its agents with its own
+    models has a conflict of interest, and models can favor their own outputs
+    as judges \citep{panickssery2024llm}. Labs now give outside experts deep
+    access: in OpenAI's first embedded assessments, Apollo Research, METR and
+    others examine its models and monitors \citep{openai2026embedded}. Such
+    assessors need an efficient monitor of their own that they can inspect and
+    run over a lab's trajectories.
+    \item \textbf{Privacy.} A monitor that runs on the deployer's own
+    hardware keeps agent transcripts, often full of private code and data, in
+    house.
     \item \textbf{Researchers.} Control evaluations and red-teaming score many
     trajectories, and an efficient open monitor makes it cheap to iterate on
     defenses, prompts and training data, with findings that can transfer to
