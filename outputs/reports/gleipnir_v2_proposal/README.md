@@ -1,7 +1,8 @@
 # Gleipnir v2 funding proposal
 
 Funding proposal for version 2 of the Gleipnir monitors (sole investigator,
-about four and a half weeks from mid-December 2026 to 15 January 2027, fixed by
+four weeks from about 18 December 2026, after a few days of review, to
+15 January 2027, fixed by
 the MATS main phase), to be shared with AI safety funders. Aims: Gleipnir
 on Qwen4-35B-A3B and deployment thresholds at 1% and 0.1% FPR. Learned token
 pruning is later work for a separate proposal (user, 2026-12-14), started here
