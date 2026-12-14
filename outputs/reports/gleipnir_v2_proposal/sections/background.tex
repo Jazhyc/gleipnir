@@ -99,9 +99,10 @@ native context is 1,048,576 tokens: a prompt of that length takes 15.8 seconds
 on one NVIDIA B200, whose memory holds the cache of 15 to 23 million tokens.
 Without any optimization, it scores the 96 agent trajectories at 7.0 requests
 per second, sent one at a time, against 4.1 for the optimized Gleipnir 27B.
-With its serving optimized as for v1, I estimate that it can cost about \$0.01
-per million prompt tokens, a quarter of Gleipnir 27B. This estimate is not
-yet measured. Its cost also rises far less on long contexts: a 32,000-token
+With its serving optimized as for v1, I estimate that it can cost about \$0.02
+per million prompt tokens on demand, less than half of Gleipnir 27B even though
+its architecture adds overhead and on-demand GPU prices have risen since v1 was
+priced. This estimate is not yet measured. Its cost also rises far less on long contexts: a 32,000-token
 prompt takes 0.34 seconds and a one-million-token prompt 15.8, so a token at one
 million costs about 1.5 times as much as at 32,000, against 6 times for
 Gleipnir 27B.
