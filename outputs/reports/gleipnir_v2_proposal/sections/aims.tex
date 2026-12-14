@@ -10,10 +10,11 @@ sets thresholds on real traffic.
     it in the serving image with the session scheduler and the
     one-million-token context.
 
-    \emph{Success:} at least the 0.951 mean pAUROC@20 of Gleipnir 27B on the
-    six benchmarks, at a lower cost per token than Gleipnir 27B at every
-    context length measured (target: about \$0.02 per million). Results are
-    reported by trajectory length, including labelled trajectories over 28,000
+    \emph{Success:} mean pAUROC@20 level with Gleipnir 27B on the six
+    benchmarks, within paired-bootstrap uncertainty, at a lower cost per
+    token than Gleipnir 27B at every
+    context length measured (target: \$0.02 per million). Results are
+    reported by length, including labelled trajectories over 28,000
     tokens.
 
     \item \textbf{Deployment operating points.} Set and test thresholds at

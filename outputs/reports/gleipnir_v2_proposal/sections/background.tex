@@ -13,11 +13,10 @@ faster monitors let developers check more of what their agents do.
 Gleipnir v1 \citep{ferrao2026gleipnir} showed that small open-weight monitors
 can learn the decision of a frontier teacher and score an agent trajectory in
 one forward pass, instead of writing a rationale first. On a suite of six
-held-out AI control benchmarks \citep{sinha2026training}, Gleipnir 27B scores 0.951 mean pAUROC@20 (the normalized area under the ROC
-curve up to a 20\% false-positive rate; higher is better), level with the strongest monitor on these benchmarks:
-Claude Opus 4.6, a frontier model that reasons before it answers (0.942).
-Gleipnir 27B does so at 229 times lower cost, served by a stack built for this
-single forward pass. The code, weights, teacher
+held-out AI control benchmarks \citep{sinha2026training}, Gleipnir 27B matches
+its teacher and the strongest frontier monitor, Claude Opus 4.6, in mean
+pAUROC@20 (the normalized area under the ROC curve up to a 20\% false-positive
+rate), at 229 times lower cost. The code, weights, teacher
 probabilities and serving image are public.
 
 \subsection{Why efficient, open monitors matter for safety}
@@ -56,7 +55,9 @@ Finally, v1's lowest reported operating point is a 1\% false-positive rate,
 while classifiers on production traffic run far lower, for example at a
 refusal rate of 0.05\% \citep{cunningham2026constitutional}. The six
 benchmarks contain only 3,189 benign trajectories in total, so a single false
-positive already makes up 0.03\%, more than half of that rate.
+positive already makes up 0.03\%, more than half of that rate. Near the top,
+the benchmarks are also close to saturated and separate strong monitors little,
+so thresholds on real traffic are the more informative test.
 
 \subsection{The base of Gleipnir 2: Qwen4-35B-A3B}
 \label{sec:qwen4}
