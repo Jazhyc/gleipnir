@@ -68,12 +68,14 @@ positive already makes up 0.03\%, more than half of that rate.
 \subsection{The base of Gleipnir 2: Qwen4-35B-A3B}
 \label{sec:qwen4}
 Gleipnir 2 will be built on Qwen4-35B-A3B \citep{qwen4}, a mixture-of-experts
-model that uses only 3B of
-its 35B parameters for each token, with open BF16 weights and a native context
-of one million tokens. Without any optimization, it scores the 96 agent
-trajectories at 7.0 requests per second, against 4.1 for the optimized
-Gleipnir 27B, and a token at one million tokens costs only about 1.5 times as
-much as at 32,000. With its serving optimized as for v1, I estimate, without
+model with open BF16 weights that uses only 3B of its 35B parameters for each
+token. As in the v1 base models, three of every four layers use linear
+attention, but the fourth uses sparse attention instead of full attention: each
+token attends to at most 2,048 earlier tokens, chosen by a learned indexer. Its
+cost per token therefore barely grows with context: a token at one million
+tokens costs only about 1.5 times as much as at 32,000. Without any
+optimization, it scores the 96 agent trajectories at 7.0 requests per second,
+against 4.1 for the optimized Gleipnir 27B. With its serving optimized as for v1, I estimate, without
 having measured it, that it can cost about \$0.02 per million prompt tokens on
 demand, less than half of Gleipnir 27B, despite its added overhead and higher
 GPU prices.
