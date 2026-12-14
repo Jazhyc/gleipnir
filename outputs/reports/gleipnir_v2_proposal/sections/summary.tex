@@ -9,7 +9,8 @@ lower cost, but it is still costly at scale, and its cost per token rises
 steeply as transcripts grow. This project brings the quality of Gleipnir 27B to
 a fraction of its cost. I will train Gleipnir 2 on Qwen4-35B-A3B \citep{qwen4}, a
 mixture-of-experts model that already scores trajectories faster than
-Gleipnir 27B and whose sparse attention keeps that rise small. I will then
+Gleipnir 27B and whose sparse attention makes processing long transcripts
+practical. I will then
 set thresholds on real agent traffic at the low false-positive rates that
 deployments need.
 
