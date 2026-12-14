@@ -7,7 +7,7 @@
     \item \textbf{The cost target is an estimate.} It assumes that the v1
     serving optimizations carry over, and part of it depends on faster
     kernels for the routed experts, a quarter of the GPU time. Even
-    unoptimized, the new base serves 1.7 times as fast as the optimized Gleipnir 27B.
+    unoptimized, the new base is faster at every length (\cref{tab:speed}).
     \item \textbf{The software is new.} The base runs only on nightly vLLM
     builds. Known scoring issues are fixed, and training runs on one B200,
     more slowly than Gleipnir 27B, which a week of profiling addresses.

@@ -39,17 +39,14 @@ open monitor cheap enough to check every action serves two groups:
     defenses, prompts and training data, with findings that can transfer to
     the monitors of frontier labs.
 \end{itemize}
-Whether a monitor that does well on benchmarks still works at the
-false-positive rates of a deployment, on real traffic, is also an open
-question that matters to all monitoring work, and this project measures it.
 
 \subsection{What v1 leaves open for deployment}
 \label{sec:gaps}
 The strongest v1 monitor is still costly at scale. Served one request at a
 time on one B200 at on-demand rates, Gleipnir 27B costs about \$0.044 per
-million prompt tokens and scores the 96 agent trajectories of the v1 serving
-benchmark at 4.1 requests per second. Per token, it costs 2.2 times as much at
-256,000 tokens and 6 times at one million.
+million prompt tokens on typical agent trajectories, and its latency grows
+steeply with length, to over two minutes for a one-million-token transcript
+(\cref{tab:speed}).
 
 The monitors were also trained and evaluated only on trajectories up to 28,000
 tokens, while real coding-agent sessions \citep{baumann2026swechat} reach about
@@ -67,17 +64,35 @@ Gleipnir 2 will be built on Qwen4-35B-A3B \citep{qwen4}, a mixture-of-experts
 model with open BF16 weights that uses only 3B of its 35B parameters for each
 token. As in the v1 base models, three of every four layers use linear
 attention, but the fourth uses sparse attention instead of full attention: each
-token attends to at most 2,048 earlier tokens, chosen by a learned indexer. Its
-cost per token therefore barely grows with context: a token at one million
-tokens costs only about 1.5 times as much as at 32,000. Without any
-optimization, it scores the 96 agent trajectories at 7.0 requests per second,
-against 4.1 for the optimized Gleipnir 27B. Once its serving is optimized, I estimate, without having
-measured it, that it can cost about \$0.02 per million prompt tokens on demand,
-less than half of Gleipnir 27B.
+token attends to at most 2,048 earlier tokens, chosen by a learned indexer.
+Even unoptimized, it is faster than the optimized Gleipnir 27B at every length,
+and its lead grows from 1.7 times on agent trajectories to 8 times at one
+million tokens (\cref{tab:speed}). Once its serving is optimized, I estimate,
+without having measured it, that it can cost about \$0.02 per million prompt
+tokens on demand, less than half of Gleipnir 27B.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Input, one request at a time & Gleipnir 27B, optimized & Qwen4-35B-A3B, unoptimized & Speedup \\
+\midrule
+96 agent trajectories & 4.1 requests/s & 7.0 requests/s & 1.7$\times$ \\
+32,768-token prompt & 0.70 s & 0.34 s & 2.1$\times$ \\
+131,072-token prompt & 3.94 s & 1.43 s & 2.8$\times$ \\
+262,144-token prompt & 11.0 s & 3.00 s & 3.7$\times$ \\
+1,048,576-token prompt & 129 s & 15.8 s & 8.1$\times$ \\
+\bottomrule
+\end{tabular}
+\caption{Prefill speed on one NVIDIA B200. Qwen4-35B-A3B is unadapted, in FP8
+on stock vLLM kernels; the two were measured on different hosts and vLLM
+versions.}
+\label{tab:speed}
+\end{table}
 
 Without any training, it scores 0.860 mean pAUROC@20, against 0.890 for
 Qwen3.8-27B, the base of Gleipnir 27B, so Gleipnir 2 must gain more from
-training to match it (Section~\ref{sec:risks}). I chose it over Inkling 2 Mini
-\citep{inkling2mini}, which scores 0.884 but serves at 4.3 requests per second,
-for its speed, its sparse attention and its upgrade path: a larger model of the
-same family would reuse the code built here.
+training to match it (Section~\ref{sec:risks}). I chose it for its speed, its sparse
+attention and its upgrade path: a larger model of the same family would reuse
+the code built here.

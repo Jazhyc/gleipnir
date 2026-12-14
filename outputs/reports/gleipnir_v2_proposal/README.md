@@ -45,7 +45,7 @@ Before sending, run `make check` and resolve every marker.
   [B200 bring-up](../../../docs/findings/systems/qwen4_b200_training_bringup.md);
   per-run hour estimate (1–1.5 h tuned, 2–4 h at first) is a planning guess
   from the 4B and 27B training-to-serving ratio, not measured.
-- Inkling 2 Mini (comparison only): [experiments/inkling_ood](../../../experiments/evaluation/inkling_ood/README.md).
+- Inkling 2 Mini (no longer cited; superseded base): [experiments/inkling_ood](../../../experiments/evaluation/inkling_ood/README.md).
 - Session scheduler (team section, without figures or a PrefillOnly citation): [finding](../../../docs/findings/serving/h100_tracelab_scheduling.md).
 - Control leaderboard results are left out (user, 2026-12-14): not public
   yet, and still to be run by a third party.
@@ -59,6 +59,13 @@ Before sending, run `make check` and resolve every marker.
   The $0.02 per million on-demand target for Gleipnir 2 is the user's rough
   estimate (2026-12-14; revised from $0.01 for Qwen 4's extra overhead and
   higher on-demand GPU prices), not measured.
+- Speed table (Table 1): Qwen 4 from
+  [experiments/qwen4_ood](../../../experiments/evaluation/qwen4_ood/README.md)
+  (FP8 recipe caches, stock kernels: 7.0 req/s; 0.336/1.43/3.00/15.8 s at
+  32K/128K/256K/1M); Gleipnir 27B optimized from
+  [qwen38_27b_serving long context](../../../experiments/serving/qwen38_27b_serving/README.md#long-context-1k1m-tokens-2026-10-18)
+  (0.697/3.940/11.04/128.6 s, 2026-10-18 stack) and 4.1 req/s from the v1
+  report. Different hosts and vLLM versions.
 - B200 price: Runpod Secure Cloud list price $8.99/hour on 2026-11-27
   ([Runpod history](../../../docs/infrastructure/runpod_history.md)).
 - SWE-chat context lengths: `max_ctx` (largest per-call agent context, input plus
