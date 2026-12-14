@@ -60,9 +60,6 @@ Before sending, run `make check` and resolve every marker.
   The $0.02 per million on-demand target for Gleipnir 2 is the user's rough
   estimate (2026-12-14; revised from $0.01 for Qwen 4's extra overhead and
   higher on-demand GPU prices), not measured.
-- Tool-output stripping (−0.04 Mean-OOD for both v1 monitors, outside
-  CUA-SHADE-Arena: 4B 0.774→0.737, 27B 0.963→0.922):
-  [experiments/tool_output_ablation](../../../experiments/evaluation/tool_output_ablation/) run01.
 - B200 price: Runpod Secure Cloud list price $8.99/hour on 2026-11-27
   ([Runpod history](../../../docs/infrastructure/runpod_history.md)).
 - SWE-chat context lengths: `max_ctx` (largest per-call agent context, input plus
