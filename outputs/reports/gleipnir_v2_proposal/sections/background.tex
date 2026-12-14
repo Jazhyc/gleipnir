@@ -22,100 +22,66 @@ six trajectory datasets of the control leaderboard \citep{controlleaderboard},
 at \$0.0015 to \$0.0038 per trajectory. The code, weights, teacher
 probabilities and serving image are public.
 
-Since the report, the serving image has gained a scheduler for agent sessions
-that send a request after every action. In the manner of PrefillOnly
-\citep{du2025prefillonly}, it admits the request that needs the least new
-computation first, keeps the cached context of waiting sessions from being
-evicted, and moves cache that does not fit on the GPU to host memory. On
-replayed agent sessions, with Gleipnir 4B on an NVIDIA H100, it cut mean
-latency by 60 to 94\% once the sessions outgrew the GPU's cache. The image now
-also serves contexts of up to one million tokens.
+The serving image has since gained a PrefillOnly-style scheduler for agent
+sessions \citep{du2025prefillonly} and a one-million-token context.
 
 \subsection{Why efficient, open monitors matter for safety}
 \label{sec:safety}
-The cost of a monitor decides how much of an agent's activity gets checked,
-and an open monitor that is cheap enough to check every action, at every
-context length, serves several groups:
+The cost of a monitor decides how much of an agent's activity gets checked. An
+open monitor cheap enough to check every action, at every context length,
+serves two groups:
 \begin{itemize}
-    \item \textbf{Independence.} Third-party auditors and other outside
-    checkers may not want to rely on a lab's own models to monitor that lab's
-    agents. An open monitor trained by someone else removes that conflict of
-    interest, and anyone can inspect and run it.
-    \item \textbf{Access.} Many developers who deploy agents, including those
-    building on open-weight models and open-source agent harnesses, cannot
-    monitor with frontier models, and a company that builds a monitor for its
-    own traffic has little reason to release it.
-    \item \textbf{A research artifact.} Control evaluations and red-teaming
-    score many trajectories, and an efficient open monitor makes it cheap to iterate on
-    defenses, prompts and training data. Findings on such a monitor can
-    transfer to the monitors of frontier labs. It also fits the role of the
-    weaker, trusted monitor in control protocols \citep{greenblatt2023ai}.
+    \item \textbf{Independent and smaller deployers.} Third-party auditors may
+    not want to rely on a lab's own models to monitor that lab's agents, and
+    many developers who build on open-weight models cannot monitor with
+    frontier models. A company that builds a monitor for its own traffic has
+    little reason to release it.
+    \item \textbf{Researchers.} Control evaluations and red-teaming score many
+    trajectories, and an efficient open monitor makes it cheap to iterate on
+    defenses, prompts and training data, with findings that can transfer to
+    the monitors of frontier labs.
 \end{itemize}
-Finally, whether a monitor that does well on benchmarks still works at the
-false-positive rates of a deployment, on real traffic, is an open question that
-matters to all monitoring work, and this project measures it.
+Whether a monitor that does well on benchmarks still works at the
+false-positive rates of a deployment, on real traffic, is also an open
+question that matters to all monitoring work, and this project measures it.
 
 \subsection{What v1 leaves open for deployment}
 \label{sec:gaps}
 v1 offers a choice between a strong but costly monitor and a cheap but weaker
-one. Gleipnir 27B uses all 27 billion parameters of its base model for every
-token. Served one request at a time on one B200 at on-demand rates, it costs
-about \$0.044 per million prompt tokens and scores the 96 agent trajectories of
-the v1 serving benchmark at 4.1 requests per second. Gleipnir 4B costs about
-\$0.011 but scores only 0.770 mean pAUROC@20 in its optimized form. Both
-become more expensive per token on long contexts: Gleipnir 27B costs about 1.4
-times as much per token at 128,000 tokens, 2.2 times at 256,000 and 6 times at
-one million. At large scale, many agent sessions also compete for the GPU's
-cache: on one H100, 16 to 32 replayed sessions already overflow the cache of
-Gleipnir 4B.
+one. Served one request at a time on one B200 at on-demand rates, Gleipnir 27B
+costs about \$0.044 per million prompt tokens and scores the 96 agent
+trajectories of the v1 serving benchmark at 4.1 requests per second; Gleipnir
+4B costs about \$0.011 but scores only 0.770 mean pAUROC@20. Per token,
+Gleipnir 27B costs 2.2 times as much at 256,000 tokens and 6 times at one
+million.
 
-Its monitors were trained and evaluated only on trajectories up to 28,000
-tokens, while agents in production generally work over far longer contexts: in
-real coding-agent sessions \citep{baumann2026swechat}, the agent's context
-reaches about 77,000 tokens in a typical session and up to a million. The
-serving image accepts such contexts, but how well the monitors score them is
-largely unmeasured. On the control leaderboard, trajectories over 262,144
-tokens, the native context of the v1 base models, were left unscored.
+The monitors were also trained and evaluated only on trajectories up to 28,000
+tokens, while in real coding-agent sessions \citep{baumann2026swechat} the
+agent's context reaches about 77,000 tokens in a typical session and up to a
+million. On the control leaderboard, trajectories over 262,144 tokens, the
+native context of the v1 base models, were left unscored.
 
-v1 was evaluated on AI control benchmarks, not on the traffic of a deployed
-agent. Its lowest reported operating point is a 1\% false-positive rate, while
-classifiers on production traffic run far lower, for example at a refusal rate
-of 0.05\% \citep{cunningham2026constitutional}. The six benchmarks contain only
-3,189 benign trajectories in total, so a single false positive already makes up
-0.03\%, more than half of that rate.
-
-Attacks built to evade the monitor, where v1 falls far behind the strongest
-monitors on SleightBench \citep{najt2026sleight}, are out of scope for this
-proposal (Section~\ref{sec:aims}).
+Finally, v1's lowest reported operating point is a 1\% false-positive rate,
+while classifiers on production traffic run far lower, for example at a
+refusal rate of 0.05\% \citep{cunningham2026constitutional}. The six
+benchmarks contain only 3,189 benign trajectories in total, so a single false
+positive already makes up 0.03\%, more than half of that rate.
 
 \subsection{A faster base model with long context: Qwen4-35B-A3B}
 \label{sec:qwen4}
 Qwen4-35B-A3B \citep{qwen4} is a mixture-of-experts model that uses only 3B of
-its 35B parameters for each token, with open BF16 weights under the Apache 2.0
-license. Three of every four layers are linear-attention Gated DeltaNet layers,
-as in the v1 base models, and the fourth uses sparse attention, in which each
-token attends to at most 2,048 earlier tokens chosen by a learned indexer. Its
-native context is 1,048,576 tokens: a prompt of that length takes 15.8 seconds
-on one NVIDIA B200, whose memory holds the cache of 15 to 23 million tokens.
-Without any optimization, it scores the 96 agent trajectories at 7.0 requests
-per second, sent one at a time, against 4.1 for the optimized Gleipnir 27B.
-With its serving optimized as for v1, I estimate that it can cost about \$0.02
-per million prompt tokens on demand, less than half of Gleipnir 27B even though
-its architecture adds overhead and on-demand GPU prices have risen since v1 was
-priced. This estimate is not yet measured. Its cost also rises far less on long contexts: a 32,000-token
-prompt takes 0.34 seconds and a one-million-token prompt 15.8, so a token at one
-million costs about 1.5 times as much as at 32,000, against 6 times for
-Gleipnir 27B.
+its 35B parameters for each token, with open BF16 weights and a native context
+of one million tokens. Without any optimization, it scores the 96 agent
+trajectories at 7.0 requests per second, against 4.1 for the optimized
+Gleipnir 27B, and a token at one million tokens costs only about 1.5 times as
+much as at 32,000. With its serving optimized as for v1, I estimate, without
+having measured it, that it can cost about \$0.02 per million prompt tokens on
+demand, less than half of Gleipnir 27B, despite its added overhead and higher
+GPU prices.
 
-Without any training, it scores 0.860 mean pAUROC@20 on the six benchmarks
-(in the FP8 configuration I would serve it in), against 0.890 for Qwen3.8-27B,
-the base of Gleipnir 27B. Training raised Qwen3.8-27B to 0.935, and to 0.951 as
-served by the optimized stack, so the new monitor must gain more from training
-to match it
-(Section~\ref{sec:risks}). I selected it over Inkling 2 Mini
-\citep{inkling2mini}, which scores 0.884 unadapted but serves at 4.3 requests
-per second and ships only low-precision weights, for its speed, its long
-context and its upgrade path: a larger model of the same family would reuse
-the training and serving code built here. I have already brought up its
-training on one B200, at about 30 seconds per training step against 25 for
-Gleipnir 27B.
+Without any training, it scores 0.860 mean pAUROC@20, against 0.890 for
+Qwen3.8-27B, the base of Gleipnir 27B, so the new monitor must gain more from
+training to match it (Section~\ref{sec:risks}). I chose it over Inkling 2 Mini
+\citep{inkling2mini}, which scores 0.884 but serves at 4.3 requests per second,
+for its speed, its long context and its upgrade path: a larger model of the
+same family would reuse the code built here.

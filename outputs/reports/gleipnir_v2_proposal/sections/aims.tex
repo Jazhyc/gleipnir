@@ -1,10 +1,8 @@
 \section{Aims}
 \label{sec:aims}
-Aim~1 brings the quality of Gleipnir 27B to a fraction of its cost by moving it
-to a faster base, and Aim~2 sets thresholds for the released and new monitors on
-real traffic. Learned token pruning would lower the cost further; it is a
-stretch goal, pursued only if Aim~1 finishes early, because the new base alone
-is expected to bring most of the saving.
+Aim~1 brings the quality of Gleipnir 27B to a fraction of its cost, and Aim~2
+sets thresholds on real traffic. Learned token pruning is a stretch goal: the
+new base alone should bring most of the saving.
 
 \begin{enumerate}
     \item \textbf{Gleipnir on Qwen4-35B-A3B.} Profile and speed up its
@@ -14,11 +12,10 @@ is expected to bring most of the saving.
     one-million-token context.
 
     \emph{Success:} at least the 0.951 mean pAUROC@20 of Gleipnir 27B on the
-    six benchmarks, at a lower cost per million prompt tokens than Gleipnir
-    27B at every context length measured, with a target of about \$0.02 at
-    short contexts. I will also score the control leaderboard's
-    trajectory datasets, including the trajectories over 262,144 tokens that
-    v1 left unscored, and report results by trajectory length.
+    six benchmarks, at a lower cost per token than Gleipnir 27B at every
+    context length measured (target: about \$0.02 per million). I will also
+    score the control leaderboard's trajectory datasets, including those over
+    262,144 tokens, and report results by trajectory length.
 
     \item \textbf{Deployment operating points.} Set and test thresholds at
     1\% and 0.1\% false-positive rates on real agent sessions, first for
@@ -29,19 +26,17 @@ is expected to bring most of the saving.
     \citep{baumann2026swechat} and other datasets of real agent traffic, with
     enough sessions that each rate rests on many false positives rather than
     one, and each threshold reports the share of harmful trajectories on the
-    six benchmarks that it catches. With the new context length, nearly all
-    of SWE-chat's 17,819 sessions fit.
+    six benchmarks that it catches.
 \end{enumerate}
 
 \textbf{Stretch goal: learned token pruning.} Train the new monitor to skip
-tokens that do not affect its decision, which shortens the prefill
-\citep{patel2026tokengate}, losing at most 0.01 mean pAUROC@20 on the six
-benchmarks. \Citet{patel2026tokengate} report 1.4 to 11.3 times faster prefill
-on a model with full attention and 3.8 times on a hybrid model with
-linear-attention layers. Qwen4-35B-A3B is a hybrid whose attention layers
-already read at most 2,048 earlier tokens, so the gain may be smaller.
+tokens that do not affect its decision \citep{patel2026tokengate}, losing at
+most 0.01 mean pAUROC@20. The method's authors report 3.8 times faster prefill
+on a hybrid model like Qwen4-35B-A3B; since its attention layers already read
+at most 2,048 earlier tokens, the gain may be smaller.
 
-Robustness to attacks aimed at the monitor is out of scope. It needs attacks
-generated and refined against the monitor at scale, as in MonitoringBench
-\citep{jotautaite2026monitoringbench}, as training data, which is costly; it is
-planned as separately funded later work.
+Robustness to attacks aimed at the monitor, where v1 trails the strongest
+monitors on SleightBench \citep{najt2026sleight}, is out of scope. It needs
+attacks generated against the monitor at scale as training data
+\citep{jotautaite2026monitoringbench}, and is planned as separately funded
+later work.

@@ -1,45 +1,22 @@
 \section{Risks and mitigations}
 \label{sec:risks}
-The time and compute estimates are educated guesses, and the milestones
-differ in how much they may change.
-
 \begin{itemize}
-    \item \textbf{M1 may fall short of Gleipnir 27B.} Unadapted, the new base
-    scores 0.030 below the base of Gleipnir 27B, and whether it gains more from
-    training is unknown. If it falls short, I will release it with the measured
-    trade-off as the faster, long-context option, and Gleipnir 27B stays the
-    strongest open monitor.
-    \item \textbf{The cost target is an estimate.} The \$0.02 per million
-    prompt tokens assumes that serving optimizations like those of v1 carry
-    over. The routed experts' FP8 products, a quarter of its GPU time, run at
-    half the rate of its BF16 Gated DeltaNet projections, so part of the gain depends on
-    faster kernels for them. Even unoptimized, the new base serves the agent
-    trajectories 1.7 times as fast as the optimized Gleipnir 27B.
-    \item \textbf{M1's software is young.} The new base runs only on nightly
-    builds of vLLM. Its stock sparse attention breaks ties differently between
-    identical runs on prompts over 2,048 tokens; a deterministic replacement
-    already fixes this for scoring and will ship in the serving image. Its
-    training already runs on one B200, but more slowly than Gleipnir 27B, and
-    the expert router amplifies tiny numerical differences, so training kernels
-    are compared by their losses rather than by exact parity. The profiling
-    round is limited to about a week; if it gains little, the budget allows for
-    the slower training.
-    \item \textbf{Long trajectories lie outside the training data.} The
-    training data stays under about 28,000 tokens, so the new monitor may
-    score long trajectories worse. Aim~1 reports results by length, so that
-    any loss is measured rather than assumed.
-    \item \textbf{M2 is straightforward,} and its main cost is API credits
-    for the baseline monitors. Its
-    thresholds assume that real traffic contains only benign sessions, but the
-    sessions are not labelled, and some may contain harmful or problematic
-    actions. I will review the sessions that score above each threshold, set
-    aside those I judge harmful, recompute the thresholds without them, and
-    report how many were set aside. The thresholds for Gleipnir 27B do not
-    depend on M1, so M2 delivers a result even if M1 slips.
-    \item \textbf{The stretch goal may not fit or may not pay off.} Learned
-    token pruning is a recent method, and on monitors it may lose more than
-    the 0.01 allowed; I will then report it as a negative result. Pruning also
-    opens a new attack surface: an agent could place a harmful action where the
-    monitor has learned to skip, so any pruned monitor is compared with the
-    unpruned one on SleightBench \citep{najt2026sleight}.
+    \item \textbf{M1 may fall short of Gleipnir 27B.} The new base starts
+    0.030 lower. If the trained monitor falls short, I will release it as the
+    cheaper, long-context option with the measured trade-off.
+    \item \textbf{The cost target is an estimate.} It assumes that the v1
+    serving optimizations carry over, and part of it depends on faster
+    kernels for the routed experts, a quarter of the GPU time. Even
+    unoptimized, the new base serves 1.7 times as fast as the optimized Gleipnir 27B.
+    \item \textbf{The software is new.} The base runs only on nightly vLLM
+    builds. Known scoring issues are already fixed, and training already runs
+    on one B200, though more slowly than Gleipnir 27B; a profiling round of
+    about a week addresses that.
+    \item \textbf{Real traffic is unlabelled.} Some sessions may contain
+    harmful actions. I will review the sessions above each threshold, set
+    aside those I judge harmful, recompute the thresholds and report how many
+    were set aside. The thresholds for Gleipnir 27B do not depend on M1.
+    \item \textbf{Pruning opens an attack surface.} An agent could place a
+    harmful action where the monitor has learned to skip, so any pruned
+    monitor is compared with the unpruned one on SleightBench.
 \end{itemize}
