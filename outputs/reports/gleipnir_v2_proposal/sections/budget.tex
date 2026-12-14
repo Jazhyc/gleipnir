@@ -1,28 +1,33 @@
 \section{Budget}
 \label{sec:budget}
-GPU time is priced at \$8 per hour for one NVIDIA B200, the current on-demand
-rate at Runpod. The GPU-hours are educated guesses from the experience of v1;
+GPU time is priced at \$9 per hour for one NVIDIA B200, Runpod's on-demand rate
+in late November 2026. The GPU-hours are educated guesses from the experience
+of v1: once its training is tuned, I expect one training run of the new monitor
+to take about 1 to 1.5 hours on a B200, and 2 to 4 hours at first.
 Section~\ref{sec:risks} discusses where they may run over, and the contingency
-covers that. API credits pay for baseline monitors on production traffic, so
-that the new thresholds can be compared with other monitors; on the six
-benchmarks, the baseline scores of v1 are reused.
+covers that. API credits pay for baseline monitors on real traffic, so that the
+new thresholds can be compared with other monitors; on the six benchmarks, the
+baseline scores of v1 are reused.
 
 \begin{tabularx}{\linewidth}{@{}Xrrr@{}}
 \toprule
 Deliverable & GPU-hours & GPU (USD) & API (USD) \\
 \midrule
-M1: prefill-only serving engine & 25 & 200 & --- \\
-M2: learned token pruning & 100 & 800 & --- \\
-M3: Gleipnir on Inkling 2 Mini & 200 & 1,600 & --- \\
-M4: production operating points & 50 & 400 & 500 \\
+M1: Gleipnir on Qwen4-35B-A3B & 200 & 1,800 & --- \\
+M2: deployment operating points & 50 & 450 & 500 \\
 \midrule
-Contingency & & \multicolumn{2}{r}{500} \\
+Contingency & & \multicolumn{2}{r}{450} \\
 \midrule
-\textbf{Total} & \textbf{375} & \multicolumn{2}{r}{\textbf{4,000}} \\
+\textbf{Total} & \textbf{250} & \multicolumn{2}{r}{\textbf{3,200}} \\
+\midrule
+S: learned token pruning (optional) & 100 & 900 & --- \\
+\textbf{Total with the stretch goal} & \textbf{350} & \multicolumn{2}{r}{\textbf{4,100}} \\
 \bottomrule
 \end{tabularx}
 
-M4's GPU time covers several monitors (the v1 monitors, their pruned versions
-and Gleipnir on Inkling 2 Mini) on SWE-chat and other datasets, including
-sessions longer than the v1 context. Its API credits cover inexpensive
-decision models and monitors on the full traffic.
+M1's GPU time covers profiling and speeding up training, tuning on held-out
+data, several training seeds, evaluation on the six benchmarks and the control
+leaderboard, and checks of the serving image. M2's covers Gleipnir 27B and the
+new monitor on SWE-chat and other datasets, including sessions longer than the
+v1 context. Its API credits cover inexpensive decision models and monitors on
+the full traffic.

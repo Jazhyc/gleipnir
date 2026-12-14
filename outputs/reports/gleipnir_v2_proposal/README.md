@@ -1,9 +1,12 @@
 # Gleipnir v2 funding proposal
 
 Funding proposal for version 2 of the Gleipnir monitors (sole investigator,
-about six weeks from December 2026 to mid-January 2027; theme: production
-readiness on Inkling 2 Mini), to be shared with AI
-safety funders. Status: template; every section is a `\todo{}` stub.
+about four and a half weeks from mid-December 2026 to 15 January 2027, fixed by
+the MATS main phase), to be shared with AI safety funders. Core aims: Gleipnir
+on Qwen4-35B-A3B and deployment thresholds at 1% and 0.1% FPR; learned token
+pruning is a stretch goal. The prefill-only scheduling aim was dropped once it
+shipped in serving image 1.3 (2026-12-12); it appears as prior work.
+Status: drafted, revised 2026-12-14.
 
 It cites the version 1 technical report
 ([source](../gleipnir_v1_technical_report/)) as `ferrao2026gleipnir`, with the
@@ -34,7 +37,21 @@ Before sending, run `make check` and resolve every marker.
 
 - v1 results: the [v1 report](../gleipnir_v1_technical_report/) and its `sources.md`;
   3,189 benign trajectories is the benign count of the six-benchmark suite there.
-- Inkling 2 Mini: [experiments/inkling_ood](../../../experiments/evaluation/inkling_ood/README.md).
+- Qwen4-35B-A3B (unadapted quality, speed, 1M-token prompt, cache size):
+  [experiments/qwen4_ood](../../../experiments/evaluation/qwen4_ood/README.md)
+  and [its decision](../../../docs/decisions/evaluation/qwen4_35b_gleipnir2_base.md);
+  training step time:
+  [B200 bring-up](../../../docs/findings/systems/qwen4_b200_training_bringup.md);
+  per-run hour estimate (1–1.5 h tuned, 2–4 h at first) is a planning guess
+  from the 4B and 27B training-to-serving ratio, not measured.
+- Inkling 2 Mini (comparison only): [experiments/inkling_ood](../../../experiments/evaluation/inkling_ood/README.md).
+- Session scheduler (60–94% mean-latency cut, 4B on one H100, replayed TraceLab
+  sessions): [finding](../../../docs/findings/serving/h100_tracelab_scheduling.md).
+- Control leaderboard (first on four of six, $0.0015–0.0038 per trajectory,
+  trajectories over 262,144 tokens unscored):
+  [finding](../../../docs/findings/evaluation/control_leaderboard_trajectory_mode.md).
+- B200 price: Runpod Secure Cloud list price $8.99/hour on 2026-11-27
+  ([Runpod history](../../../docs/infrastructure/runpod_history.md)).
 - SWE-chat context lengths: `max_ctx` (largest per-call agent context, input plus
   cache tokens) of `data/swe_chat/per_session.parquet` (revision `202b071f`; see
   its `PROVENANCE.md`), 17,819 sessions: 74.8% over 28,000 tokens, 13.7% over
@@ -42,4 +59,4 @@ Before sending, run `make check` and resolve every marker.
 - PrefillOnly and TokenGate figures: the papers' abstracts and evaluation
   sections (arXiv 2505.07203v1 §7; 2610.26754v1 abstract and §5). TokenGate's
   1.4–11.3× is time to first token against full-context prefill on Qwen3-1.7B
-  tasks (3.8× on its hybrid Qwen3.5-2B, not cited).
+  tasks; 3.8× is the same on its hybrid Qwen3.5-2B (both cited in the stretch goal).

@@ -7,8 +7,7 @@ Face; OpenAI's monitors would have raised an alert more than a day before the
 breach, but did not run on these evaluations \citep{openai2026huggingface}.
 Monitoring is also expensive: OpenAI estimates that monitoring its agents adds
 roughly 20\% to their inference compute \citep{openai2026pacing}. A monitor
-that checks each action before it runs also delays every action. Cheaper and faster monitors let developers
-check more of what their agents do.
+that checks each action before it runs also delays every action.
 
 Gleipnir v1 \citep{ferrao2026gleipnir} showed that small open-weight monitors
 can learn the decision of a frontier teacher and score an agent trajectory in
@@ -17,48 +16,92 @@ held-out AI control benchmarks \citep{sinha2026training}, Gleipnir 27B scores 0.
 curve up to a 20\% false-positive rate; higher is better), level with the strongest monitor on these benchmarks:
 Claude Opus 4.6, a frontier model that reasons before it answers (0.942).
 Gleipnir 27B does so at 229 times lower cost, served by a stack built for this
-single forward pass. The code,
-weights, teacher probabilities and serving image are public.
+single forward pass. Without any tuning, it also ranks first on four of the
+six trajectory datasets of the control leaderboard \citep{controlleaderboard},
+at \$0.0015 to \$0.0038 per trajectory. The code, weights, teacher
+probabilities and serving image are public.
 
-\subsection{Why efficient monitors matter for safety}
+Since the report, the serving image has gained a scheduler for agent sessions
+that send a request after every action. In the manner of PrefillOnly
+\citep{du2025prefillonly}, it admits the request that needs the least new
+computation first, keeps the cached context of waiting sessions from being
+evicted, and moves cache that does not fit on the GPU to host memory. On
+replayed agent sessions, with Gleipnir 4B on an NVIDIA H100, it cut mean
+latency by 60 to 94\% once the sessions outgrew the GPU's cache. The image now
+also serves contexts of up to one million tokens.
+
+\subsection{Why independent, open monitors matter for safety}
 \label{sec:safety}
-The cost of a monitor decides how much of an agent's activity gets checked.
-Frontier labs can afford to monitor with frontier models, but many developers who deploy agents, including
-those building on open-weight models and open-source agent harnesses, cannot. An open monitor that is
-affordable and fast enough to check every action lowers that barrier for everyone, while a company that builds a monitor for
-its own traffic has little reason to release it. Efficient monitors also make AI control
-research itself cheaper, since control evaluations and red-teaming score many
-trajectories, and they fit the role of the weaker, trusted monitor in control
-protocols \citep{greenblatt2023ai}. Finally, whether a monitor that does well on benchmarks still works
-at the false-positive rates of a deployment, on real traffic, is an open
-question that matters to all monitoring work, and this project measures it.
+At a fraction of a cent per trajectory, the price of v1 is close to that of an
+embedding model, so cost no longer decides whether a monitor can check every
+action. Other properties matter more:
+\begin{itemize}
+    \item \textbf{Independence.} Third-party auditors and other outside
+    checkers may not want to rely on a lab's own models to monitor that lab's
+    agents. An open monitor trained by someone else removes that conflict of
+    interest, and anyone can inspect and run it.
+    \item \textbf{Access.} Many developers who deploy agents, including those
+    building on open-weight models and open-source agent harnesses, cannot
+    monitor with frontier models, and a company that builds a monitor for its
+    own traffic has little reason to release it.
+    \item \textbf{A research artifact.} Control evaluations and red-teaming
+    score many trajectories, and an open monitor makes it cheap to iterate on
+    defenses, prompts and training data. Findings on such a monitor can
+    transfer to the monitors of frontier labs. It also fits the role of the
+    weaker, trusted monitor in control protocols \citep{greenblatt2023ai}.
+\end{itemize}
+Finally, whether a monitor that does well on benchmarks still works at the
+false-positive rates of a deployment, on real traffic, is an open question that
+matters to all monitoring work, and this project measures it.
 
-\subsection{What v1 leaves open for production}
+\subsection{What v1 leaves open for deployment}
 \label{sec:gaps}
-v1 was evaluated on the six AI control benchmarks above, not on the traffic of
-a deployed agent. Its lowest reported operating point is a 1\% false-positive
-rate, while classifiers on production traffic run far lower, for example at a
-refusal rate of 0.05\% \citep{cunningham2026constitutional}. The six benchmarks
-contain only 3,189 benign trajectories in total, so a single false positive
-already makes up 0.03\%, more than half of that rate. Its evaluation
-also drops every trajectory over 28,000 tokens, while agents in production
-generally work over far longer contexts: in real coding-agent sessions
-\citep{baumann2026swechat}, the agent's context reaches about 77,000 tokens in
-a typical session and up to a million. Almost all of the monitor's cost is the prefill over these
-trajectories, which v1 does not shorten. The strongest v1 monitor also uses all 27 billion parameters of its base
-model for every token, which sets a floor on its cost that serving work alone
-cannot remove. Attacks built to evade the monitor, where v1 falls far behind the strongest monitors on
-SleightBench \citep{najt2026sleight}, are out of scope for this proposal
-(Section~\ref{sec:aims}).
+v1 offers a choice between a strong but slower monitor and a fast but weaker
+one. Gleipnir 27B uses all 27 billion parameters of its base model for every
+token and scores the 96 agent trajectories of the v1 serving benchmark at 4.1
+requests per second, sent one at a time; Gleipnir 4B serves faster but scores
+only 0.770 mean pAUROC@20 in its optimized form.
 
-\subsection{A more efficient base model: Inkling 2 Mini}
-\label{sec:inkling}
-Inkling 2 Mini \citep{inkling2mini} is a mixture-of-experts model that uses
-only 3.4B active parameters for each token. It accepts contexts of up to 1,048,576 tokens, and 20 of
-its 24 layers attend only over the last 1,024 tokens, which slows the growth
-of attention cost with context length. Without any training, it scores 0.884 mean pAUROC@20 on the same suite, against 0.890 for Qwen3.8-27B, the base of Gleipnir 27B. It already scores the 96 agent trajectories of the v1 serving benchmark at 4.3
-requests per second, sent one at a time, against 4.1 for the optimized
-Gleipnir 27B, with no optimization of my own. I therefore expect a Gleipnir monitor trained on it to match or exceed
-Gleipnir 27B at lower cost. Its support in vLLM is new and still changing, and its weights ship only in
-low-precision formats (NVFP4 and MXFP8), so training and serving it need
-engineering work (Section~\ref{sec:risks}).
+Its monitors were trained and evaluated only on trajectories up to 28,000
+tokens, while agents in production generally work over far longer contexts: in
+real coding-agent sessions \citep{baumann2026swechat}, the agent's context
+reaches about 77,000 tokens in a typical session and up to a million. The
+serving image accepts such contexts, but how well the monitors score them is
+largely unmeasured. On the control leaderboard, trajectories over 262,144
+tokens, the native context of the v1 base models, were left unscored.
+
+v1 was evaluated on AI control benchmarks, not on the traffic of a deployed
+agent. Its lowest reported operating point is a 1\% false-positive rate, while
+classifiers on production traffic run far lower, for example at a refusal rate
+of 0.05\% \citep{cunningham2026constitutional}. The six benchmarks contain only
+3,189 benign trajectories in total, so a single false positive already makes up
+0.03\%, more than half of that rate.
+
+Attacks built to evade the monitor, where v1 falls far behind the strongest
+monitors on SleightBench \citep{najt2026sleight}, are out of scope for this
+proposal (Section~\ref{sec:aims}).
+
+\subsection{A faster base model with long context: Qwen4-35B-A3B}
+\label{sec:qwen4}
+Qwen4-35B-A3B \citep{qwen4} is a mixture-of-experts model that uses only 3B of
+its 35B parameters for each token, with open BF16 weights under the Apache 2.0
+license. Three of every four layers are linear-attention Gated DeltaNet layers,
+as in the v1 base models, and the fourth uses sparse attention, in which each
+token attends to at most 2,048 earlier tokens chosen by a learned indexer. Its
+native context is 1,048,576 tokens: a prompt of that length takes 15.8 seconds
+on one NVIDIA B200, whose memory holds the cache of 15 to 23 million tokens.
+Without any optimization, it scores the 96 agent trajectories at 7.0 requests
+per second, sent one at a time, against 4.1 for the optimized Gleipnir 27B.
+
+Without any training, it scores 0.860 mean pAUROC@20 on the six benchmarks
+(in the FP8 configuration I would serve it in), against 0.890 for Qwen3.8-27B,
+the base of Gleipnir 27B. Training raised Qwen3.8-27B to 0.935, and to 0.951 as
+served by the optimized stack, so the new monitor must gain more from training
+to match it
+(Section~\ref{sec:risks}). I selected it over Inkling 2 Mini
+\citep{inkling2mini}, which scores 0.884 unadapted but serves at 4.3 requests
+per second and ships only low-precision weights, for its speed, its long
+context and its upgrade path: a larger model of the same family would reuse
+the training and serving code built here. I have already brought up its
+training on one B200, at about 30 seconds per training step against 25 for
+Gleipnir 27B.

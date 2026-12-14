@@ -1,22 +1,24 @@
 \section*{Summary}
-Monitors that review the actions of AI agents add cost and latency to every
-action they check, and agents in production often work over very long contexts.
-Gleipnir v1 \citep{ferrao2026gleipnir} showed that a small open-weight
-monitor can score an agent trajectory in one forward pass: Gleipnir 27B matches
-a frontier reasoning model on six held-out AI control benchmarks at 229 times
-lower cost. This project makes Gleipnir efficient enough to check every
-action in production. I will first make
-the released monitors cheaper on long trajectories, with a serving engine
-built for prompt-only requests and learned token pruning. I will then carry
-both over to Inkling 2 Mini \citep{inkling2mini}, a mixture-of-experts model
-of similar quality that, before any optimization, already scores
-trajectories faster than the optimized Gleipnir 27B, and finally set thresholds on real agent traffic at the low
-false-positive rates that deployments need.
+Monitors that review the actions of AI agents are a main line of defense, and
+agents in production often work over very long contexts. Gleipnir v1
+\citep{ferrao2026gleipnir} showed that a small open-weight monitor can score an
+agent trajectory in one forward pass: Gleipnir 27B matches a frontier reasoning
+model on six held-out AI control benchmarks at 229 times lower cost, a fraction
+of a cent per trajectory. Cost is no longer the main obstacle to deployment.
+What remains is a monitor that is both strong and fast, that reads the long
+contexts of real agents, and that has been tested at the low false-positive
+rates deployments need. I will train Gleipnir on Qwen4-35B-A3B
+\citep{qwen4}, a mixture-of-experts model with a native one-million-token
+context that, before any optimization, already scores trajectories faster than
+the optimized Gleipnir 27B. I will then set thresholds on real agent traffic at
+1\% and 0.1\% false-positive rates.
 
 \begin{tabularx}{\linewidth}{@{}lX@{}}
 \toprule
-Amount requested & USD 4,000, for compute and API credits only (Section~\ref{sec:budget}) \\
-Duration & About six and a half weeks, 1 December 2026 to 15 January 2027 \\
-Deliverables & Monitor weights, a production serving stack and a short report \\
+Amount requested & USD 3,200 for compute and API credits, plus USD 900 for an
+optional stretch goal (Section~\ref{sec:budget}) \\
+Duration & About four and a half weeks, mid-December 2026 to 15 January 2027 \\
+Deliverables & Monitor weights, a serving image, deployment thresholds and a
+short report \\
 \bottomrule
 \end{tabularx}
