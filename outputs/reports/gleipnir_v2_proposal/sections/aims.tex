@@ -4,8 +4,8 @@ Aim~1 brings the quality of Gleipnir 27B to a fraction of its cost, and Aim~2
 sets thresholds on real traffic.
 
 \begin{enumerate}
-    \item \textbf{Gleipnir on Qwen4-35B-A3B.} Profile and speed up its
-    training, then train the monitor with the v1 data and teacher
+    \item \textbf{Gleipnir 2 on Qwen4-35B-A3B.} Profile and speed up
+    training on the new base, then train Gleipnir 2 with the v1 data and teacher
     probabilities, tune it on held-out data, optimize its serving, and release
     it in the serving image with the session scheduler and the
     one-million-token context.
@@ -18,7 +18,7 @@ sets thresholds on real traffic.
 
     \item \textbf{Deployment operating points.} Set and test thresholds at
     1\% and 0.1\% false-positive rates on real agent sessions, first for
-    Gleipnir 27B and then for the new monitor.
+    Gleipnir 27B and then for Gleipnir 2.
 
     \emph{Success:} a measured answer to whether benchmark performance holds
     at deployment false-positive rates. Thresholds are set on SWE-chat

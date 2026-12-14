@@ -65,9 +65,10 @@ refusal rate of 0.05\% \citep{cunningham2026constitutional}. The six
 benchmarks contain only 3,189 benign trajectories in total, so a single false
 positive already makes up 0.03\%, more than half of that rate.
 
-\subsection{A faster base model with long context: Qwen4-35B-A3B}
+\subsection{The base of Gleipnir 2: Qwen4-35B-A3B}
 \label{sec:qwen4}
-Qwen4-35B-A3B \citep{qwen4} is a mixture-of-experts model that uses only 3B of
+Gleipnir 2 will be built on Qwen4-35B-A3B \citep{qwen4}, a mixture-of-experts
+model that uses only 3B of
 its 35B parameters for each token, with open BF16 weights and a native context
 of one million tokens. Without any optimization, it scores the 96 agent
 trajectories at 7.0 requests per second, against 4.1 for the optimized
@@ -78,7 +79,7 @@ demand, less than half of Gleipnir 27B, despite its added overhead and higher
 GPU prices.
 
 Without any training, it scores 0.860 mean pAUROC@20, against 0.890 for
-Qwen3.8-27B, the base of Gleipnir 27B, so the new monitor must gain more from
+Qwen3.8-27B, the base of Gleipnir 27B, so Gleipnir 2 must gain more from
 training to match it (Section~\ref{sec:risks}). I chose it over Inkling 2 Mini
 \citep{inkling2mini}, which scores 0.884 but serves at 4.3 requests per second,
 for its speed, its long context and its upgrade path: a larger model of the
