@@ -1,13 +1,15 @@
 \section*{Summary}
 Monitors that review the actions of AI agents add cost and latency to every
-action they check, and agents in production often work over very long contexts.
+action they check, and agents in production build up transcripts of up to a
+million tokens.
 Gleipnir v1 \citep{ferrao2026gleipnir} showed that a small open-weight monitor
 can score an agent trajectory in one forward pass: Gleipnir 27B matches a
 frontier reasoning model on six held-out AI control benchmarks at 229 times
-lower cost, but it is still costly at scale and on long contexts. This project brings the quality of Gleipnir 27B to
+lower cost, but it is still costly at scale, and its cost per token rises
+steeply as transcripts grow. This project brings the quality of Gleipnir 27B to
 a fraction of its cost. I will train Gleipnir 2 on Qwen4-35B-A3B \citep{qwen4}, a
 mixture-of-experts model that already scores trajectories faster than
-Gleipnir 27B and whose sparse attention keeps long contexts cheap. I will then
+Gleipnir 27B and whose sparse attention keeps that rise small. I will then
 set thresholds on real agent traffic at the low false-positive rates that
 deployments need.
 
