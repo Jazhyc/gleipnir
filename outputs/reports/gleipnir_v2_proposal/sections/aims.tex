@@ -6,9 +6,7 @@ sets thresholds on real traffic.
 \begin{enumerate}
     \item \textbf{Gleipnir 2 on Qwen4-35B-A3B.} Profile and speed up
     training on the new base, then train Gleipnir 2 with the v1 data and teacher
-    probabilities, tune it on held-out data, optimize its serving, and release
-    it in the serving image with the session scheduler and the
-    one-million-token context.
+    probabilities, tune it on held-out data, optimize its serving and release it.
 
     \emph{Success:} mean pAUROC@20 level with Gleipnir 27B on the six
     benchmarks, within paired-bootstrap uncertainty, at a lower cost per

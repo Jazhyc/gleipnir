@@ -47,7 +47,6 @@ Before sending, run `make check` and resolve every marker.
   per-run hour estimate (1–1.5 h tuned, 2–4 h at first) is a planning guess
   from the 4B and 27B training-to-serving ratio, not measured.
 - Inkling 2 Mini (no longer cited; superseded base): [experiments/inkling_ood](../../../experiments/evaluation/inkling_ood/README.md).
-- Session scheduler (team section, without figures or a PrefillOnly citation): [finding](../../../docs/findings/serving/h100_tracelab_scheduling.md).
 - Control leaderboard results are left out (user, 2026-12-14): not public
   yet, and still to be run by a third party.
 - v1 per-token cost ($0.0437 and $0.0108 per million prompt tokens, 27B and
@@ -74,6 +73,9 @@ Before sending, run `make check` and resolve every marker.
   ([qwen4_ood profile](../../../experiments/evaluation/qwen4_ood/README.md)).
   The proposal does not state a required speedup (user, 2026-12-14): the aim
   is to speed it up as far as the budget allows.
+- Gleipnir 27B's $0.049 per million: 50,788 prompt tokens/s one request at a
+  time, repriced at the budget's $9/h (the pricing decision's $0.0437 is at
+  $7.99/h), so it shares a basis with the $0.02 target.
 - B200 price: Runpod Secure Cloud list price $8.99/hour on 2026-11-27
   ([Runpod history](../../../docs/infrastructure/runpod_history.md)).
 - SWE-chat context lengths: `max_ctx` (largest per-call agent context, input plus

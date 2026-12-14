@@ -1,9 +1,9 @@
 \section{Risks and mitigations}
 \label{sec:risks}
 \begin{itemize}
-    \item \textbf{Gleipnir 2 may fall short of Gleipnir 27B.} Unadapted, its
-    base scores 0.030 lower in mean \mbox{pAUROC@20} on the six benchmarks. If it falls short, I will release it as the
-    cheaper option for long transcripts, with the measured trade-off.
+    \item \textbf{Gleipnir 2 may fall short of Gleipnir 27B.} Its unadapted
+    base scores 0.030 lower in \mbox{pAUROC@20} on the six benchmarks. If so,
+    I will release it as the cheaper option and report the trade-off.
     \item \textbf{A mixture-of-experts model is harder to speed up.} Routing
     and many small expert products limit what lower precision gains: the
     model's FP8 experts were no faster than BF16, and the experts take over a

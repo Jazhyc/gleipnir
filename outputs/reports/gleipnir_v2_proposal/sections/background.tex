@@ -10,7 +10,7 @@ roughly 20\% to their inference compute \citep{openai2026pacing}. Checking
 each action before it runs also delays it. Cheaper and
 faster monitors let developers check more of what their agents do.
 
-Gleipnir v1 \citep{ferrao2026gleipnir} showed that small open-weight monitors
+Gleipnir 1 \citep{ferrao2026gleipnir} showed that small open-weight monitors
 can learn the decision of a frontier teacher and score an agent trajectory in
 one forward pass, instead of writing a rationale first. On a suite of six
 held-out AI control benchmarks \citep{sinha2026training}, Gleipnir 27B matches
@@ -39,10 +39,10 @@ open monitor cheap enough to check every action serves two groups:
     the monitors of frontier labs.
 \end{itemize}
 
-\subsection{What v1 leaves open for deployment}
+\subsection{What Gleipnir 1 leaves open for deployment}
 \label{sec:gaps}
-The strongest v1 monitor is still costly at scale. Served one request at a
-time on one B200 at on-demand rates, Gleipnir 27B costs about \$0.044 per
+The strongest Gleipnir 1 monitor is still costly at scale. Served one request at a
+time on one B200 at on-demand rates, Gleipnir 27B costs about \$0.049 per
 million prompt tokens on typical agent trajectories, and its latency grows
 steeply with length, to over two minutes for a one-million-token transcript
 (\cref{tab:speed}).
@@ -65,9 +65,9 @@ Gleipnir 2 will be built on Qwen4-35B-A3B \citep{qwen4}, an open-weight
 mixture-of-experts model that uses only 3B of its 35B parameters for each token
 and sparse attention in place of full attention.
 Even unoptimized, it is faster than the optimized Gleipnir 27B at every length,
-and its lead grows from 1.7 times on agent trajectories to 8 times at one
-million tokens (\cref{tab:speed}). With its serving optimized, I am targeting
-about \$0.02 per million prompt tokens on demand, less than half of Gleipnir
+and its lead grows from 2.1 times at 32,000 tokens to 8 times at one million
+(\cref{tab:speed}). With its serving optimized, I am targeting \$0.02 per
+million prompt tokens on demand, less than half of Gleipnir
 27B.
 
 \begin{table}[t]
