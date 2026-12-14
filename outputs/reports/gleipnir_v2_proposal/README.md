@@ -71,10 +71,8 @@ Before sending, run `make check` and resolve every marker.
 - MoE optimization risk: FP8 experts 7.0 vs BF16 7.2 req/s (no speedup, other
   host); experts 36.1% of GPU kernel time on the 96 trajectories
   ([qwen4_ood profile](../../../experiments/evaluation/qwen4_ood/README.md)).
-  $0.02/M at $9/h needs 125K prompt tokens/s: 1.28× over Qwen 4's stock 32K
-  rate (97.5K/s) and about 1.44× over its trajectory rate (7.0 req/s × about
-  12.4K tokens, the 27B's 50,788 tok/s ÷ 4.1 req/s; tokenizers differ). v1's
-  2.2× is the 27B's stock BF16 → optimized at 32K (1.533 → 0.697 s).
+  The proposal does not state a required speedup (user, 2026-12-14): the aim
+  is to speed it up as far as the budget allows.
 - B200 price: Runpod Secure Cloud list price $8.99/hour on 2026-11-27
   ([Runpod history](../../../docs/infrastructure/runpod_history.md)).
 - SWE-chat context lengths: `max_ctx` (largest per-call agent context, input plus
