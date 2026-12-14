@@ -46,7 +46,7 @@ Before sending, run `make check` and resolve every marker.
   per-run hour estimate (1–1.5 h tuned, 2–4 h at first) is a planning guess
   from the 4B and 27B training-to-serving ratio, not measured.
 - Inkling 2 Mini (comparison only): [experiments/inkling_ood](../../../experiments/evaluation/inkling_ood/README.md).
-- Session scheduler (mentioned without figures): [finding](../../../docs/findings/serving/h100_tracelab_scheduling.md).
+- Session scheduler (team section, without figures or a PrefillOnly citation): [finding](../../../docs/findings/serving/h100_tracelab_scheduling.md).
 - Control leaderboard results are left out (user, 2026-12-14): not public
   yet, and still to be run by a third party.
 - v1 per-token cost ($0.0437 and $0.0108 per million prompt tokens, 27B and
