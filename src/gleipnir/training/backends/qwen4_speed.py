@@ -1,0 +1,322 @@
+"""Speed options of the Qwen 4 packing recipe, scoped to training.
+
+Each option is a ``student.training`` key read by
+:func:`gleipnir.training.backends.qwen4.packing_runtime`; the defaults keep the
+bring-up recipe unchanged. Measurements and checks:
+``experiments/systems/qwen4_training_profile``.
+
+- ``hyper_connections: compiled`` runs each hyper-connection read (norm,
+  low-rank mix, stream mean, injection weights) and write as compiled functions
+  of tensors, with only the token count dynamic.
+- ``qsa_indexer: fused`` scores the indexer in one FP32 kernel, ranks with an
+  exact tie-broken top-k (:mod:`gleipnir.kernels.qwen4_indexer`), and reuses
+  each layer's indices in the checkpoint recompute instead of rerunning it.
+- ``residual_stream_dtype: model_dtype`` keeps the residual stream in the
+  model's dtype. Under autocast the per-layer embedding's gate returns FP32,
+  which made the stream FP32 from layer 2 on (``autocast``, the bring-up
+  behaviour); serving, without autocast, computes a BF16 stream.
+"""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Iterator, Mapping
+from contextlib import ExitStack, contextmanager
+from typing import Any
+
+HYPER_CONNECTIONS = frozenset({"eager", "compiled"})
+QSA_INDEXERS = frozenset({"reference", "fused"})
+RESIDUAL_STREAM_DTYPES = frozenset({"autocast", "model_dtype"})
+
+
+def hyper_connections(training: Mapping[str, Any]) -> str:
+    return str(training.get("hyper_connections", "eager"))
+
+
+def qsa_indexer(training: Mapping[str, Any]) -> str:
+    return str(training.get("qsa_indexer", "reference"))
+
+
+def residual_stream_dtype(training: Mapping[str, Any]) -> str:
+    return str(training.get("residual_stream_dtype", "autocast"))
+
+
+def failures(training: Mapping[str, Any]) -> list[str]:
+    found = []
+    for name, value, allowed in (
+        ("hyper_connections", hyper_connections(training), HYPER_CONNECTIONS),
+        ("qsa_indexer", qsa_indexer(training), QSA_INDEXERS),
+        (
+            "residual_stream_dtype",
+            residual_stream_dtype(training),
+            RESIDUAL_STREAM_DTYPES,
+        ),
+    ):
+        if value not in allowed:
+            found.append(f"training.{name}={value!r}")
+    return found
+
+
+def hc_read(x, norm_weight, down, up, inject, hc: int, eps: float):
+    """``Qwen4MoeTextGatedResidual.forward`` as one function of tensors:
+    ``(mixed, injection weights or None)``."""
+    import torch
+    import torch.nn.functional as F
+
+    streams = x.float().unflatten(-1, (hc, -1))
+    normed = streams * torch.rsqrt(streams.pow(2).mean(-1, keepdim=True) + eps)
+    normed = (normed.flatten(-2) * (1.0 + norm_weight.float())).to(x.dtype)
+    mix = F.silu(F.linear(normed, down) / hc)
+    mix = torch.sigmoid(F.linear(mix, up)).unflatten(-1, (hc, -1))
+    mixed = (mix * normed.unflatten(-1, (hc, -1))).mean(dim=-2)
+    if inject is None:
+        return mixed, None
+    return mixed, 2 * torch.sigmoid(F.linear(normed, inject) / hc)
+
+
+def hc_write(hyper, block_out, weights):
+    """The decoder layer's stream update after a block."""
+    return hyper + (block_out.unsqueeze(-2) * weights.unsqueeze(-1)).flatten(-2)
+
+
+@contextmanager
+def compiled_hyper_connections(compile: bool = True) -> Iterator[dict[str, Any]]:
+    """Replace the hyper-connection and decoder-layer forwards.
+
+    Transformers checkpoints a decoder layer by wrapping its class's
+    ``forward`` when the class is defined, so the replacement checkpoints the
+    same way. ``compile=False`` runs the same functions eagerly (tests).
+    """
+    import torch
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    read = torch.compile(hc_read) if compile else hc_read
+    write = torch.compile(hc_write) if compile else hc_write
+    residual = module.Qwen4MoeTextGatedResidual
+    layer = module.Qwen4MoeTextDecoderLayer
+    original_residual = residual.forward
+    original_layer = layer.forward
+
+    def residual_forward(self, hyper_input):
+        if hyper_input.shape[-1] != self.hc_count * self.hidden_size:
+            raise ValueError(
+                f"Expected {self.hc_count * self.hidden_size} hyper-connection "
+                f"features, got {hyper_input.shape[-1]}."
+            )
+        inject = self.block_inject_weight
+        mixed, weights = read(
+            hyper_input,
+            self.hc_norm.weight,
+            self.input_mix_weight_down.weight,
+            self.input_mix_weight_up.weight,
+            None if inject is None else inject.weight,
+            self.hc_count,
+            self.hc_norm.eps,
+        )
+        if weights is None:
+            return mixed
+        return mixed, hyper_input, weights
+
+    def layer_forward(
+        self,
+        hidden_states,
+        position_embeddings,
+        attention_mask=None,
+        conv_mask=None,
+        cache=None,
+        ple_input_ids=None,
+        **kwargs,
+    ):
+        if self.ple is not None:
+            hidden_states = hidden_states + self.ple(
+                hidden_states, ple_input_ids, cache, conv_mask=conv_mask, **kwargs
+            )
+        hidden_states, hyper, weights = self.attn_hyper_connection(hidden_states)
+        if self.layer_type == "linear_attention":
+            hidden_states = self.linear_attn(
+                hidden_states, cache=cache, attention_mask=conv_mask, **kwargs
+            )
+        else:
+            hidden_states, _ = self.self_attn(
+                hidden_states,
+                position_embeddings,
+                attention_mask=attention_mask,
+                cache=cache,
+                **kwargs,
+            )
+        hidden_states = write(hyper, hidden_states, weights)
+        hidden_states, hyper, weights = self.mlp_hyper_connection(hidden_states)
+        hidden_states = self.mlp(hidden_states)
+        return write(hyper, hidden_states, weights)
+
+    def checkpointed_forward(self, *args, **kwargs):
+        if self.gradient_checkpointing and self.training and torch.is_grad_enabled():
+            if not self._can_checkpoint_with_cache:
+                kwargs["cache"] = None
+            return self._gradient_checkpointing_func(
+                functools.partial(layer_forward, self, **kwargs), *args
+            )
+        return layer_forward(self, *args, **kwargs)
+
+    residual.forward = residual_forward
+    layer.forward = checkpointed_forward
+    try:
+        yield {"hyper_connections": "compiled" if compile else "functional_eager"}
+    finally:
+        residual.forward = original_residual
+        layer.forward = original_layer
+
+
+def _in_backward() -> bool:
+    import torch
+
+    return torch._C._current_graph_task_id() != -1
+
+
+@contextmanager
+def fused_qsa_indexer() -> Iterator[dict[str, Any]]:
+    """Fused FP32 indexer scores, exact top-k, and route replay.
+
+    Everything before the scores is Transformers' code. The indexer runs
+    without autograd in both passes (its indices carry no gradient, and the
+    checkpoint needs the recompute to save what the forward saved). A
+    forward's indices are kept per layer, keyed by the identity of the rotary
+    ``cos`` tensor (which the checkpoint passes unchanged to the recompute)
+    and the input shape; the recompute returns them, and anything else
+    recomputes. Selection is deterministic, so the recompute would have
+    produced the same indices.
+    """
+    import torch
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    from gleipnir.kernels import qwen4_indexer
+
+    cls = module.Qwen4MoeTextQSAIndexer
+    original = cls.forward
+    original_topk = module.select_topk_indices
+    routes: dict[int, tuple[tuple, Any]] = {}
+    stats = {"computed": 0, "replayed": 0}
+
+    def compute(self, hidden_states, position_embeddings, attention_mask, **kwargs):
+        batch_size, seq_length, _ = hidden_states.shape
+        hidden_shape = (batch_size, seq_length, -1, self.index_head_dim)
+        group_size = self.compress_ratio
+        cos, sin = position_embeddings
+        qk = self.index_qk_proj(hidden_states)
+        q, k = torch.split(
+            qk,
+            [
+                self.index_n_heads * self.index_head_dim,
+                self.index_kv_heads * self.index_head_dim,
+            ],
+            dim=-1,
+        )
+        q = self.q_layernorm(q.reshape(*hidden_shape))
+        q = module.apply_rotary_pos_emb(q, cos=cos, sin=sin, unsqueeze_dim=2)
+        k = k.reshape(*hidden_shape).squeeze(2)
+        rope_dim = cos.shape[-1]
+        states = torch.cat(
+            (k, cos.expand(batch_size, -1, -1), sin.expand(batch_size, -1, -1)),
+            dim=-1,
+        )
+        groups, _ = module.prepare_compression_groups(
+            states, attention_mask, group_size=group_size, tail=None, **kwargs
+        )
+        keys, cos_groups, sin_groups = groups.split(
+            [self.index_head_dim, rope_dim, rope_dim], dim=-1
+        )
+        k = self.k_layernorm(keys.float().mean(dim=2).to(k.dtype))
+        k = module.apply_rotary_pos_emb(
+            k.unsqueeze(2),
+            cos=cos_groups[:, :, 0],
+            sin=sin_groups[:, :, 0],
+            unsqueeze_dim=2,
+        ).squeeze(2)
+        if q.dtype is torch.bfloat16 and k.dtype is torch.bfloat16:
+            scores = qwen4_indexer.relu_head_sum_scores(q, k)
+        else:
+            scores = qwen4_indexer.reference_scores(q, k)
+        return module.select_compression_indices(
+            scores, attention_mask, self.token_budget, group_size=group_size, **kwargs
+        )
+
+    def forward(
+        self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs
+    ):
+        if cache is not None:
+            return original(
+                self,
+                hidden_states,
+                position_embeddings,
+                attention_mask,
+                cache=cache,
+                **kwargs,
+            )
+        cos = position_embeddings[0]
+        key = (cos.data_ptr(), tuple(cos.shape), tuple(hidden_states.shape))
+        if _in_backward():
+            entry = routes.get(self.layer_idx)
+            if entry is not None and entry[0] == key:
+                stats["replayed"] += 1
+                return entry[1]
+        with torch.no_grad():
+            indices = compute(
+                self, hidden_states, position_embeddings, attention_mask, **kwargs
+            )
+        stats["computed"] += 1
+        if torch.is_grad_enabled() and not _in_backward():
+            routes[self.layer_idx] = (key, indices)
+        return indices
+
+    def select_topk_indices(scores, budget, deterministic=False):
+        if scores.dtype is torch.float32:
+            return qwen4_indexer.select_topk_indices(scores, budget)
+        return original_topk(scores, budget, deterministic=True)
+
+    select_topk_indices.__wrapped__ = original_topk
+    cls.forward = forward
+    module.select_topk_indices = select_topk_indices
+    try:
+        yield {"qsa_indexer": "fused", "route_replay": True, "stats": stats}
+    finally:
+        cls.forward = original
+        module.select_topk_indices = original_topk
+        routes.clear()
+
+
+@contextmanager
+def model_dtype_residual_stream() -> Iterator[dict[str, Any]]:
+    """Cast the per-layer embedding's output to the stream's dtype."""
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    cls = module.Qwen4MoeTextPLELayer
+    original = cls.forward
+
+    def forward(self, hidden_states, *args, **kwargs):
+        return original(self, hidden_states, *args, **kwargs).to(hidden_states.dtype)
+
+    cls.forward = forward
+    try:
+        yield {"residual_stream_dtype": "model_dtype"}
+    finally:
+        cls.forward = original
+
+
+@contextmanager
+def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+    """Enter the selected options; returns their receipts."""
+    receipt: dict[str, Any] = {
+        "hyper_connections": hyper_connections(training),
+        "qsa_indexer": qsa_indexer(training),
+        "residual_stream_dtype": residual_stream_dtype(training),
+    }
+    with ExitStack() as stack:
+        if receipt["hyper_connections"] == "compiled":
+            stack.enter_context(compiled_hyper_connections())
+        if receipt["qsa_indexer"] == "fused":
+            receipt["qsa_indexer_stats"] = stack.enter_context(fused_qsa_indexer())[
+                "stats"
+            ]
+        if receipt["residual_stream_dtype"] == "model_dtype":
+            stack.enter_context(model_dtype_residual_stream())
+        yield receipt

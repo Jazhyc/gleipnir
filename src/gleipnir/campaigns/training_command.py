@@ -141,6 +141,9 @@ def training_command(job: dict[str, Any]) -> list[str]:
         "experts_implementation",
         "qsa_attention_backend",
         "expert_lora_application",
+        "hyper_connections",
+        "qsa_indexer",
+        "residual_stream_dtype",
     ):
         if key in job:
             value = job[key]

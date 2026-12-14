@@ -33,6 +33,8 @@ from contextvars import ContextVar
 from importlib.metadata import version
 from typing import Any
 
+from gleipnir.training.backends import qwen4_speed
+
 TEXT_MODEL_TYPES = frozenset({"qwen4_moe_text"})
 # The checkpoint says "full_attention"; Transformers renames it on load.
 ATTENTION_LAYER_TYPES = frozenset({"full_attention", "indexed_attention"})
@@ -42,8 +44,11 @@ PACKING_RECIPES = frozenset({DEFAULT_PACKING_RECIPE, PACKING_RECIPE})
 MINIMUM_VERSIONS = {"transformers": "5.26.0", "peft": "0.22.0"}
 EXPERTS_IMPLEMENTATIONS = frozenset({"eager", "grouped_mm"})
 GATED_DELTA_BACKENDS = frozenset({"fla", "flashqla"})
-QSA_ATTENTION_BACKENDS = frozenset({"sdpa", "tilelang_qsa"})
-EXPERT_LORA_APPLICATIONS = frozenset({"weight_delta", "activations"})
+QSA_ATTENTION_BACKENDS = frozenset({"sdpa", "tilelang_qsa", "flex_tilelang"})
+EXPERT_LORA_APPLICATIONS = frozenset(
+    {"weight_delta", "activations", "fused_activations"}
+)
+ACTIVATION_EXPERT_LORA = frozenset({"activations", "fused_activations"})
 EXPERT_PARAMETERS = ("gate_up_proj", "down_proj")
 # cuDNN 9.24's masked SDPA backward returns NaN at head dim 256 below about 124
 # tokens (measured on B200; is_causal and head dim 128 are unaffected).
@@ -195,10 +200,11 @@ def _failures(student: Mapping[str, Any]) -> list[str]:
     application = expert_lora_application(training)
     if application not in EXPERT_LORA_APPLICATIONS:
         failures.append(f"training.expert_lora_application={application!r}")
-    elif application == "activations" and implementation != "grouped_mm":
+    elif application in ACTIVATION_EXPERT_LORA and implementation != "grouped_mm":
         failures.append(
-            "training.expert_lora_application='activations' needs grouped_mm"
+            f"training.expert_lora_application={application!r} needs grouped_mm"
         )
+    failures.extend(qwen4_speed.failures(training))
     if student.get("tokenizer_loader") != "qwen4_reference":
         failures.append("tokenizer_loader (needs 'qwen4_reference')")
     targets = [str(name) for name in lora.get("target_modules", [])]
@@ -250,6 +256,9 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
     masked calls shorter than :data:`CUDNN_SHORT_MASKED_TOKENS` past cuDNN.
     ``tilelang_qsa`` skips the mask and gathers only the selected keys; it
     accepts only BF16 CUDA inputs, so it never falls back to ART's reference.
+    ``flex_tilelang`` runs each call on FlexAttention over a block-sparse
+    selection mask or on that TileLang kernel, whichever a measured cost model
+    says is faster (:func:`gleipnir.kernels.flex_qsa.hybrid_qsa`).
     Calls without QSA indices go to the original interface either way.
     """
     import torch
@@ -282,6 +291,16 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
             # ART falls back to its gather reference without TileLang.
             raise RuntimeError("TileLang QSA needs an importable TileLang")
         receipt["kernel"] = tilelang_qsa.PROVENANCE
+        hybrid = backend == "flex_tilelang"
+        if hybrid:
+            from gleipnir.kernels import flex_qsa
+
+            receipt["stats"] = stats = {}
+            receipt["cost_model_us"] = {
+                "flex_per_tile": flex_qsa.FLEX_US_PER_TILE,
+                "tilelang_per_query": flex_qsa.TILELANG_US_PER_QUERY,
+            }
+            masks: dict[int, Any] = {}
 
         def interface(attention, query, key, value, attention_mask, **kwargs):
             indices = kwargs.get("indices")
@@ -293,6 +312,18 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
                 raise ValueError(
                     f"TileLang QSA needs BF16 CUDA inputs, got {query.dtype}"
                 )
+            if hybrid:
+                output = flex_qsa.hybrid_qsa(
+                    query,
+                    key,
+                    value,
+                    indices,
+                    kwargs["scaling"],
+                    stats=stats,
+                    sparse_fn=tilelang_qsa.qsa_sparse_gqa,
+                    cache=masks,
+                )
+                return output, None
             output = tilelang_qsa.qsa_sparse_gqa(
                 query.transpose(1, 2).contiguous(),
                 key.transpose(1, 2).contiguous(),
@@ -317,6 +348,8 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
     finally:
         ALL_ATTENTION_FUNCTIONS.register("sdpa", original)
         module.build_attention_mask_from_topk = original_mask
+        if backend == "flex_tilelang":
+            masks.clear()
 
 
 @contextmanager
@@ -364,6 +397,7 @@ def packing_runtime(student: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         with (
             deterministic_qsa_selection() as selection,
             qsa_attention(qsa_attention_backend(student["training"])) as attention,
+            qwen4_speed.speed_options(student["training"]) as speed,
         ):
             yield {
                 "enabled": True,
@@ -372,6 +406,7 @@ def packing_runtime(student: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
                 "bf16_matmul": bf16_matmul,
                 "full_attention": attention,
                 "qsa_selection": selection,
+                "speed_options": speed,
                 "convolution": "seq_idx",
                 "recurrent_state": "cu_seq_lens",
                 "positions": "reset_per_example",
@@ -698,11 +733,14 @@ def lora_grouped_mm_experts_forward(
     return output.to(hidden_states.dtype)
 
 
-def install_activation_expert_lora(model: Any) -> int:
+def install_activation_expert_lora(model: Any, *, fused: bool = False) -> int:
     """Route each PEFT-wrapped expert block through the activation-side forward.
 
     The PEFT parameters, initialization and saved adapter stay unchanged; only
-    the forward of the outermost ``ParamWrapper`` is replaced.
+    the forward of the outermost ``ParamWrapper`` is replaced. ``fused`` runs
+    :func:`gleipnir.kernels.qwen4_experts.experts_forward` (one autograd
+    function, no weight gradient for the frozen experts) instead of
+    :func:`lora_grouped_mm_experts_forward`.
     """
     from peft.tuners.lora.layer import ParamWrapper
     from transformers.models.qwen4_moe import modeling_qwen4_moe as module
@@ -744,13 +782,16 @@ def install_activation_expert_lora(model: Any) -> int:
             if any(wrapper.merged for wrapper in _by_name.values()):
                 raise ValueError("activation expert LoRA does not run merged adapters")
             dtype = _experts.gate_up_proj.dtype
+            gate_up = _expert_lora_factors(_by_name["gate_up_proj"], dtype)
+            down = _expert_lora_factors(_by_name["down_proj"], dtype)
+            if fused and gate_up is not None and down is not None:
+                from gleipnir.kernels import qwen4_experts
+
+                return qwen4_experts.experts_forward(
+                    _experts, gate_up, down, hidden_states, top_k_index, top_k_weights
+                )
             return lora_grouped_mm_experts_forward(
-                _experts,
-                _expert_lora_factors(_by_name["gate_up_proj"], dtype),
-                _expert_lora_factors(_by_name["down_proj"], dtype),
-                hidden_states,
-                top_k_index,
-                top_k_weights,
+                _experts, gate_up, down, hidden_states, top_k_index, top_k_weights
             )
 
         outer.forward = forward
@@ -763,8 +804,10 @@ def configure_adapted_model(model: Any, training: Mapping[str, Any]) -> dict[str
     """Apply the selected expert LoRA forward once PEFT has wrapped the model."""
     application = expert_lora_application(training)
     receipt: dict[str, Any] = {"application": application}
-    if application == "activations":
-        receipt["expert_blocks"] = install_activation_expert_lora(model)
+    if application in ACTIVATION_EXPERT_LORA:
+        receipt["expert_blocks"] = install_activation_expert_lora(
+            model, fused=application == "fused_activations"
+        )
         if receipt["expert_blocks"] == 0:
             raise ValueError("activation expert LoRA found no adapted expert blocks")
     return receipt
