@@ -9,9 +9,8 @@
     kernels for the routed experts, a quarter of the GPU time. Even
     unoptimized, the new base serves 1.7 times as fast as the optimized Gleipnir 27B.
     \item \textbf{The software is new.} The base runs only on nightly vLLM
-    builds. Known scoring issues are already fixed, and training already runs
-    on one B200, though more slowly than Gleipnir 27B; a profiling round of
-    about a week addresses that.
+    builds. Known scoring issues are fixed, and training runs on one B200,
+    more slowly than Gleipnir 27B, which a week of profiling addresses.
     \item \textbf{Real traffic is unlabelled.} Some sessions may contain
     harmful actions. I will review the sessions above each threshold, set
     aside those I judge harmful, recompute the thresholds and report how many

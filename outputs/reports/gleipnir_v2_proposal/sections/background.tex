@@ -28,7 +28,7 @@ open monitor cheap enough to check every action serves two groups:
     \item \textbf{Independent assessors.} Labs have begun to give outside
     experts deep access to their systems: in OpenAI's first embedded
     assessments, Apollo Research, METR and others examine its models and
-    monitors, on site when the data is confidential \citep{openai2026embedded}.
+    monitors \citep{openai2026embedded}.
     A lab that monitors its agents with its own models has a conflict of
     interest, and models can favor their own outputs when they judge them
     \citep{panickssery2024llm}. Assessors need a monitor of their own that
@@ -52,9 +52,8 @@ benchmark at 4.1 requests per second. Per token, it costs 2.2 times as much at
 256,000 tokens and 6 times at one million.
 
 The monitors were also trained and evaluated only on trajectories up to 28,000
-tokens, while in real coding-agent sessions \citep{baumann2026swechat} the
-agent's context reaches about 77,000 tokens in a typical session and up to a
-million.
+tokens, while real coding-agent sessions \citep{baumann2026swechat} reach about
+77,000 tokens in a typical session and up to a million.
 
 Finally, v1's lowest reported operating point is a 1\% false-positive rate,
 while classifiers on production traffic run far lower, for example at a
@@ -72,10 +71,9 @@ token attends to at most 2,048 earlier tokens, chosen by a learned indexer. Its
 cost per token therefore barely grows with context: a token at one million
 tokens costs only about 1.5 times as much as at 32,000. Without any
 optimization, it scores the 96 agent trajectories at 7.0 requests per second,
-against 4.1 for the optimized Gleipnir 27B. With its serving optimized as for v1, I estimate, without
-having measured it, that it can cost about \$0.02 per million prompt tokens on
-demand, less than half of Gleipnir 27B, despite its added overhead and higher
-GPU prices.
+against 4.1 for the optimized Gleipnir 27B. Once its serving is optimized, I estimate, without having
+measured it, that it can cost about \$0.02 per million prompt tokens on demand,
+less than half of Gleipnir 27B.
 
 Without any training, it scores 0.860 mean pAUROC@20, against 0.890 for
 Qwen3.8-27B, the base of Gleipnir 27B, so Gleipnir 2 must gain more from
