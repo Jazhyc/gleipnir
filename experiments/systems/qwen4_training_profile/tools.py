@@ -28,6 +28,10 @@ import torch
 
 # First match wins; refined from the kernel table of the first profile.
 KERNEL_CATEGORIES = (
+    (
+        "fa4_qsa",
+        r"FlashAttention|flash_attn|flash_fwd|flash_bwd|kernel_cutlass_kernel_flash",
+    ),
     ("grouped_gemm", r"grouped|Grouped|GroupedGemm|group_gemm"),
     ("fla_gdn", r"chunk_|fla|gated_delta|recompute_w_u|solve_tril|wy_fast|l2norm"),
     ("tilelang_qsa", r"tilelang|qsa|sparse_gqa|main_kernel"),
@@ -227,9 +231,12 @@ def profile_pack(
     warmup: int = 1,
     ranges: bool = True,
     trace: bool = False,
+    shapes: bool = False,
 ) -> dict[str, Any]:
     """Profile one pack step: kernels by name and category, GPU busy time,
-    and GPU time inside each module range (forward and recompute)."""
+    and GPU time inside each module range (forward and recompute). With
+    ``shapes``, also the operators by input shapes and their GPU time
+    (``{tag}.ops.json``)."""
     from torch.autograd import DeviceType
     from torch.profiler import ProfilerActivity, profile
 
@@ -241,7 +248,10 @@ def profile_pack(
     scope = module_ranges(model) if ranges else _null()
     with (
         scope,
-        profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof,
+        profile(
+            activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
+            record_shapes=shapes,
+        ) as prof,
     ):
         started = time.perf_counter()
         pack_step(trainer, model, inputs)
@@ -293,6 +303,19 @@ def profile_pack(
     (out_dir / f"{tag}.kernels.json").write_text(json.dumps(table, indent=0) + "\n")
     if trace:
         prof.export_chrome_trace(str(out_dir / f"{tag}.trace.json"))
+    if shapes:
+        ops = [
+            {
+                "op": row.key,
+                "shapes": str(row.input_shapes),
+                "count": row.count,
+                "self_device_s": row.self_device_time_total / 1e6,
+            }
+            for row in prof.key_averages(group_by_input_shape=True)
+            if row.self_device_time_total > 0
+        ]
+        ops.sort(key=lambda row: -row["self_device_s"])
+        (out_dir / f"{tag}.ops.json").write_text(json.dumps(ops[:300], indent=0) + "\n")
     return summary
 
 

@@ -736,6 +736,29 @@ wheels = [
 ]
 
 [[package]]
+name = "flash-attn-4"
+version = "4.0.0b43"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "apache-tvm-ffi" },
+    { name = "einops" },
+    { name = "nvidia-cutlass-dsl" },
+    { name = "quack-kernels" },
+    { name = "torch", version = "2.14.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" } },
+    { name = "torch-c-dlpack-ext" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/94/92/e53076d0efa62681ada5d75e90fc93266d181a2f72775f5a48a246ea2665/flash_attn_4-4.0.0b43.tar.gz", hash = "sha256:375faf22a86b2aab13222ef7565a26dac6cfca6c49a92e9b328c1ae514cf8034", size = 556530, upload-time = "2026-12-09T08:15:57.882Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8d/22/45e5e8f2cc96325b4abca1b4875c448a127a5897d32f63e0d5d94b3454b2/flash_attn_4-4.0.0b43-py3-none-any.whl", hash = "sha256:9eccbcce28fb96baf373bf02681f45a465c72b5b478d8656592280c7ce6db2ff", size = 585518, upload-time = "2026-12-09T08:15:56.24Z" },
+]
+
+[package.optional-dependencies]
+cu13 = [
+    { name = "nvidia-cutlass-dsl", extra = ["cu13"], marker = "extra == 'group-19-gleipnir-monitoring-cu130' or extra != 'group-19-gleipnir-monitoring-serve' or extra == 'group-19-gleipnir-monitoring-train'" },
+]
+
+[[package]]
 name = "flash-linear-attention"
 version = "0.5.2"
 source = { registry = "https://pypi.org/simple" }
@@ -849,6 +872,7 @@ dependencies = [
 cu130 = [
     { name = "cloudpickle" },
     { name = "fla-core" },
+    { name = "flash-attn-4", extra = ["cu13"], marker = "extra == 'group-19-gleipnir-monitoring-cu130' or extra != 'group-19-gleipnir-monitoring-serve' or extra == 'group-19-gleipnir-monitoring-train'" },
     { name = "flash-linear-attention" },
     { name = "ml-dtypes" },
     { name = "psutil" },
@@ -908,6 +932,7 @@ requires-dist = [
 cu130 = [
     { name = "cloudpickle", specifier = "==3.1.2" },
     { name = "fla-core", specifier = "==0.5.2" },
+    { name = "flash-attn-4", extras = ["cu13"], specifier = "==4.0.0b43" },
     { name = "flash-linear-attention", specifier = "==0.5.2" },
     { name = "ml-dtypes", specifier = "==0.5.4" },
     { name = "psutil", specifier = "==7.2.2" },
@@ -2639,7 +2664,8 @@ dependencies = [
     { name = "apache-tvm-ffi" },
     { name = "einops" },
     { name = "nvidia-cutlass-dsl" },
-    { name = "torch", version = "2.13.0", source = { registry = "https://pypi.org/simple" } },
+    { name = "torch", version = "2.13.0", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'group-19-gleipnir-monitoring-serve'" },
+    { name = "torch", version = "2.14.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'group-19-gleipnir-monitoring-cu130' or extra != 'group-19-gleipnir-monitoring-serve' or extra == 'group-19-gleipnir-monitoring-train'" },
     { name = "torch-c-dlpack-ext" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/5f/18/6c2a20d00dff254f154fb3b951f4e5a0377a60122c17385e5f08d5f5b5e1/quack_kernels-0.6.5.tar.gz", hash = "sha256:dd9405a4a6fa35fc3a5a18fe35b46a14b0bf7e3ad9fe2451903e355047ac471d", size = 846876, upload-time = "2026-09-11T05:08:20.621Z" }

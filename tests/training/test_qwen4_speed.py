@@ -12,7 +12,7 @@ import pytest
 import torch
 
 from gleipnir.campaigns.training_command import training_command
-from gleipnir.kernels import flex_qsa, qwen4_experts, qwen4_indexer
+from gleipnir.kernels import flex_qsa, lora_linear, qwen4_experts, qwen4_indexer
 from gleipnir.training.backends import qwen4, qwen4_speed
 from gleipnir.training.packed import validate_packed_training_config
 from tests.training.test_qwen4_training import LENGTHS, _ids, qwen4_student
@@ -23,6 +23,7 @@ SPEED = {
     "hyper_connections": "compiled",
     "qsa_indexer": "fused",
     "residual_stream_dtype": "model_dtype",
+    "dense_lora": "fused",
 }
 
 
@@ -34,6 +35,7 @@ def test_recipe_accepts_the_speed_options_and_refuses_unknown_values():
         ("hyper_connections", "triton"),
         ("qsa_indexer", "fast"),
         ("residual_stream_dtype", "fp8"),
+        ("dense_lora", "triton"),
         ("qsa_attention_backend", "flex"),
     ]:
         bad = copy.deepcopy(student)
@@ -245,7 +247,23 @@ def _step(model, reference, training, *, checkpoint=False):
     return logits.detach(), grads, runtime
 
 
-def _lora_model(reference):
+RECIPE_TARGETS = [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "in_proj_qkv",
+    "in_proj_z",
+    "in_proj_a",
+    "in_proj_b",
+    "out_proj",
+    "gate_proj",
+    "up_proj",
+    "down_proj",
+]
+
+
+def _lora_model(reference, targets=("q_proj", "in_proj_qkv", "gate_proj")):
     from peft import LoraConfig, get_peft_model
 
     model = reference.tiny_model(0)
@@ -256,7 +274,7 @@ def _lora_model(reference):
             r=4,
             lora_alpha=8,
             lora_dropout=0.0,
-            target_modules=["q_proj", "in_proj_qkv", "gate_proj"],
+            target_modules=list(targets),
             target_parameters=["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
         ),
     )
@@ -345,3 +363,118 @@ def test_model_dtype_stream_keeps_bf16_under_autocast(reference):
         for handle in handles:
             handle.remove()
     assert set(seen.values()) == {torch.bfloat16}
+
+
+def test_fused_lora_linear_matches_the_lora_formula_in_value_and_gradient():
+    generator = torch.Generator().manual_seed(5)
+
+    def randn(*shape, grad=False):
+        tensor = torch.randn(*shape, generator=generator, dtype=torch.float64)
+        return tensor.requires_grad_(grad)
+
+    x = randn(2, 7, 12, grad=True)
+    weight, bias = randn(10, 12), randn(10)
+    lora_a, lora_b = randn(4, 12, grad=True), randn(10, 4, grad=True)
+    out = lora_linear.LoRALinear.apply(
+        x, weight, bias, lora_a, lora_b, lora_a.detach(), lora_b.detach(), 0.5
+    )
+    expected = x @ weight.T + bias + 0.5 * (x @ lora_a.T) @ lora_b.T
+    torch.testing.assert_close(out, expected)
+    grad = randn(*out.shape)
+    got = torch.autograd.grad((out * grad).sum(), [x, lora_a, lora_b])
+    want = torch.autograd.grad((expected * grad).sum(), [x, lora_a, lora_b])
+    for name, g, w in zip(["x", "A", "B"], got, want, strict=True):
+        torch.testing.assert_close(g, w, msg=name)
+
+
+def test_bf16_copies_follow_the_master_version():
+    module = torch.nn.Module()
+    master = torch.nn.Parameter(torch.randn(3, 4))
+    first = lora_linear.bf16_copy(module, "lora_A", master)
+    assert first.dtype is torch.bfloat16
+    assert lora_linear.bf16_copy(module, "lora_A", master) is first
+    with torch.no_grad():
+        master.add_(1.0)  # an optimizer step
+    second = lora_linear.bf16_copy(module, "lora_A", master)
+    assert second is not first
+    torch.testing.assert_close(second, master.detach().bfloat16())
+
+
+def test_fused_dense_lora_leaves_cpu_calls_to_peft(reference):
+    model = _lora_model(reference)
+    baseline = _step(model, reference, {})
+    got = _step(model, reference, {"dense_lora": "fused"})
+    _assert_same_step(got, baseline)
+    calls = got[2]["speed_options"]["dense_lora_calls"]
+    assert calls["fused"] == 0 and calls["peft"] > 0
+
+
+def test_grouped_lora_linear_matches_each_member_with_an_unused_output():
+    generator = torch.Generator().manual_seed(6)
+
+    def randn(*shape, grad=False):
+        tensor = torch.randn(*shape, generator=generator, dtype=torch.float64)
+        return tensor.requires_grad_(grad)
+
+    x = randn(2, 5, 12, grad=True)
+    outs, ranks, scales = (7, 3, 2), (4, 2, 4), (0.5, 2.0, 1.0)
+    weights = [randn(o, 12) for o in outs]
+    lora_as = [randn(k, 12, grad=True) for k in ranks]
+    lora_bs = [randn(o, k, grad=True) for o, k in zip(outs, ranks, strict=True)]
+    masters = [t for pair in zip(lora_as, lora_bs, strict=True) for t in pair]
+    got = lora_linear.GroupLoRALinear.apply(
+        x,
+        torch.cat(weights),
+        torch.cat([a.detach() for a in lora_as]),
+        (outs, ranks, scales),
+        *masters,
+        *[b.detach() for b in lora_bs],
+    )
+    want = [
+        x @ w.T + s * (x @ a.T) @ b.T
+        for w, a, b, s in zip(weights, lora_as, lora_bs, scales, strict=True)
+    ]
+    for g, w in zip(got, want, strict=True):
+        torch.testing.assert_close(g, w)
+    grads = [randn(*w.shape) for w in want[:2]]
+    inputs = [x, *masters]
+    g_got = torch.autograd.grad(
+        sum((o * g).sum() for o, g in zip(got[:2], grads, strict=True)), inputs
+    )
+    g_want = torch.autograd.grad(
+        sum((o * g).sum() for o, g in zip(want[:2], grads, strict=True)),
+        inputs,
+        allow_unused=True,
+    )
+    for index, (g, w) in enumerate(zip(g_got, g_want, strict=True)):
+        torch.testing.assert_close(
+            g, torch.zeros_like(g) if w is None else w, msg=str(index)
+        )
+
+
+def test_projection_groups_share_one_base_weight(reference):
+    model = _lora_model(reference, RECIPE_TARGETS)
+    before = {
+        n: p.detach().clone() for n, p in model.named_parameters() if "base_layer" in n
+    }
+    counts = lora_linear.install_projection_groups(model)
+    assert all(count > 0 for count in counts.values()), counts
+    groups = {
+        id(m._gleipnir_group): m._gleipnir_group
+        for m in model.modules()
+        if getattr(m, "_gleipnir_group", None) is not None
+    }
+    for group in groups.values():
+        for member in group.members:
+            weight = member.base_layer.weight
+            assert weight.untyped_storage().data_ptr() == (
+                group.weight.untyped_storage().data_ptr()
+            )
+    for name, parameter in model.named_parameters():
+        if name in before:
+            torch.testing.assert_close(parameter, before[name])
+    baseline = _step(model, reference, {})
+    assert _step(model, reference, {"dense_lora": "grouped"})[0].isfinite().all()
+    torch.testing.assert_close(
+        _step(model, reference, {"dense_lora": "grouped"})[0], baseline[0]
+    )

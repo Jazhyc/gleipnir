@@ -11,6 +11,15 @@ bring-up recipe unchanged. Measurements and checks:
 - ``qsa_indexer: fused`` scores the indexer in one FP32 kernel, ranks with an
   exact tie-broken top-k (:mod:`gleipnir.kernels.qwen4_indexer`), and reuses
   each layer's indices in the checkpoint recompute instead of rerunning it.
+- ``dense_lora: fused`` runs PEFT's dense LoRA projections through
+  :mod:`gleipnir.kernels.lora_linear`: BF16 activations, BF16 copies of the
+  FP32 masters made once per optimizer step, the LoRA add inside the GEMM.
+  ``grouped`` also runs the projections of a layer that read the same input
+  (Gated DeltaNet's ``qkv``/``z``/``b``/``a``, attention's ``q``/``k``/``v``,
+  the shared expert's ``gate``/``up``) as one base and one LoRA-A GEMM.
+- ``gated_norm: compiled`` runs Gated DeltaNet's output norm (RMS norm,
+  then a sigmoid gate in Qwen 4) as one compiled function of tensors instead
+  of eight eager kernels over every head of every token.
 - ``residual_stream_dtype: model_dtype`` keeps the residual stream in the
   model's dtype. Under autocast the per-layer embedding's gate returns FP32,
   which made the stream FP32 from layer 2 on (``autocast``, the bring-up
@@ -27,6 +36,8 @@ from typing import Any
 HYPER_CONNECTIONS = frozenset({"eager", "compiled"})
 QSA_INDEXERS = frozenset({"reference", "fused"})
 RESIDUAL_STREAM_DTYPES = frozenset({"autocast", "model_dtype"})
+DENSE_LORA = frozenset({"peft", "fused", "grouped"})
+GATED_NORMS = frozenset({"eager", "compiled"})
 
 
 def hyper_connections(training: Mapping[str, Any]) -> str:
@@ -41,6 +52,14 @@ def residual_stream_dtype(training: Mapping[str, Any]) -> str:
     return str(training.get("residual_stream_dtype", "autocast"))
 
 
+def dense_lora(training: Mapping[str, Any]) -> str:
+    return str(training.get("dense_lora", "peft"))
+
+
+def gated_norm(training: Mapping[str, Any]) -> str:
+    return str(training.get("gated_norm", "eager"))
+
+
 def failures(training: Mapping[str, Any]) -> list[str]:
     found = []
     for name, value, allowed in (
@@ -51,6 +70,8 @@ def failures(training: Mapping[str, Any]) -> list[str]:
             residual_stream_dtype(training),
             RESIDUAL_STREAM_DTYPES,
         ),
+        ("dense_lora", dense_lora(training), DENSE_LORA),
+        ("gated_norm", gated_norm(training), GATED_NORMS),
     ):
         if value not in allowed:
             found.append(f"training.{name}={value!r}")
@@ -302,6 +323,79 @@ def model_dtype_residual_stream() -> Iterator[dict[str, Any]]:
         cls.forward = original
 
 
+GATE_ACTIVATIONS = frozenset({"sigmoid", "silu", "swish"})
+
+
+def rms_norm_gated(x, gate, weight, eps: float, activation: str):
+    """``Qwen4MoeTextRMSNormGated.forward`` as a function of tensors."""
+    import torch
+    import torch.nn.functional as F
+
+    dtype = x.dtype
+    hidden = x.float()
+    hidden = hidden * torch.rsqrt(hidden.pow(2).mean(-1, keepdim=True) + eps)
+    hidden = weight * hidden.to(dtype)
+    gate = gate.float()
+    gate = torch.sigmoid(gate) if activation == "sigmoid" else F.silu(gate)
+    return (hidden * gate).to(dtype)
+
+
+@contextmanager
+def compiled_gated_norm(compile: bool = True) -> Iterator[dict[str, Any]]:
+    import torch
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    function = torch.compile(rms_norm_gated) if compile else rms_norm_gated
+    cls = module.Qwen4MoeTextRMSNormGated
+    original = cls.forward
+
+    def forward(self, hidden_states, gate):
+        if self.activation not in GATE_ACTIVATIONS:
+            return original(self, hidden_states, gate)
+        return function(
+            hidden_states, gate, self.weight, self.variance_epsilon, self.activation
+        )
+
+    cls.forward = forward
+    try:
+        yield {"gated_norm": "compiled" if compile else "functional_eager"}
+    finally:
+        cls.forward = original
+
+
+@contextmanager
+def fused_dense_lora() -> Iterator[dict[str, int]]:
+    """Route eligible PEFT ``lora.Linear`` calls through the fused function;
+    anything else (CPU, merged, DoRA, dropout, several adapters) runs PEFT's
+    own forward. Returns call counts."""
+    from peft.tuners.lora.layer import Linear
+
+    from gleipnir.kernels import lora_linear
+
+    original = Linear.forward
+    stats = {"grouped": 0, "fused": 0, "peft": 0}
+
+    def forward(self, x, *args, **kwargs):
+        group = getattr(self, "_gleipnir_group", None)
+        if group is not None and not args and not kwargs:
+            out = group(self, x)
+            if out is not None:
+                stats["grouped"] += 1
+                return out
+        name = None if args or kwargs else lora_linear.fused_eligible(self, x)
+        if name is None:
+            stats["peft"] += 1
+            return original(self, x, *args, **kwargs)
+        stats["fused"] += 1
+        return lora_linear.lora_linear(self, x, name)
+
+    Linear.forward = forward
+    try:
+        yield stats
+    finally:
+        Linear.forward = original
+
+
 @contextmanager
 def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
     """Enter the selected options; returns their receipts."""
@@ -309,6 +403,8 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         "hyper_connections": hyper_connections(training),
         "qsa_indexer": qsa_indexer(training),
         "residual_stream_dtype": residual_stream_dtype(training),
+        "dense_lora": dense_lora(training),
+        "gated_norm": gated_norm(training),
     }
     with ExitStack() as stack:
         if receipt["hyper_connections"] == "compiled":
@@ -319,4 +415,8 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
             ]
         if receipt["residual_stream_dtype"] == "model_dtype":
             stack.enter_context(model_dtype_residual_stream())
+        if receipt["gated_norm"] == "compiled":
+            stack.enter_context(compiled_gated_norm())
+        if receipt["dense_lora"] in ("fused", "grouped"):
+            receipt["dense_lora_calls"] = stack.enter_context(fused_dense_lora())
         yield receipt

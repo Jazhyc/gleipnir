@@ -1,0 +1,226 @@
+"""Qwen 4 QSA attention on FlashAttention 4 with a selection mask.
+
+QSA gives each query its own set of key positions (indexer-chosen groups plus
+the unfinished group). This keeps that set exact: a byte table
+``membership[b, q, kv]`` is read by a ``mask_mod`` compiled into FA4's
+kernels, and FA4's block lists skip ``128 x block`` tiles that no query
+selects and run tiles that every query selects unmasked. The softmax runs
+over exactly the selected keys, as in ART's gather kernel.
+
+The table is bit-packed by default (``words[b, q, kv // 32]``, bit
+``kv % 32``): FA4's SM100 forward then calls the mask once per 32 adjacent
+keys (``__vec_size__``) and applies the word through R2P, while the backward
+reads one bit per score. The byte table (``packed=False``) is NeMo's form.
+
+Adapted from NVIDIA NeMo AutoModel 0.7.0
+(``nemo_automodel/components/models/qwen3_8_flash_next/fa4_qsa.py``,
+Apache License 2.0), which targets SM90; the block widths here are chosen
+for SM100 and measured in ``results/qwen4_training_profile/round2``.
+"""
+
+from __future__ import annotations
+
+import functools
+import os
+from collections.abc import Callable
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+
+QUERY_BLOCK = 128
+# Key-block widths of FA4's block lists (forward, backward) by major
+# compute capability; each must be a multiple of the kernel's key tile.
+BLOCK_KEYS = {9: (80, 64), 10: (128, 128)}
+
+
+@functools.cache
+def _load() -> tuple[Callable, type, Callable, Callable]:
+    # FA4 picks its kernel configuration from the shape, so new pack lengths
+    # can compile new variants (6-18 s each); keep them on disk, beside the
+    # other compiler caches, so later runs start warm.
+    os.environ.setdefault("FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED", "1")
+    os.environ.setdefault(
+        "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR",
+        os.path.expanduser("~/.cache/flash_attention_cute_dsl"),
+    )
+    import cutlass
+    from flash_attn.cute import block_sparsity, interface, utils
+
+    cute = cutlass.cute
+    const_expr = cutlass.const_expr
+
+    @cute.jit
+    def mask_mod(batch, head, query_idx, key_idx, seqlen_info, aux_tensors):
+        membership = aux_tensors[0]
+        qi = cutlass.min(query_idx[0], seqlen_info.seqlen_q - 1)
+        ki = cutlass.min(key_idx[0], seqlen_info.seqlen_k - 1)
+        selected = membership[batch[0], qi, ki] != 0
+        valid = (
+            selected
+            & (query_idx[0] < seqlen_info.seqlen_q)
+            & (key_idx[0] < seqlen_info.seqlen_k)
+        )
+        return utils.scalar_to_ssa(valid, cutlass.Boolean)
+
+    @cute.jit
+    def packed_mask_mod(batch, head, query_idx, key_idx, seqlen_info, aux_tensors):
+        words = aux_tensors[0]
+        qi = cutlass.min(query_idx[0], seqlen_info.seqlen_q - 1)
+        ki = cutlass.min(key_idx[0], seqlen_info.seqlen_k - 1)
+        word = cutlass.Uint32(words[batch[0], qi, ki // 32])
+        if const_expr(cute.size(key_idx.shape) == 1):
+            bit = utils.shr_u32(word, cutlass.Uint32(ki % 32)) & cutlass.Uint32(1)
+            valid = (
+                (bit != cutlass.Uint32(0))
+                & (query_idx[0] < seqlen_info.seqlen_q)
+                & (key_idx[0] < seqlen_info.seqlen_k)
+            )
+            return utils.scalar_to_ssa(valid, cutlass.Boolean)
+        # 32 adjacent keys from an aligned start: their bits are this word;
+        # FA4 masks keys past the sequence and queries past it itself.
+        return utils.scalar_to_ssa(word, cutlass.Uint32)
+
+    packed_mask_mod.__vec_size__ = 32
+    return (
+        interface.flash_attn_func,
+        block_sparsity.BlockSparseTensorsTorch,
+        mask_mod,
+        packed_mask_mod,
+    )
+
+
+def membership_table(indices: torch.Tensor, kv_length: int) -> torch.Tensor:
+    """``[B, Q, kv_length]`` uint8 view (rows padded to 32 bytes), 1 where selected."""
+    batch, queries, _ = indices.shape
+    columns = indices.long()
+    columns = torch.where((columns < 0) | (columns >= kv_length), kv_length, columns)
+    width = -(-(kv_length + 1) // 32) * 32
+    storage = torch.zeros(
+        batch, queries, width, dtype=torch.uint8, device=indices.device
+    )
+    storage.scatter_(-1, columns, 1)
+    return storage[..., :kv_length]
+
+
+def packed_table(indices: torch.Tensor, kv_length: int) -> torch.Tensor:
+    """``[B, Q, words]`` int32, bit ``kv % 32`` of word ``kv // 32`` set where
+    selected; rows padded to whole 128-key tiles (zero bits past the end)."""
+    batch, queries, _ = indices.shape
+    columns = indices.long()
+    columns = torch.where((columns < 0) | (columns >= kv_length), kv_length, columns)
+    columns = columns.sort(-1).values
+    keep = columns < kv_length
+    keep[..., 1:] &= columns[..., 1:] != columns[..., :-1]
+    columns = torch.where(keep, columns, 0)
+    bits = torch.where(keep, torch.ones_like(columns) << (columns % 32), 0)
+    width = -(-kv_length // 128) * 4
+    words = torch.zeros(batch, queries, width, dtype=torch.int64, device=indices.device)
+    words.scatter_add_(-1, columns // 32, bits)  # distinct bits: the sum is the OR
+    words = torch.where(words >= 2**31, words - 2**32, words)
+    return words.to(torch.int32)
+
+
+def packed_block_kinds(words: torch.Tensor, block_keys: int) -> torch.Tensor:
+    """:func:`block_kinds` of a :func:`packed_table`."""
+    if block_keys % 128:
+        raise ValueError("packed block widths must be multiples of 128 keys")
+    batch, queries, width = words.shape
+    nq = -(-queries // QUERY_BLOCK)
+    per_block = block_keys // 32
+    nk = -(-width // per_block)
+    padded = F.pad(words, (0, nk * per_block - width, 0, nq * QUERY_BLOCK - queries))
+    tiles = padded.view(batch, nq, QUERY_BLOCK, nk, per_block)
+    present = (tiles != 0).any(dim=4).any(dim=2)
+    full = (tiles == -1).all(dim=4).all(dim=2)
+    return present.to(torch.int32) + full.to(torch.int32)
+
+
+def block_kinds(membership: torch.Tensor, block_keys: int) -> torch.Tensor:
+    """``[B, ceil(Q/128), ceil(K/block_keys)]``: 0 absent, 1 partial, 2 full."""
+    batch, queries, keys = membership.shape
+    nq = -(-queries // QUERY_BLOCK)
+    nk = -(-keys // block_keys)
+    padded = F.pad(
+        membership, (0, nk * block_keys - keys, 0, nq * QUERY_BLOCK - queries)
+    )
+    tiles = padded.view(batch, nq, QUERY_BLOCK, nk, block_keys)
+    present = tiles.amax(dim=(2, 4)) != 0
+    full = tiles.amin(dim=(2, 4)) != 0
+    return present.to(torch.int32) + full.to(torch.int32)
+
+
+def compact_blocks(kinds: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    """Partial counts, partial columns, full counts, full columns (FA4 layout)."""
+    columns = torch.arange(kinds.shape[-1], device=kinds.device, dtype=torch.int32)
+    partial, full = kinds == 1, kinds == 2
+    sentinel = kinds.shape[-1]
+    return tuple(
+        t.contiguous()
+        for t in (
+            partial.sum(-1, dtype=torch.int32).unsqueeze(1),
+            torch.where(partial, columns, sentinel).sort(-1).values.unsqueeze(1),
+            full.sum(-1, dtype=torch.int32).unsqueeze(1),
+            torch.where(full, columns, sentinel).sort(-1).values.unsqueeze(1),
+        )
+    )
+
+
+def prepare(
+    indices: torch.Tensor, kv_length: int, major: int, *, packed: bool = True
+) -> tuple[Any, ...]:
+    """Selection table plus forward and backward block lists."""
+    block_lists = _load()[1]
+    forward_keys, backward_keys = BLOCK_KEYS[major]
+    if packed:
+        table = packed_table(indices, kv_length)
+        kinds = packed_block_kinds
+    else:
+        table = membership_table(indices, kv_length)
+        kinds = block_kinds
+    forward = compact_blocks(kinds(table, forward_keys))
+    backward = compact_blocks(kinds(table, backward_keys).transpose(1, 2))
+    return (
+        table,
+        block_lists(*forward, block_size=(QUERY_BLOCK, forward_keys)),
+        block_lists(*backward, block_size=(QUERY_BLOCK, backward_keys)),
+    )
+
+
+def fa4_qsa(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    indices: torch.Tensor,
+    scale: float,
+    *,
+    prepared: tuple[Any, ...] | None = None,
+    packed: bool = True,
+) -> torch.Tensor:
+    """``query [B, S, Hq, 256]``, ``key/value [B, S_kv, Hkv, 256]`` -> like query.
+
+    ``indices [B, S, topk]`` holds each query's key positions; negative or
+    out-of-range entries are ignored and duplicates select a key once.
+    """
+    major = torch.cuda.get_device_capability(query.device)[0]
+    if major not in BLOCK_KEYS:
+        raise RuntimeError(f"FA4 QSA has no block widths for SM{major}x")
+    if torch.are_deterministic_algorithms_enabled():
+        raise RuntimeError("FA4 QSA backward uses atomic reductions")
+    attention, _, byte_mask_mod, packed_mask_mod = _load()
+    mask_mod = packed_mask_mod if packed else byte_mask_mod
+    if packed and BLOCK_KEYS[major][0] % 128:
+        raise RuntimeError(f"packed FA4 QSA needs 128-key blocks on SM{major}x")
+    table, forward, backward = prepared or prepare(
+        indices, key.shape[1], major, packed=packed
+    )
+    output, _ = attention(
+        *(t if t.stride(-1) == 1 else t.contiguous() for t in (query, key, value)),
+        softmax_scale=scale,
+        pack_gqa=False,
+        mask_mod=mask_mod,
+        aux_tensors=[table],
+        block_sparse_tensors=forward,
+        block_sparse_tensors_bwd=backward,
+    )
+    return output

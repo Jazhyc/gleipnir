@@ -71,6 +71,8 @@ cu130 = [
     "psutil==7.2.2",
     "torch-c-dlpack-ext==0.1.5",
     "z3-solver==4.15.4.0",
+    # FlashAttention 4 (CuTe DSL): QSA attention with a selection mask.
+    "flash-attn-4[cu13]==4.0.0b43",
 ]
 
 [project.scripts]

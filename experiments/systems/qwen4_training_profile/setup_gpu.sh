@@ -2,7 +2,8 @@
 # B200 Pod setup for the Qwen 4 training profile: the bring-up's environment
 # (experiments/systems/qwen4_training_bringup/setup_gpu.sh), started warm from
 # its kernel archive (causal-conv1d build, FlashQLA/TileLang target, Triton,
-# TileLang and Inductor caches), which must already be at /root/kernels.tar.zst.
+# TileLang and Inductor caches), which must already be at /root/kernels.tar.zst
+# (round 2: qwen4-train-b200-kernels-2026-12-14.tar.zst).
 set -euo pipefail
 cd /workspace/gleipnir
 L=logs/runpod/qwen4_training_profile
@@ -25,21 +26,15 @@ uv pip install -q --python /root/hf-dl/bin/python huggingface_hub hf_xet
 DL=$!
 
 export CUDA_HOME=/usr/local/cuda-13.0 PATH=/usr/local/cuda-13.0/bin:$PATH
-uv venv -q --python 3.12 $RT
-uv pip install -q --python $RT/bin/python --index-url https://download.pytorch.org/whl/cu130 \
-  "torch==2.14.1+cu130" > $L/install.log 2>&1
-grep -v '^torch==' experiments/systems/qwen4_training_bringup/requirements-cpu.txt > /root/requirements-gpu.txt
-uv pip install -q --python $RT/bin/python --index-url https://pypi.org/simple \
-  -r /root/requirements-gpu.txt "torch==2.14.1+cu130" \
-  --extra-index-url https://download.pytorch.org/whl/cu130 --index-strategy unsafe-best-match \
-  flash-linear-attention==0.5.2 fla-core==0.5.2 \
-  z3-solver==4.15.4.0 cloudpickle==3.1.2 ml-dtypes==0.5.4 psutil==7.2.2 \
-  torch-c-dlpack-ext==0.1.5 tqdm==4.70.0 ninja==1.13.2 packaging setuptools wheel >> $L/install.log 2>&1
+# The lock's `train` stack (round 2 on; round 1 installed the bring-up's
+# requirements file). Extract the kernel archive afterwards: `uv sync` removes
+# packages the lock does not name, such as the causal-conv1d build.
+UV_PROJECT_ENVIRONMENT=$RT uv sync -q --locked --python 3.12 \
+  --no-group serve --group train --group cu130 > $L/install.log 2>&1
 echo "python packages installed $(date -Is)"
 # The archive's causal-conv1d build (torch 2.14.1+cu130, SM100), FlashQLA
 # target and compiler caches.
 zstd -dc /root/kernels.tar.zst | tar -x -C /
-uv pip install -q --python $RT/bin/python --no-deps -e . >> $L/install.log 2>&1
 uv pip freeze --python $RT/bin/python > $L/runtime_freeze.txt
 $RT/bin/python -c "import torch, transformers, peft, fla, causal_conv1d; print('runtime', torch.__version__, torch.version.cuda, transformers.__version__, peft.__version__, fla.__version__, causal_conv1d.__version__, torch.cuda.get_device_name())"
 PYTHONPATH=.cache/kernels/flashqla-da06429 $RT/bin/python -c "import tilelang; print('tilelang', tilelang.__version__)"

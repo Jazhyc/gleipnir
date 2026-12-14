@@ -44,7 +44,7 @@ PACKING_RECIPES = frozenset({DEFAULT_PACKING_RECIPE, PACKING_RECIPE})
 MINIMUM_VERSIONS = {"transformers": "5.26.0", "peft": "0.22.0"}
 EXPERTS_IMPLEMENTATIONS = frozenset({"eager", "grouped_mm"})
 GATED_DELTA_BACKENDS = frozenset({"fla", "flashqla"})
-QSA_ATTENTION_BACKENDS = frozenset({"sdpa", "tilelang_qsa", "flex_tilelang"})
+QSA_ATTENTION_BACKENDS = frozenset({"sdpa", "tilelang_qsa", "flex_tilelang", "fa4"})
 EXPERT_LORA_APPLICATIONS = frozenset(
     {"weight_delta", "activations", "fused_activations"}
 )
@@ -258,7 +258,10 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
     accepts only BF16 CUDA inputs, so it never falls back to ART's reference.
     ``flex_tilelang`` runs each call on FlexAttention over a block-sparse
     selection mask or on that TileLang kernel, whichever a measured cost model
-    says is faster (:func:`gleipnir.kernels.flex_qsa.hybrid_qsa`).
+    says is faster (:func:`gleipnir.kernels.flex_qsa.hybrid_qsa`). ``fa4``
+    runs every call on FlashAttention 4 with a bit-packed selection mask
+    (:func:`gleipnir.kernels.fa4_qsa.fa4_qsa`); each layer's mask is built once
+    per step and reused by the checkpoint recompute and the backward.
     Calls without QSA indices go to the original interface either way.
     """
     import torch
@@ -283,6 +286,56 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
                         attention, query, key, value, attention_mask, **kwargs
                     )
             return original(attention, query, key, value, attention_mask, **kwargs)
+
+    elif backend == "fa4":
+        from importlib.metadata import version
+
+        from gleipnir.kernels import fa4_qsa
+
+        receipt["kernel"] = {
+            "package": "flash-attn-4",
+            "version": version("flash-attn-4"),
+            "mask": "bit-packed selection, vectorized forward",
+        }
+        receipt["stats"] = fa4_stats = {"calls": 0, "masks_built": 0}
+        prepared: dict[int, Any] = {}
+
+        def interface(attention, query, key, value, attention_mask, **kwargs):
+            indices = kwargs.get("indices")
+            if indices is None:
+                return original(attention, query, key, value, attention_mask, **kwargs)
+            if attention_mask is not None or kwargs.get("dropout", 0.0):
+                raise ValueError("FA4 QSA takes indices only, without dropout")
+            if not (query.is_cuda and query.dtype is torch.bfloat16):
+                raise ValueError(f"FA4 QSA needs BF16 CUDA inputs, got {query.dtype}")
+            fa4_stats["calls"] += 1
+            cached = prepared.get(id(indices))
+            if cached is None or cached[0] is not indices:
+                major = torch.cuda.get_device_capability(query.device)[0]
+                # The checkpoint recompute gets the same indices tensor back
+                # from the route replay; one entry per QSA layer of the pack.
+                while len(prepared) >= 10:
+                    prepared.pop(next(iter(prepared)))
+                cached = (indices, fa4_qsa.prepare(indices, key.shape[-2], major))
+                prepared[id(indices)] = cached
+                fa4_stats["masks_built"] += 1
+            output = fa4_qsa.fa4_qsa(
+                query.transpose(1, 2),
+                key.transpose(1, 2),
+                value.transpose(1, 2),
+                indices,
+                kwargs["scaling"],
+                prepared=cached[1],
+            )
+            return output, None
+
+        def build_attention_mask_from_topk(
+            config, topk_indices, query_states, kv_length
+        ):
+            return None
+
+        build_attention_mask_from_topk.__wrapped__ = original_mask
+        module.build_attention_mask_from_topk = build_attention_mask_from_topk
 
     else:
         from gleipnir.kernels import tilelang_qsa
@@ -350,6 +403,8 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
         module.build_attention_mask_from_topk = original_mask
         if backend == "flex_tilelang":
             masks.clear()
+        if backend == "fa4":
+            prepared.clear()
 
 
 @contextmanager
@@ -472,18 +527,15 @@ def bound_kernel_modules() -> dict[str, str]:
 def _default_gated_delta_kernel(original: Any) -> Any:
     """Pinned FLA on GPU (what Transformers itself dispatches to), else the
     module's own function (CPU checks)."""
+    import torch
+
+    if not torch.cuda.is_available():
+        return original
     try:
         from fla.ops.gated_delta_rule import chunk_gated_delta_rule
     except ImportError:
         return original
-
-    def kernel(query, *args, **kwargs):
-        if query.is_cuda:
-            return chunk_gated_delta_rule(query, *args, **kwargs)
-        return original(query, *args, **kwargs)
-
-    kernel.__wrapped__ = chunk_gated_delta_rule
-    return kernel
+    return chunk_gated_delta_rule
 
 
 def expose_gated_delta_kernels(model: Any) -> int:
@@ -817,4 +869,8 @@ def configure_adapted_model(model: Any, training: Mapping[str, Any]) -> dict[str
         )
         if receipt["expert_blocks"] == 0:
             raise ValueError("activation expert LoRA found no adapted expert blocks")
+    if qwen4_speed.dense_lora(training) == "grouped":
+        from gleipnir.kernels import lora_linear
+
+        receipt["projection_groups"] = lora_linear.install_projection_groups(model)
     return receipt
