@@ -26,11 +26,13 @@ The cost of a monitor decides how much of an agent's activity gets checked. An
 open monitor cheap enough to check every action, at every context length,
 serves two groups:
 \begin{itemize}
-    \item \textbf{Independent and smaller deployers.} Third-party auditors may
-    not want to rely on a lab's own models to monitor that lab's agents, and
-    many developers who build on open-weight models cannot monitor with
-    frontier models. A company that builds a monitor for its own traffic has
-    little reason to release it.
+    \item \textbf{Independent assessors.} Labs have begun to give outside
+    experts deep access to their systems: in OpenAI's first embedded
+    assessments, Apollo Research, METR and others examine its models,
+    training data and monitors \citep{openai2026embedded}. Assessors checking
+    a lab's monitors need one of their own that they can inspect and run over
+    the lab's trajectories, and an efficient one makes that affordable at
+    scale.
     \item \textbf{Researchers.} Control evaluations and red-teaming score many
     trajectories, and an efficient open monitor makes it cheap to iterate on
     defenses, prompts and training data, with findings that can transfer to
