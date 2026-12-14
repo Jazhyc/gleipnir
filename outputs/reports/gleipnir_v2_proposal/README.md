@@ -50,6 +50,15 @@ Before sending, run `make check` and resolve every marker.
 - Control leaderboard (first on four of six, $0.0015–0.0038 per trajectory,
   trajectories over 262,144 tokens unscored):
   [finding](../../../docs/findings/evaluation/control_leaderboard_trajectory_mode.md).
+- v1 per-token cost ($0.0437 and $0.0108 per million prompt tokens, 27B and
+  4B, one request at a time at $7.99/h; 27B 1.4×/2.2×/6× per token at
+  128K/256K/1M):
+  [pricing decision](../../../docs/decisions/serving/price_release_models_on_the_released_stack.md)
+  and [break-even decision](../../../docs/decisions/serving/price_gleipnir_release_models_at_self_hosted_b200_break_even.md).
+  Qwen 4's 1.5× per token at 1M vs 32K: 0.336 s for 32,768 tokens (97.5K/s)
+  against 15.8 s for 1,048,576 (66.4K/s), FP8 recipe, stock kernels.
+  The $0.01 per million target for Gleipnir 2 is the user's rough estimate
+  (2026-12-14), not measured.
 - B200 price: Runpod Secure Cloud list price $8.99/hour on 2026-11-27
   ([Runpod history](../../../docs/infrastructure/runpod_history.md)).
 - SWE-chat context lengths: `max_ctx` (largest per-call agent context, input plus

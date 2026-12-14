@@ -7,7 +7,8 @@ Face; OpenAI's monitors would have raised an alert more than a day before the
 breach, but did not run on these evaluations \citep{openai2026huggingface}.
 Monitoring is also expensive: OpenAI estimates that monitoring its agents adds
 roughly 20\% to their inference compute \citep{openai2026pacing}. A monitor
-that checks each action before it runs also delays every action.
+that checks each action before it runs also delays every action. Cheaper and
+faster monitors let developers check more of what their agents do.
 
 Gleipnir v1 \citep{ferrao2026gleipnir} showed that small open-weight monitors
 can learn the decision of a frontier teacher and score an agent trajectory in
@@ -30,11 +31,11 @@ replayed agent sessions, with Gleipnir 4B on an NVIDIA H100, it cut mean
 latency by 60 to 94\% once the sessions outgrew the GPU's cache. The image now
 also serves contexts of up to one million tokens.
 
-\subsection{Why independent, open monitors matter for safety}
+\subsection{Why efficient, open monitors matter for safety}
 \label{sec:safety}
-At a fraction of a cent per trajectory, the price of v1 is close to that of an
-embedding model, so cost no longer decides whether a monitor can check every
-action. Other properties matter more:
+The cost of a monitor decides how much of an agent's activity gets checked,
+and an open monitor that is cheap enough to check every action, at every
+context length, serves several groups:
 \begin{itemize}
     \item \textbf{Independence.} Third-party auditors and other outside
     checkers may not want to rely on a lab's own models to monitor that lab's
@@ -45,7 +46,7 @@ action. Other properties matter more:
     monitor with frontier models, and a company that builds a monitor for its
     own traffic has little reason to release it.
     \item \textbf{A research artifact.} Control evaluations and red-teaming
-    score many trajectories, and an open monitor makes it cheap to iterate on
+    score many trajectories, and an efficient open monitor makes it cheap to iterate on
     defenses, prompts and training data. Findings on such a monitor can
     transfer to the monitors of frontier labs. It also fits the role of the
     weaker, trusted monitor in control protocols \citep{greenblatt2023ai}.
@@ -56,11 +57,17 @@ matters to all monitoring work, and this project measures it.
 
 \subsection{What v1 leaves open for deployment}
 \label{sec:gaps}
-v1 offers a choice between a strong but slower monitor and a fast but weaker
+v1 offers a choice between a strong but costly monitor and a cheap but weaker
 one. Gleipnir 27B uses all 27 billion parameters of its base model for every
-token and scores the 96 agent trajectories of the v1 serving benchmark at 4.1
-requests per second, sent one at a time; Gleipnir 4B serves faster but scores
-only 0.770 mean pAUROC@20 in its optimized form.
+token. Served one request at a time on one B200 at on-demand rates, it costs
+about \$0.044 per million prompt tokens and scores the 96 agent trajectories of
+the v1 serving benchmark at 4.1 requests per second. Gleipnir 4B costs about
+\$0.011 but scores only 0.770 mean pAUROC@20 in its optimized form. Both
+become more expensive per token on long contexts: Gleipnir 27B costs about 1.4
+times as much per token at 128,000 tokens, 2.2 times at 256,000 and 6 times at
+one million. At large scale, many agent sessions also compete for the GPU's
+cache: on one H100, 16 to 32 replayed sessions already overflow the cache of
+Gleipnir 4B.
 
 Its monitors were trained and evaluated only on trajectories up to 28,000
 tokens, while agents in production generally work over far longer contexts: in
@@ -92,6 +99,12 @@ native context is 1,048,576 tokens: a prompt of that length takes 15.8 seconds
 on one NVIDIA B200, whose memory holds the cache of 15 to 23 million tokens.
 Without any optimization, it scores the 96 agent trajectories at 7.0 requests
 per second, sent one at a time, against 4.1 for the optimized Gleipnir 27B.
+With its serving optimized as for v1, I estimate that it can cost about \$0.01
+per million prompt tokens, a quarter of Gleipnir 27B. This estimate is not
+yet measured. Its cost also rises far less on long contexts: a 32,000-token
+prompt takes 0.34 seconds and a one-million-token prompt 15.8, so a token at one
+million costs about 1.5 times as much as at 32,000, against 6 times for
+Gleipnir 27B.
 
 Without any training, it scores 0.860 mean pAUROC@20 on the six benchmarks
 (in the FP8 configuration I would serve it in), against 0.890 for Qwen3.8-27B,

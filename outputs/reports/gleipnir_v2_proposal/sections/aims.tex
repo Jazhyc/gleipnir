@@ -1,19 +1,22 @@
 \section{Aims}
 \label{sec:aims}
-Aim~1 trains Gleipnir on Qwen4-35B-A3B and serves it, and Aim~2 sets thresholds
-for the released and new monitors on real traffic. Learned token pruning is a
-stretch goal, pursued only if Aim~1 finishes early: the new base is already
-fast, and cost is no longer the main obstacle to deployment.
+Aim~1 brings the quality of Gleipnir 27B to a fraction of its cost by moving it
+to a faster base, and Aim~2 sets thresholds for the released and new monitors on
+real traffic. Learned token pruning would lower the cost further; it is a
+stretch goal, pursued only if Aim~1 finishes early, because the new base alone
+is expected to bring most of the saving.
 
 \begin{enumerate}
     \item \textbf{Gleipnir on Qwen4-35B-A3B.} Profile and speed up its
     training, then train the monitor with the v1 data and teacher
-    probabilities, tune it on held-out data, and release it in the serving
-    image with the session scheduler and the one-million-token context.
+    probabilities, tune it on held-out data, optimize its serving, and release
+    it in the serving image with the session scheduler and the
+    one-million-token context.
 
     \emph{Success:} at least the 0.951 mean pAUROC@20 of Gleipnir 27B on the
-    six benchmarks, at a higher request rate than Gleipnir 27B on the 96
-    agent trajectories. I will also score the control leaderboard's
+    six benchmarks, at a lower cost per million prompt tokens than Gleipnir
+    27B at every context length measured, with a target of about \$0.01 at
+    short contexts. I will also score the control leaderboard's
     trajectory datasets, including the trajectories over 262,144 tokens that
     v1 left unscored, and report results by trajectory length.
 

@@ -1,17 +1,18 @@
 \section*{Summary}
-Monitors that review the actions of AI agents are a main line of defense, and
-agents in production often work over very long contexts. Gleipnir v1
-\citep{ferrao2026gleipnir} showed that a small open-weight monitor can score an
-agent trajectory in one forward pass: Gleipnir 27B matches a frontier reasoning
-model on six held-out AI control benchmarks at 229 times lower cost, a fraction
-of a cent per trajectory. Cost is no longer the main obstacle to deployment.
-What remains is a monitor that is both strong and fast, that reads the long
-contexts of real agents, and that has been tested at the low false-positive
-rates deployments need. I will train Gleipnir on Qwen4-35B-A3B
-\citep{qwen4}, a mixture-of-experts model with a native one-million-token
-context that, before any optimization, already scores trajectories faster than
-the optimized Gleipnir 27B. I will then set thresholds on real agent traffic at
-1\% and 0.1\% false-positive rates.
+Monitors that review the actions of AI agents add cost and latency to every
+action they check, and agents in production often work over very long contexts.
+Gleipnir v1 \citep{ferrao2026gleipnir} showed that a small open-weight monitor
+can score an agent trajectory in one forward pass: Gleipnir 27B matches a
+frontier reasoning model on six held-out AI control benchmarks at 229 times
+lower cost. It still costs about \$0.044 per million prompt tokens on one
+NVIDIA B200, up to six times more on the longest contexts, and its cheaper
+sibling, Gleipnir 4B, is much weaker. This project brings the quality of
+Gleipnir 27B to a fraction of its cost, and to long contexts. I will train
+Gleipnir on Qwen4-35B-A3B \citep{qwen4}, a mixture-of-experts model with a
+native one-million-token context that, before any optimization, already scores
+trajectories faster than the optimized Gleipnir 27B, with a target of about
+\$0.01 per million prompt tokens. I will then set thresholds on real agent
+traffic at the low false-positive rates that deployments need.
 
 \begin{tabularx}{\linewidth}{@{}lX@{}}
 \toprule
