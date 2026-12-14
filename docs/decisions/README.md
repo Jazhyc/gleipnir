@@ -9,6 +9,7 @@ one of three statuses:
 
 | Date | Area | Status | Decision |
 | --- | --- | --- | --- |
+| 2026-12-14 | systems | current | [Qwen 4 training: BF16 residual stream and the speed options](systems/qwen4_training_speed_recipe.md) |
 | 2026-12-12 | evaluation | current | [Qwen4-35B-A3B as the base of Gleipnir 2](evaluation/qwen4_35b_gleipnir2_base.md) |
 | 2026-11-27 | serving | current | [Serve the optimized B200 stack from gleipnir.serving.stack](serving/promote_serving_stack.md) |
 | 2026-11-23 | evaluation | superseded | [Inkling 2 Mini as the next large-monitor base](evaluation/inkling2_mini_next_base.md) |

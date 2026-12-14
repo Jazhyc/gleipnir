@@ -1,7 +1,11 @@
 # Qwen4-35B-A3B training: profiling and optimization notes
 
-Status: backlog. Nothing is launched. These are the starting notes for the
-profiling round the user called for after the bring-up.
+Status: in progress. The first round ran on 2026-12-14 and cut an update from
+30.0 to 17.2 s ([finding](../findings/systems/qwen4_b200_training_speed.md)):
+levers 3 and 4 below are done (compiled hyper-connections; a fused expert
+LoRA function rather than SonicMoE, since the grouped GEMMs were 1 ms of a
+3.7 s pack), and QSA got FlexAttention instead of FA4. Levers 1, 2, 5 and 6
+remain.
 Date: 2026-12-13.
 
 ## Why optimize now

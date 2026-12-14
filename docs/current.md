@@ -121,10 +121,13 @@ them.
   ([experiment](../experiments/evaluation/qwen4_ood/README.md)). The trainer
   supports it through an opt-in recipe, brought up on one B200 on 2026-12-13
   at about 30 s per 132K-token update with ART's TileLang QSA kernel
-  ([finding](findings/systems/qwen4_b200_training_bringup.md)); that is
-  slower than the 27B, so a profiling round comes first
-  ([notes](plans/qwen4_training_optimization.md)). Full training and
-  hyperparameter work wait for funding.
+  ([finding](findings/systems/qwen4_b200_training_bringup.md)). A first
+  profiling round on 2026-12-14 cut that to 17.2 s
+  ([finding](findings/systems/qwen4_b200_training_speed.md)); new runs use a
+  BF16 residual stream (user decision) and the speed options
+  ([decision](decisions/systems/qwen4_training_speed_recipe.md)), and release
+  training waits on one evaluated comparison against the bring-up path.
+  Further levers: [notes](plans/qwen4_training_optimization.md).
 - **H100 serving:** the fast stack (FP8 projections, lean GDN, Gigatoken,
   graphs) serves both models 1.38–1.46× faster than stock vLLM on a Lambda
   H100 with negligible quality change; FP8 attention does not help

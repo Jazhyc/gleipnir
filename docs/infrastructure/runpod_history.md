@@ -791,3 +791,15 @@ records); compiled kernels archived to
 `research/gleipnir/.runpod/caches/qwen4-train-b200-kernels.tar.zst`; terminated
 at 19:20 (`podTerminate`; `myself.pods` empty) after collection of receipts and
 logs (adapters not kept); about $26. No Pod remains.
+
+For the [Qwen 4 training profile](../../experiments/systems/qwen4_training_profile/README.md)
+(user authorization 2026-12-14, one B200, autonomous, terminated after
+collection): `9d7knn1ltroos8` (`gleipnir-qwen4-train-opt`, US-NC-2, image
+`1.3`, machine `ln97zod82rmk`, 24 vCPU, 251 GB RAM, no volume, $8.99/hour,
+snapshot `.runpod/qwen4-opt.json`). Created at 16:41 UTC and started warm from
+the bring-up's kernel archive; a resident profiling worker, isolated kernel
+checks and eight ten-update runs through 19:05; compiler caches archived to
+`research/gleipnir/.runpod/caches/qwen4-train-b200-kernels-2026-12-14.tar.zst`;
+terminated at 19:21 (`podTerminate`; `myself.pods` empty) after a dry-run
+rsync confirmed receipts, logs and final adapters were collected; about $24.
+No Pod remains.
