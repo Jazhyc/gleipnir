@@ -74,15 +74,15 @@ tokens on demand, less than half of Gleipnir 27B.
 \begin{table}[t]
 \centering
 \small
-\begin{tabular}{@{}lrrr@{}}
+\begin{tabular}{@{}rrrr@{}}
 \toprule
-Input, one request at a time & Gleipnir 27B, optimized & Qwen4-35B-A3B, unoptimized & Speedup \\
+Prompt tokens & Gleipnir 27B, optimized & Qwen4-35B-A3B, unoptimized & Speedup \\
 \midrule
-96 agent trajectories & 4.1 requests/s & 7.0 requests/s & 1.7$\times$ \\
-32,768-token prompt & 0.70 s & 0.34 s & 2.1$\times$ \\
-131,072-token prompt & 3.94 s & 1.43 s & 2.8$\times$ \\
-262,144-token prompt & 11.0 s & 3.00 s & 3.7$\times$ \\
-1,048,576-token prompt & 129 s & 15.8 s & 8.1$\times$ \\
+32,768 & 0.70 s & 0.34 s & 2.1$\times$ \\
+131,072 & 3.94 s & 1.43 s & 2.8$\times$ \\
+262,144 & 11.0 s & 3.00 s & 3.7$\times$ \\
+524,288 & 35.4 s & 6.62 s & 5.3$\times$ \\
+1,048,576 & 129 s & 15.8 s & 8.1$\times$ \\
 \bottomrule
 \end{tabular}
 \caption{Prefill speed on one NVIDIA B200. Qwen4-35B-A3B is unadapted, on stock
