@@ -65,7 +65,9 @@ Before sending, run `make check` and resolve every marker.
   32K/128K/256K/1M); Gleipnir 27B optimized from
   [qwen38_27b_serving long context](../../../experiments/serving/qwen38_27b_serving/README.md#long-context-1k1m-tokens-2026-10-18)
   (0.697/3.940/11.04/128.6 s, 2026-10-18 stack) and 4.1 req/s from the v1
-  report. Different hosts and vLLM versions.
+  report. Different hosts and vLLM versions; not stated in the caption (user,
+  2026-12-14: host effects matter mostly at short contexts, and the 27B's
+  long-context speed did not change with later stack improvements).
 - B200 price: Runpod Secure Cloud list price $8.99/hour on 2026-11-27
   ([Runpod history](../../../docs/infrastructure/runpod_history.md)).
 - SWE-chat context lengths: `max_ctx` (largest per-call agent context, input plus
