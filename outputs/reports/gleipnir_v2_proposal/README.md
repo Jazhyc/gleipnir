@@ -56,8 +56,8 @@ Before sending, run `make check` and resolve every marker.
   and [break-even decision](../../../docs/decisions/serving/price_gleipnir_release_models_at_self_hosted_b200_break_even.md).
   Qwen 4's 1.5× per token at 1M vs 32K: 0.336 s for 32,768 tokens (97.5K/s)
   against 15.8 s for 1,048,576 (66.4K/s), FP8 recipe, stock kernels.
-  The $0.02 per million on-demand target for Gleipnir 2 is the user's rough
-  estimate (2026-12-14; revised from $0.01 for Qwen 4's extra overhead and
+  The $0.02 per million on-demand target for Gleipnir 2 (stated as a target,
+  not an estimate) is the user's rough figure (2026-12-14; revised from $0.01 for Qwen 4's extra overhead and
   higher on-demand GPU prices), not measured.
 - Speed table (Table 1): Qwen 4 from
   [experiments/qwen4_ood](../../../experiments/evaluation/qwen4_ood/README.md)

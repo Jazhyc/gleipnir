@@ -60,16 +60,16 @@ positive already makes up 0.03\%, more than half of that rate.
 
 \subsection{The base of Gleipnir 2: Qwen4-35B-A3B}
 \label{sec:qwen4}
-Gleipnir 2 will be built on Qwen4-35B-A3B \citep{qwen4}, a mixture-of-experts
-model with open BF16 weights that uses only 3B of its 35B parameters for each
+Gleipnir 2 will be built on Qwen4-35B-A3B \citep{qwen4}, an open-weight
+mixture-of-experts model that uses only 3B of its 35B parameters for each
 token. As in the v1 base models, three of every four layers use linear
 attention, but the fourth uses sparse attention instead of full attention: each
 token attends to at most 2,048 earlier tokens, chosen by a learned indexer.
 Even unoptimized, it is faster than the optimized Gleipnir 27B at every length,
 and its lead grows from 1.7 times on agent trajectories to 8 times at one
-million tokens (\cref{tab:speed}). Once its serving is optimized, I estimate,
-without having measured it, that it can cost about \$0.02 per million prompt
-tokens on demand, less than half of Gleipnir 27B.
+million tokens (\cref{tab:speed}). With its serving optimized, I am targeting
+about \$0.02 per million prompt tokens on demand, less than half of Gleipnir
+27B.
 
 \begin{table}[t]
 \centering

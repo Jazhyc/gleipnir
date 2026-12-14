@@ -7,7 +7,7 @@
     \item \textbf{A mixture-of-experts model is harder to speed up.} Routing
     and many small expert products limit what lower precision gains: the
     model's FP8 experts were no faster than BF16, and the experts take over a
-    third of its GPU time, so the \$0.02 estimate is uncertain. I will make it
+    third of its GPU time, so the \$0.02 target may not be reached. I will make it
     as fast as the budget allows; even unoptimized, it is faster than
     Gleipnir 27B at every length (\cref{tab:speed}).
     \item \textbf{The software is new.} The base runs only on nightly vLLM
