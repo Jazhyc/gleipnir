@@ -1,7 +1,9 @@
 """Compatibility checks for the shared source package migration."""
 
 import importlib
+import importlib.util
 import pickle
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -20,8 +22,21 @@ _OVERLAY_ALIASES = {
     "gleipnir.nvidia_mxfp8_varlen_quantize",
     "gleipnir.serving_prompt_only",
 }
+# vLLM is only in the lock's `serve` group; elsewhere (the `train` group) skip
+# the aliases of the serving stack and the vLLM integrations.
+_HAS_VLLM = importlib.util.find_spec("vllm") is not None
+
+
+def _needs_vllm(canonical: str) -> bool:
+    return canonical.startswith(
+        ("gleipnir.serving.vllm.", "gleipnir.serving.stack.")
+    ) or bool(re.fullmatch(r"gleipnir\.serving\.fp4\.\w*integration", canonical))
+
+
 _IMPORTABLE_ALIASES = {
-    old: new for old, new in MODULE_ALIASES.items() if old not in _OVERLAY_ALIASES
+    old: new
+    for old, new in MODULE_ALIASES.items()
+    if old not in _OVERLAY_ALIASES and (_HAS_VLLM or not _needs_vllm(new))
 }
 
 

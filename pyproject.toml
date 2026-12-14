@@ -10,30 +10,67 @@ dependencies = [
     "adjusttext>=1.3.0",
     "bitsandbytes",
     "datasets",
+    "httpx",
     "hydra-core",
     "huggingface-hub",
     "matplotlib>=3.9",
     "ninja>=1.13",
     "numpy",
     "pandas",
-    "peft==0.19.1",
     "python-dotenv",
     "pyyaml",
     "requests",
     "safetensors",
     "scikit-learn",
     "seaborn>=0.13.2",
+    "wandb",
+]
+
+# One lock, two stacks that cannot share an environment: vLLM 0.31 needs
+# Transformers < 5.18 and Qwen 4 needs >= 5.26. `serve` is the default (vLLM
+# serving and the Gleipnir 1 training recipes, which ran in it); `train` is
+# Qwen 4 training with torch from the CUDA 13.0 index, whose wheel also runs
+# the CPU test suite without a GPU (./setup_dev.sh [serve|train]):
+#   uv sync --locked                                               # serve
+#   uv sync --locked --no-group serve --group train --group cu130  # train
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff==0.17.2",
+]
+serve = [
+    # Kept at the versions the serving stack and Gleipnir 1 were validated on.
+    "accelerate==1.14.0",
+    "datasets==5.0.1",
+    "hf-xet==1.6.0",
+    "protobuf==7.35.1",
+    "tiktoken==0.13.0",
+    "peft==0.19.1",
     "torch",
     "transformers==5.14.1",
     "trl==1.9.0",
     "vllm==0.31.0",
-    "wandb",
 ]
-
-[dependency-groups]
-dev = [
-    "pytest>=8.0",
-    "ruff",
+train = [
+    "accelerate==1.16.0",
+    "datasets==5.2.0",
+    "huggingface-hub==2.7.0",
+    "peft==0.22.0",
+    "tiktoken==0.14.0",
+    "torch==2.14.1",
+    "transformers==5.27.1",
+]
+cu130 = [
+    "torch==2.14.1",
+    # Gated DeltaNet kernels and ART's TileLang QSA kernel (TileLang itself
+    # comes from the kernel cache; these are its runtime dependencies).
+    "cloudpickle==3.1.2",
+    "fla-core==0.5.2",
+    "flash-linear-attention==0.5.2",
+    "ml-dtypes==0.5.4",
+    "psutil==7.2.2",
+    "torch-c-dlpack-ext==0.1.5",
+    "z3-solver==4.15.4.0",
 ]
 
 [project.scripts]
@@ -45,6 +82,26 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gleipnir"]
+
+[tool.uv]
+# Every host this project runs on is Linux.
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
+]
+default-groups = ["dev", "serve"]
+conflicts = [
+    [{ group = "serve" }, { group = "train" }],
+    [{ group = "serve" }, { group = "cu130" }],
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130", group = "cu130" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

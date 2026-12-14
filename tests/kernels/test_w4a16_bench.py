@@ -3,6 +3,9 @@
 import pytest
 import torch
 
+# vLLM is in the `serve` dependency group only.
+pytest.importorskip("vllm")
+
 from experiments.serving.local_inference.w4a16_bench import checked_load, relative_error
 from gleipnir.qwen35_adapter_rebase import sha256_file
 

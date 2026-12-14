@@ -174,14 +174,16 @@ run it:
 
 ```bash
 cp .env.example .env    # names of the credentials; fill in only what you need
-./setup_dev.sh
+./setup_dev.sh            # or ./setup_dev.sh train for Qwen 4 training
 source .venv/bin/activate
 pytest
 ruff check .
 ```
 
-The lock file pins the environment (Python 3.12, vLLM 0.31.0, Transformers
-5.14.1). The full environment needs a CUDA GPU. Experiments run on rented
+The lock file pins two stacks (Python 3.12): `serve`, the default, with vLLM
+0.31.0 and Transformers 5.14.1, and `train`, Qwen 4 training with
+Transformers 5.27.1 and PEFT 0.22.0. The `train` environment also runs the
+CPU test suite. Experiments run on rented
 B200 GPUs; [`docs/infrastructure/README.md`](docs/infrastructure/README.md) records how.
 
 ## Layout

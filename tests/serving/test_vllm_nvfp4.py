@@ -3,6 +3,9 @@
 import pytest
 import torch
 
+# vLLM is in the `serve` dependency group only.
+pytest.importorskip("vllm")
+
 from gleipnir import vllm_nvfp4
 
 

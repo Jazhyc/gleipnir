@@ -95,17 +95,20 @@ unchanged and verify it with the tests or a matched rerun.
 
 ## Environment and Commands
 
-Use Python 3.12 and the checked-in `uv.lock`:
+Use Python 3.12 and the checked-in `uv.lock`, one environment per machine:
 
 ```bash
-./setup_dev.sh
+./setup_dev.sh            # serve: vLLM 0.31, Transformers 5.14.1 (default)
+./setup_dev.sh train      # Qwen 4 training, Transformers 5.27; CPU tests too
 source .venv/bin/activate
 pytest
 ruff check .
 ```
 
-The project uses current stable vLLM and Transformers releases pinned in
-`pyproject.toml`/`uv.lock`. Do not add NNsight or NDIF dependencies. Keep secrets
+The lock holds two stacks as conflicting dependency groups because vLLM caps
+Transformers below what Qwen 4 needs (`pyproject.toml` explains them); tests
+tied to one stack skip in the other. Add or bump dependencies there and
+re-lock; never build side environments from loose requirements files. Do not add NNsight or NDIF dependencies. Keep secrets
 only in the ignored `.env` or platform secret stores; update `.env.example` with
 names and descriptions, never values.
 

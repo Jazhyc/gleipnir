@@ -476,7 +476,14 @@ def _default_gated_delta_kernel(original: Any) -> Any:
         from fla.ops.gated_delta_rule import chunk_gated_delta_rule
     except ImportError:
         return original
-    return chunk_gated_delta_rule
+
+    def kernel(query, *args, **kwargs):
+        if query.is_cuda:
+            return chunk_gated_delta_rule(query, *args, **kwargs)
+        return original(query, *args, **kwargs)
+
+    kernel.__wrapped__ = chunk_gated_delta_rule
+    return kernel
 
 
 def expose_gated_delta_kernels(model: Any) -> int:
