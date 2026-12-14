@@ -47,9 +47,8 @@ Before sending, run `make check` and resolve every marker.
   from the 4B and 27B training-to-serving ratio, not measured.
 - Inkling 2 Mini (comparison only): [experiments/inkling_ood](../../../experiments/evaluation/inkling_ood/README.md).
 - Session scheduler (mentioned without figures): [finding](../../../docs/findings/serving/h100_tracelab_scheduling.md).
-- Control leaderboard (first on four of six, $0.0015–0.0038 per trajectory,
-  trajectories over 262,144 tokens unscored):
-  [finding](../../../docs/findings/evaluation/control_leaderboard_trajectory_mode.md).
+- Control leaderboard results are left out (user, 2026-12-14): not public
+  yet, and still to be run by a third party.
 - v1 per-token cost ($0.0437 and $0.0108 per million prompt tokens, 27B and
   4B, one request at a time at $7.99/h; 27B 1.4×/2.2×/6× per token at
   128K/256K/1M):
