@@ -62,10 +62,8 @@ so thresholds on real traffic are the more informative test.
 \subsection{The base of Gleipnir 2: Qwen4-35B-A3B}
 \label{sec:qwen4}
 Gleipnir 2 will be built on Qwen4-35B-A3B \citep{qwen4}, an open-weight
-mixture-of-experts model that uses only 3B of its 35B parameters for each
-token. As in the v1 base models, three of every four layers use linear
-attention, but the fourth uses sparse attention instead of full attention: each
-token attends to at most 2,048 earlier tokens, chosen by a learned indexer.
+mixture-of-experts model that uses only 3B of its 35B parameters for each token
+and sparse attention in place of full attention.
 Even unoptimized, it is faster than the optimized Gleipnir 27B at every length,
 and its lead grows from 1.7 times on agent trajectories to 8 times at one
 million tokens (\cref{tab:speed}). With its serving optimized, I am targeting
