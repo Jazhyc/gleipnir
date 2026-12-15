@@ -17,6 +17,13 @@ bring-up recipe unchanged. Measurements and checks:
   ``grouped`` also runs the projections of a layer that read the same input
   (Gated DeltaNet's ``qkv``/``z``/``b``/``a``, attention's ``q``/``k``/``v``,
   the shared expert's ``gate``/``up``) as one base and one LoRA-A GEMM.
+- ``hyper_connections: fused`` runs each hyper-connection read and write
+  with injection through :mod:`gleipnir.kernels.qwen4_hc` (Triton kernels
+  around the cuBLAS projections; the up projection's output is mixed in one
+  pass, its gradient and the normed gradient formed in one pass, and the
+  stream's two gradients added inside the norm backward): 13-15% faster per
+  read and write than ``compiled``, closer to FP32. The final mixer and any
+  HC module with trainable weights keep the compiled functions.
 - ``gated_norm: compiled`` runs Gated DeltaNet's output norm (RMS norm,
   then a sigmoid gate in Qwen 4) as one compiled function of tensors instead
   of eight eager kernels over every head of every token.
@@ -62,7 +69,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from typing import Any
 
-HYPER_CONNECTIONS = frozenset({"eager", "compiled"})
+HYPER_CONNECTIONS = frozenset({"eager", "compiled", "fused"})
 QSA_INDEXERS = frozenset({"reference", "fused"})
 RESIDUAL_STREAM_DTYPES = frozenset({"autocast", "model_dtype"})
 DENSE_LORA = frozenset({"peft", "fused", "grouped"})
@@ -208,7 +215,9 @@ def hc_write(hyper, block_out, weights):
 
 
 @contextmanager
-def compiled_hyper_connections(compile: bool = True) -> Iterator[dict[str, Any]]:
+def compiled_hyper_connections(
+    compile: bool = True, fused: bool = False
+) -> Iterator[dict[str, Any]]:
     """Replace the hyper-connection and decoder-layer forwards.
 
     Transformers checkpoints a decoder layer by wrapping its class's
@@ -220,6 +229,17 @@ def compiled_hyper_connections(compile: bool = True) -> Iterator[dict[str, Any]]
 
     read = torch.compile(hc_read) if compile else hc_read
     write = torch.compile(hc_write) if compile else hc_write
+    if fused:
+        from gleipnir.kernels import qwen4_hc
+
+        compiled_write = write
+        stats = {"fused": 0, "compiled": 0}
+
+        def write(hyper, block_out, weights):
+            if getattr(weights, "_gleipnir_fused_hc", False):
+                return qwen4_hc.hc_write(hyper, block_out, weights)
+            return compiled_write(hyper, block_out, weights)
+
     residual = module.Qwen4MoeTextGatedResidual
     layer = module.Qwen4MoeTextDecoderLayer
     original_residual = residual.forward
@@ -232,6 +252,22 @@ def compiled_hyper_connections(compile: bool = True) -> Iterator[dict[str, Any]]
                 f"features, got {hyper_input.shape[-1]}."
             )
         inject = self.block_inject_weight
+        weights_frozen = not any(p.requires_grad for p in self.parameters(recurse=True))
+        if fused and inject is not None and weights_frozen:
+            stats["fused"] += 1
+            mixed, stream, weights = qwen4_hc.hc_read(
+                hyper_input,
+                self.hc_norm.weight,
+                self.input_mix_weight_down.weight,
+                self.input_mix_weight_up.weight,
+                inject.weight,
+                self.hc_count,
+                self.hc_norm.eps,
+            )
+            weights._gleipnir_fused_hc = True
+            return mixed, stream, weights
+        if fused:
+            stats["compiled"] += 1
         mixed, weights = read(
             hyper_input,
             self.hc_norm.weight,
@@ -289,7 +325,10 @@ def compiled_hyper_connections(compile: bool = True) -> Iterator[dict[str, Any]]
     residual.forward = residual_forward
     layer.forward = checkpointed_forward
     try:
-        yield {"hyper_connections": "compiled" if compile else "functional_eager"}
+        if fused:
+            yield {"hyper_connections": "fused", "calls": stats}
+        else:
+            yield {"hyper_connections": "compiled" if compile else "functional_eager"}
     finally:
         residual.forward = original_residual
         layer.forward = original_layer
@@ -1006,8 +1045,15 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         "moe_combine": moe_combine(training),
     }
     with ExitStack() as stack:
-        if receipt["hyper_connections"] == "compiled":
-            stack.enter_context(compiled_hyper_connections())
+        if receipt["hyper_connections"] in ("compiled", "fused"):
+            fused = receipt["hyper_connections"] == "fused"
+            hc = stack.enter_context(
+                compiled_hyper_connections(fused=True)
+                if fused
+                else compiled_hyper_connections()
+            )
+            if "calls" in hc:
+                receipt["hyper_connection_calls"] = hc["calls"]
         if receipt["qsa_indexer"] == "fused":
             # FA4 builds a bit table from the indices: only the set matters.
             ordered = training.get("qsa_attention_backend") not in ("fa4", "fa4_qblock")

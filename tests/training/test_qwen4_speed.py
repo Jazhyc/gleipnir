@@ -35,6 +35,7 @@ SPEED = {
     "ple": "compiled",
     "moe_combine": "compiled",
 }
+SPEED_FUSED_HC = {**SPEED, "hyper_connections": "fused"}
 
 
 def test_recipe_accepts_the_speed_options_and_refuses_unknown_values():
@@ -135,6 +136,37 @@ def test_compiled_ple_matches_transformers_on_packed_rows(reference):
                 got, _ = forward_packed_monitoring_logits(model, _ids(), LENGTHS)
     assert stats["fused"] > 0 and stats["original"] == 0
     torch.testing.assert_close(got, want, rtol=1e-4, atol=1e-4)
+
+
+def test_fused_hyper_connections_match_the_compiled_functions(reference):
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    from gleipnir.training.packing import forward_packed_monitoring_logits
+
+    def step(model, fused):
+        model.zero_grad(set_to_none=True)
+        with reference.reference_kernels(), qwen4.packing_runtime(qwen4_student()):
+            with qwen4_speed.compiled_hyper_connections(
+                compile=False, fused=fused
+            ) as hc:
+                logits, _ = forward_packed_monitoring_logits(model, _ids(), LENGTHS)
+                logits.float().pow(2).sum().backward()
+        grads = {
+            n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None
+        }
+        return logits.detach(), grads, hc
+
+    model = reference.tiny_model(0)
+    for m in model.modules():
+        if isinstance(m, module.Qwen4MoeTextGatedResidual):
+            m.requires_grad_(False)
+    want, want_grads, _ = step(model, False)
+    got, got_grads, hc = step(model, True)
+    assert hc["calls"]["fused"] > 0
+    torch.testing.assert_close(got, want, rtol=1e-4, atol=1e-4)
+    assert got_grads.keys() == want_grads.keys()
+    for name, grad in want_grads.items():
+        torch.testing.assert_close(got_grads[name], grad, rtol=1e-3, atol=1e-4)
 
 
 def test_compiled_moe_combine_matches_transformers(reference):
