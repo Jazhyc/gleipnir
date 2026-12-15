@@ -24,6 +24,8 @@ SPEED = {
     "qsa_indexer": "fused",
     "residual_stream_dtype": "model_dtype",
     "dense_lora": "fused",
+    "gated_norm": "compiled",
+    "gated_delta_kernel": "cudnn",
 }
 
 
@@ -37,11 +39,17 @@ def test_recipe_accepts_the_speed_options_and_refuses_unknown_values():
         ("residual_stream_dtype", "fp8"),
         ("dense_lora", "triton"),
         ("qsa_attention_backend", "flex"),
+        ("gated_norm", "triton"),
+        ("gated_delta_kernel", "flashqla"),
     ]:
         bad = copy.deepcopy(student)
         bad["training"][key] = value
         with pytest.raises(ValueError, match=key):
             validate_packed_training_config(bad)
+    bad = copy.deepcopy(student)
+    bad["training"]["gated_delta_backend"] = "flashqla"
+    with pytest.raises(ValueError, match="gated_delta_kernel"):
+        validate_packed_training_config(bad)
     bad = copy.deepcopy(student)
     bad["training"]["experts_implementation"] = "eager"
     with pytest.raises(ValueError, match="needs grouped_mm"):
@@ -53,6 +61,7 @@ def test_defaults_keep_the_bringup_recipe():
     assert qwen4_speed.hyper_connections({}) == "eager"
     assert qwen4_speed.qsa_indexer({}) == "reference"
     assert qwen4_speed.residual_stream_dtype({}) == "autocast"
+    assert qwen4_speed.gated_delta_kernel({}) == "fla"
 
 
 def test_training_command_passes_the_speed_options():
@@ -222,6 +231,70 @@ def test_fused_experts_match_a_per_token_loop_in_value_and_gradient():
     assert got[3][1].abs().sum() == 0  # the expert without tokens
 
 
+def test_concatenated_experts_match_the_fused_function(monkeypatch):
+    x, index, weights, gate_up, down, (a1, b1, a2, b2) = _expert_case()
+    s1, s2 = 0.5, 2.0
+    out = qwen4_experts.ExpertsLoRA.apply(
+        x, index, weights, gate_up, down, a1, b1, a2, b2, s1, s2
+    )
+    grad = torch.randn(out.shape, dtype=out.dtype, generator=torch.Generator())
+    inputs = [x, weights, a1, b1, a2, b2]
+    want = torch.autograd.grad((out * grad).sum(), inputs)
+
+    class Experts(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate_up_proj = torch.nn.Parameter(gate_up.detach().clone(), False)
+            self.down_proj = torch.nn.Parameter(down.detach().clone(), False)
+
+    experts = Experts()
+    w1cat, w2cat = qwen4_experts.concat_buffers(experts, a1.shape[-1])
+    # The frozen weights now live in the buffers, as views.
+    assert experts.gate_up_proj.data_ptr() == w1cat.data_ptr()
+    torch.testing.assert_close(experts.down_proj, down)
+    assert qwen4_experts.concat_buffers(experts, a1.shape[-1])[0] is w1cat
+    got_out = qwen4_experts.ExpertsLoRACat.apply(
+        x, index, weights, w1cat, w2cat, a1, b1, a2, b2, s1, s2
+    )
+    got = torch.autograd.grad((got_out * grad).sum(), inputs)
+    torch.testing.assert_close(got_out, out)
+    for name, g, w in zip(
+        ["x", "weights", "a1", "b1", "a2", "b2"], got, want, strict=True
+    ):
+        torch.testing.assert_close(g, w, msg=name)
+    lean_out = qwen4_experts.ExpertsLoRACat.apply(
+        x, index, weights, w1cat, w2cat, a1, b1, a2, b2, s1, s2, True
+    )
+    lean = torch.autograd.grad((lean_out * grad).sum(), inputs)
+    torch.testing.assert_close(lean_out, out)
+    for name, g, w in zip(
+        ["x", "weights", "a1", "b1", "a2", "b2"], lean, want, strict=True
+    ):
+        torch.testing.assert_close(g, w, msg=f"lean {name}")
+    # A changed factor reaches the buffers on the next call.
+    b1_new = (b1.detach() * 3).requires_grad_()
+    again = qwen4_experts.ExpertsLoRACat.apply(
+        x, index, weights, w1cat, w2cat, a1, b1_new, a2, b2, s1, s2
+    )
+    fused = qwen4_experts.ExpertsLoRA.apply(
+        x, index, weights, gate_up, down, a1, b1_new, a2, b2, s1, s2
+    )
+    torch.testing.assert_close(again, fused)
+    # Through the module entry point the buffers follow in-place updates.
+    gate = (a1.detach().clone(), b1.detach().clone(), s1)
+    down_f = (a2.detach().clone(), b2.detach().clone(), s2)
+    first = qwen4_experts.experts_forward_concat(
+        experts, gate, down_f, x.detach(), index, weights.detach()
+    )
+    with torch.no_grad():
+        gate[1].mul_(3)
+    second = qwen4_experts.experts_forward_concat(
+        experts, gate, down_f, x.detach(), index, weights.detach()
+    )
+    torch.testing.assert_close(first, out.detach())
+    torch.testing.assert_close(second, fused.detach())
+
+
 @pytest.fixture
 def reference():
     pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
@@ -302,6 +375,17 @@ def test_fused_experts_match_peft_in_the_model(reference):
         model, {"expert_lora_application": "fused_activations"}
     )
     assert receipt["application"] == "fused_activations"
+    _assert_same_step(_step(model, reference, {}), baseline)
+
+
+def test_concatenated_experts_match_peft_in_the_model(reference):
+    model = _lora_model(reference)
+    baseline = _step(model, reference, {})
+    receipt = qwen4.configure_adapted_model(
+        model, {"expert_lora_application": "fused_concat"}
+    )
+    assert receipt["application"] == "fused_concat"
+    _assert_same_step(_step(model, reference, {}), baseline)
     _assert_same_step(_step(model, reference, {}), baseline)
 
 

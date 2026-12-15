@@ -33,7 +33,7 @@ from contextvars import ContextVar
 from importlib.metadata import version
 from typing import Any
 
-from gleipnir.training.backends import qwen4_speed
+from gleipnir.training.backends import qwen4_memory, qwen4_speed
 
 TEXT_MODEL_TYPES = frozenset({"qwen4_moe_text"})
 # The checkpoint says "full_attention"; Transformers renames it on load.
@@ -46,9 +46,9 @@ EXPERTS_IMPLEMENTATIONS = frozenset({"eager", "grouped_mm"})
 GATED_DELTA_BACKENDS = frozenset({"fla", "flashqla"})
 QSA_ATTENTION_BACKENDS = frozenset({"sdpa", "tilelang_qsa", "flex_tilelang", "fa4"})
 EXPERT_LORA_APPLICATIONS = frozenset(
-    {"weight_delta", "activations", "fused_activations"}
+    {"weight_delta", "activations", "fused_activations", "fused_concat"}
 )
-ACTIVATION_EXPERT_LORA = frozenset({"activations", "fused_activations"})
+ACTIVATION_EXPERT_LORA = frozenset({"activations", "fused_activations", "fused_concat"})
 EXPERT_PARAMETERS = ("gate_up_proj", "down_proj")
 # cuDNN 9.24's masked SDPA backward returns NaN at head dim 256 below about 124
 # tokens (measured on B200; is_causal and head dim 128 are unaffected).
@@ -205,6 +205,7 @@ def _failures(student: Mapping[str, Any]) -> list[str]:
             f"training.expert_lora_application={application!r} needs grouped_mm"
         )
     failures.extend(qwen4_speed.failures(training))
+    failures.extend(qwen4_memory.failures(training))
     if student.get("tokenizer_loader") != "qwen4_reference":
         failures.append("tokenizer_loader (needs 'qwen4_reference')")
     targets = [str(name) for name in lora.get("target_modules", [])]
@@ -480,6 +481,18 @@ def packing_runtime(student: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
 
 
 _CURRENT_GDN: ContextVar[Any] = ContextVar("gleipnir_qwen4_gdn", default=None)
+# A kernel that replaces FLA in every FLA slot while set (speed options). A
+# plain global, not a context variable: the checkpoint recompute runs on
+# autograd's device thread.
+_GDN_OVERRIDE: list[Any] = [None]
+
+
+def set_gated_delta_override(kernel: Any) -> Any:
+    """Route FLA-bound GDN slots to ``kernel`` (None restores); returns the
+    previous override."""
+    previous = _GDN_OVERRIDE[0]
+    _GDN_OVERRIDE[0] = kernel
+    return previous
 
 
 def hub_kernel_closure(installed: Any) -> dict[str, Any]:
@@ -571,7 +584,11 @@ def expose_gated_delta_kernels(model: Any) -> int:
             )
             if unknown:
                 raise TypeError(f"unexpected Qwen 4 GDN kernel options: {unknown}")
-            return layer.chunk_gated_delta_rule(
+            kernel = layer.chunk_gated_delta_rule
+            override = _GDN_OVERRIDE[0]
+            if override is not None and kernel.__module__.startswith("fla.ops."):
+                kernel = override
+            return kernel(
                 query,
                 key,
                 value,
@@ -717,7 +734,8 @@ def configure_loaded_model(model: Any, training: Mapping[str, Any]) -> dict[str,
 
 
 def _expert_lora_factors(wrapper: Any, dtype: Any) -> tuple[Any, Any, float] | None:
-    """``(A [E, in, r], B [E, r, out], scaling)`` of a ParamWrapper's adapter.
+    """``(A [E, in, r], B [E, r, out], scaling)`` of a ParamWrapper's adapter;
+    ``dtype=None`` returns views of the parameters (no copy).
 
     PEFT stores ``lora_A`` rows expert-major (``expert * r + rank``) and
     ``lora_B`` columns rank-major (``rank * E + expert``); see
@@ -734,6 +752,8 @@ def _expert_lora_factors(wrapper: Any, dtype: Any) -> tuple[Any, Any, float] | N
     weight_b = wrapper.lora_B[adapter].weight
     factor_a = weight_a.reshape(experts, -1, weight_a.shape[-1]).transpose(-2, -1)
     factor_b = weight_b.reshape(weight_b.shape[0], -1, experts).permute(2, 1, 0)
+    if dtype is None:
+        return factor_a, factor_b, float(wrapper.scaling[adapter])
     return (
         factor_a.to(dtype),
         factor_b.to(dtype).contiguous(),
@@ -792,14 +812,18 @@ def lora_grouped_mm_experts_forward(
     return output.to(hidden_states.dtype)
 
 
-def install_activation_expert_lora(model: Any, *, fused: bool = False) -> int:
+def install_activation_expert_lora(
+    model: Any, *, fused: bool = False, concat: bool = False
+) -> int:
     """Route each PEFT-wrapped expert block through the activation-side forward.
 
     The PEFT parameters, initialization and saved adapter stay unchanged; only
     the forward of the outermost ``ParamWrapper`` is replaced. ``fused`` runs
     :func:`gleipnir.kernels.qwen4_experts.experts_forward` (one autograd
     function, no weight gradient for the frozen experts) instead of
-    :func:`lora_grouped_mm_experts_forward`.
+    :func:`lora_grouped_mm_experts_forward`; ``concat`` runs
+    :func:`gleipnir.kernels.qwen4_experts.experts_forward_concat`, which keeps
+    the frozen expert weights in buffers that also hold the LoRA factors.
     """
     from peft.tuners.lora.layer import ParamWrapper
     from transformers.models.qwen4_moe import modeling_qwen4_moe as module
@@ -840,12 +864,23 @@ def install_activation_expert_lora(model: Any, *, fused: bool = False) -> int:
         ):
             if any(wrapper.merged for wrapper in _by_name.values()):
                 raise ValueError("activation expert LoRA does not run merged adapters")
-            dtype = _experts.gate_up_proj.dtype
+            # The concatenated path keys its buffers on the parameters: views.
+            dtype = None if concat else _experts.gate_up_proj.dtype
             gate_up = _expert_lora_factors(_by_name["gate_up_proj"], dtype)
             down = _expert_lora_factors(_by_name["down_proj"], dtype)
-            if fused and gate_up is not None and down is not None:
+            if (fused or concat) and gate_up is not None and down is not None:
                 from gleipnir.kernels import qwen4_experts
 
+                if concat:
+                    return qwen4_experts.experts_forward_concat(
+                        _experts,
+                        gate_up,
+                        down,
+                        hidden_states,
+                        top_k_index,
+                        top_k_weights,
+                        lean=getattr(_experts, "_gleipnir_lean", False),
+                    )
                 return qwen4_experts.experts_forward(
                     _experts, gate_up, down, hidden_states, top_k_index, top_k_weights
                 )
@@ -865,7 +900,9 @@ def configure_adapted_model(model: Any, training: Mapping[str, Any]) -> dict[str
     receipt: dict[str, Any] = {"application": application}
     if application in ACTIVATION_EXPERT_LORA:
         receipt["expert_blocks"] = install_activation_expert_lora(
-            model, fused=application == "fused_activations"
+            model,
+            fused=application == "fused_activations",
+            concat=application == "fused_concat",
         )
         if receipt["expert_blocks"] == 0:
             raise ValueError("activation expert LoRA found no adapted expert blocks")
@@ -873,4 +910,11 @@ def configure_adapted_model(model: Any, training: Mapping[str, Any]) -> dict[str
         from gleipnir.kernels import lora_linear
 
         receipt["projection_groups"] = lora_linear.install_projection_groups(model)
+    if qwen4_memory.ngram_table(training) == "cpu":
+        receipt["host_ngram_tables"] = qwen4_memory.install_host_ngram_table(model)
+    if (options := qwen4_memory.stored_layers(training)) is not None:
+        receipt["stored_layers"] = {
+            "options": options,
+            "stats": qwen4_memory.install_stored_layer_planner(model, options),
+        }
     return receipt

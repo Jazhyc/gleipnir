@@ -28,6 +28,12 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
+try:
+    import triton
+    import triton.language as tl
+except ImportError:  # CPU environments
+    triton = None
+
 QUERY_BLOCK = 128
 # Key-block widths of FA4's block lists (forward, backward) by major
 # compute capability; each must be a multiple of the kernel's key tile.
@@ -103,9 +109,53 @@ def membership_table(indices: torch.Tensor, kv_length: int) -> torch.Tensor:
     return storage[..., :kv_length]
 
 
+if triton is not None:
+
+    @triton.jit
+    def _packed_bits_kernel(
+        indices_ptr,
+        words_ptr,
+        selected: tl.constexpr,
+        width: tl.constexpr,
+        kv_length,
+        BLOCK: tl.constexpr,
+    ):
+        row = tl.program_id(0).to(tl.int64)
+        cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+        valid = cols < selected
+        key = tl.load(indices_ptr + row * selected + cols, mask=valid, other=-1)
+        key = key.to(tl.int64)
+        valid &= (key >= 0) & (key < kv_length)
+        key = tl.where(valid, key, 0)
+        bit = tl.full([BLOCK], 1, tl.uint32) << (key % 32).to(tl.uint32)
+        tl.atomic_or(
+            words_ptr + row * width + key // 32,
+            bit.to(tl.int32, bitcast=True),
+            mask=valid,
+            sem="relaxed",
+        )
+
+
 def packed_table(indices: torch.Tensor, kv_length: int) -> torch.Tensor:
     """``[B, Q, words]`` int32, bit ``kv % 32`` of word ``kv // 32`` set where
-    selected; rows padded to whole 128-key tiles (zero bits past the end)."""
+    selected; rows padded to whole 128-key tiles (zero bits past the end).
+    Repeated and out-of-range indices are ignored. On CUDA one atomic OR per
+    selected key; elsewhere a sort and a scatter."""
+    if triton is not None and indices.is_cuda:
+        batch, queries, selected = indices.shape
+        width = -(-kv_length // 128) * 4
+        words = torch.zeros(
+            batch, queries, width, dtype=torch.int32, device=indices.device
+        )
+        block = 1024
+        _packed_bits_kernel[(batch * queries, triton.cdiv(selected, block))](
+            indices.contiguous(), words, selected, width, kv_length, BLOCK=block
+        )
+        return words
+    return _packed_table_sorted(indices, kv_length)
+
+
+def _packed_table_sorted(indices: torch.Tensor, kv_length: int) -> torch.Tensor:
     batch, queries, _ = indices.shape
     columns = indices.long()
     columns = torch.where((columns < 0) | (columns >= kv_length), kv_length, columns)

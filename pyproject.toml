@@ -73,6 +73,8 @@ cu130 = [
     "z3-solver==4.15.4.0",
     # FlashAttention 4 (CuTe DSL): QSA attention with a selection mask.
     "flash-attn-4[cu13]==4.0.0b43",
+    # cuDNN's Gated DeltaNet kernels (forward and backward, varlen).
+    "nvidia-cudnn-frontend==1.35.1",
 ]
 
 [project.scripts]

@@ -20,6 +20,10 @@ bring-up recipe unchanged. Measurements and checks:
 - ``gated_norm: compiled`` runs Gated DeltaNet's output norm (RMS norm,
   then a sigmoid gate in Qwen 4) as one compiled function of tensors instead
   of eight eager kernels over every head of every token.
+- ``gated_delta_kernel: cudnn`` runs the Gated DeltaNet layers bound to FLA
+  on cuDNN's gated delta rule kernels (NVIDIA's shim for FLA 0.5.2, which
+  falls back to FLA for inputs it declines); needs ``gated_delta_backend:
+  fla``.
 - ``residual_stream_dtype: model_dtype`` keeps the residual stream in the
   model's dtype. Under autocast the per-layer embedding's gate returns FP32,
   which made the stream FP32 from layer 2 on (``autocast``, the bring-up
@@ -38,6 +42,7 @@ QSA_INDEXERS = frozenset({"reference", "fused"})
 RESIDUAL_STREAM_DTYPES = frozenset({"autocast", "model_dtype"})
 DENSE_LORA = frozenset({"peft", "fused", "grouped"})
 GATED_NORMS = frozenset({"eager", "compiled"})
+GATED_DELTA_KERNELS = frozenset({"fla", "cudnn"})
 
 
 def hyper_connections(training: Mapping[str, Any]) -> str:
@@ -60,6 +65,10 @@ def gated_norm(training: Mapping[str, Any]) -> str:
     return str(training.get("gated_norm", "eager"))
 
 
+def gated_delta_kernel(training: Mapping[str, Any]) -> str:
+    return str(training.get("gated_delta_kernel", "fla"))
+
+
 def failures(training: Mapping[str, Any]) -> list[str]:
     found = []
     for name, value, allowed in (
@@ -72,9 +81,13 @@ def failures(training: Mapping[str, Any]) -> list[str]:
         ),
         ("dense_lora", dense_lora(training), DENSE_LORA),
         ("gated_norm", gated_norm(training), GATED_NORMS),
+        ("gated_delta_kernel", gated_delta_kernel(training), GATED_DELTA_KERNELS),
     ):
         if value not in allowed:
             found.append(f"training.{name}={value!r}")
+    backend = training.get("gated_delta_backend", "fla")
+    if gated_delta_kernel(training) == "cudnn" and backend != "fla":
+        found.append(f"training.gated_delta_kernel='cudnn' with backend {backend!r}")
     return found
 
 
@@ -87,12 +100,23 @@ def hc_read(x, norm_weight, down, up, inject, hc: int, eps: float):
     streams = x.float().unflatten(-1, (hc, -1))
     normed = streams * torch.rsqrt(streams.pow(2).mean(-1, keepdim=True) + eps)
     normed = (normed.flatten(-2) * (1.0 + norm_weight.float())).to(x.dtype)
-    mix = F.silu(F.linear(normed, down) / hc)
+    if inject is None:
+        low = F.linear(normed, down)
+    else:
+        # One GEMM for the low-rank mix and the injection logits: both read
+        # ``normed``, and an N=4 GEMM alone runs far below peak.
+        # Rows padded to a multiple of 8 keep the output 16-byte aligned.
+        pad = -(down.shape[0] + inject.shape[0]) % 8
+        stacked = torch.cat((down, inject, down.new_zeros(pad, down.shape[1])))
+        both = F.linear(normed, stacked)
+        rank = down.shape[0]
+        low, logits = both[..., :rank], both[..., rank : rank + inject.shape[0]]
+    mix = F.silu(low / hc)
     mix = torch.sigmoid(F.linear(mix, up)).unflatten(-1, (hc, -1))
     mixed = (mix * normed.unflatten(-1, (hc, -1))).mean(dim=-2)
     if inject is None:
         return mixed, None
-    return mixed, 2 * torch.sigmoid(F.linear(normed, inject) / hc)
+    return mixed, 2 * torch.sigmoid(logits / hc)
 
 
 def hc_write(hyper, block_out, weights):
@@ -364,6 +388,32 @@ def compiled_gated_norm(compile: bool = True) -> Iterator[dict[str, Any]]:
 
 
 @contextmanager
+def cudnn_gated_delta() -> Iterator[dict[str, Any]]:
+    """Send FLA-bound GDN calls through cuDNN's FLA shim; counts its paths."""
+    from cudnn import fla as cudnn_fla
+    from cudnn.fla import gated_delta_rule as shim
+    from fla.ops.gated_delta_rule import chunk_gated_delta_rule
+
+    from gleipnir.training.backends import qwen4
+
+    fast = cudnn_fla.make_chunk_gated_delta_rule(chunk_gated_delta_rule)
+    stats: dict[str, Any] = {"calls": 0, "paths": {}}
+
+    def kernel(*args, **kwargs):
+        out = fast(*args, **kwargs)
+        path = str(shim.last_path())
+        stats["calls"] += 1
+        stats["paths"][path] = stats["paths"].get(path, 0) + 1
+        return out
+
+    previous = qwen4.set_gated_delta_override(kernel)
+    try:
+        yield stats
+    finally:
+        qwen4.set_gated_delta_override(previous)
+
+
+@contextmanager
 def fused_dense_lora() -> Iterator[dict[str, int]]:
     """Route eligible PEFT ``lora.Linear`` calls through the fused function;
     anything else (CPU, merged, DoRA, dropout, several adapters) runs PEFT's
@@ -405,6 +455,7 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         "residual_stream_dtype": residual_stream_dtype(training),
         "dense_lora": dense_lora(training),
         "gated_norm": gated_norm(training),
+        "gated_delta_kernel": gated_delta_kernel(training),
     }
     with ExitStack() as stack:
         if receipt["hyper_connections"] == "compiled":
@@ -417,6 +468,10 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
             stack.enter_context(model_dtype_residual_stream())
         if receipt["gated_norm"] == "compiled":
             stack.enter_context(compiled_gated_norm())
+        if receipt["gated_delta_kernel"] == "cudnn":
+            receipt["gated_delta_kernel_stats"] = stack.enter_context(
+                cudnn_gated_delta()
+            )
         if receipt["dense_lora"] in ("fused", "grouped"):
             receipt["dense_lora_calls"] = stack.enter_context(fused_dense_lora())
         yield receipt

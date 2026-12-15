@@ -3478,14 +3478,22 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
     )
     from gleipnir.training.backends import qwen4
 
+    # The whole training section: the Qwen 4 backend reads its speed and
+    # memory options from it.
     student_training = {
-        key: OmegaConf.select(cfg, f"student.training.{key}", default=default)
-        for key, default in (
-            ("sequence_packing", False),
-            ("packing_recipe", qwen4.DEFAULT_PACKING_RECIPE),
-            ("experts_implementation", "grouped_mm"),
-            ("expert_lora_application", "weight_delta"),
-        )
+        **OmegaConf.to_container(
+            OmegaConf.select(cfg, "student.training", default=OmegaConf.create({})),
+            resolve=True,
+        ),
+        **{
+            key: OmegaConf.select(cfg, f"student.training.{key}", default=default)
+            for key, default in (
+                ("sequence_packing", False),
+                ("packing_recipe", qwen4.DEFAULT_PACKING_RECIPE),
+                ("experts_implementation", "grouped_mm"),
+                ("expert_lora_application", "weight_delta"),
+            )
+        },
     }
     qwen4.check_model_matches_recipe(model, student_training)
     qwen4_metadata = None
