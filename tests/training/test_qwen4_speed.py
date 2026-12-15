@@ -25,6 +25,8 @@ SPEED = {
     "residual_stream_dtype": "model_dtype",
     "dense_lora": "fused",
     "gated_norm": "compiled",
+    "rms_norm": "compiled",
+    "rotary": "compiled",
     "gated_delta_kernel": "cudnn",
 }
 
@@ -40,6 +42,8 @@ def test_recipe_accepts_the_speed_options_and_refuses_unknown_values():
         ("dense_lora", "triton"),
         ("qsa_attention_backend", "flex"),
         ("gated_norm", "triton"),
+        ("rms_norm", "triton"),
+        ("rotary", "triton"),
         ("gated_delta_kernel", "flashqla"),
     ]:
         bad = copy.deepcopy(student)
@@ -87,6 +91,24 @@ def test_training_command_passes_the_speed_options():
     command = training_command({**job, **SPEED})
     for key, value in SPEED.items():
         assert f"++student.training.{key}={value}" in command
+
+
+def test_rms_norm_function_matches_the_module(reference):
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    model = reference.tiny_model(0)
+    norms = [m for m in model.modules() if isinstance(m, module.Qwen4MoeTextRMSNorm)]
+    assert {m.group_size is None for m in norms} == {True, False}
+    generator = torch.Generator().manual_seed(3)
+    for norm in norms:
+        with torch.no_grad():
+            norm.weight.normal_(0, 0.1, generator=generator)
+        x = torch.randn(2, 5, norm.weight.shape[0], generator=generator)
+        x = x.to(torch.bfloat16)
+        want = norm(x)
+        with qwen4_speed.compiled_rms_norm(compile=False):
+            got = norm(x)
+        assert torch.equal(got, want)
 
 
 def test_compression_indices_match_transformers_on_packed_rows(reference, monkeypatch):

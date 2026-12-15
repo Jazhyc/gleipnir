@@ -159,6 +159,8 @@ def training_command(job: dict[str, Any]) -> list[str]:
         "residual_stream_dtype",
         "dense_lora",
         "gated_norm",
+        "rms_norm",
+        "rotary",
         "gated_delta_kernel",
         "ngram_table",
     ):

@@ -42,6 +42,8 @@ QSA_INDEXERS = frozenset({"reference", "fused"})
 RESIDUAL_STREAM_DTYPES = frozenset({"autocast", "model_dtype"})
 DENSE_LORA = frozenset({"peft", "fused", "grouped"})
 GATED_NORMS = frozenset({"eager", "compiled"})
+RMS_NORMS = frozenset({"eager", "compiled"})
+ROTARY = frozenset({"eager", "compiled"})
 GATED_DELTA_KERNELS = frozenset({"fla", "cudnn"})
 
 
@@ -65,6 +67,14 @@ def gated_norm(training: Mapping[str, Any]) -> str:
     return str(training.get("gated_norm", "eager"))
 
 
+def rms_norm(training: Mapping[str, Any]) -> str:
+    return str(training.get("rms_norm", "eager"))
+
+
+def rotary(training: Mapping[str, Any]) -> str:
+    return str(training.get("rotary", "eager"))
+
+
 def gated_delta_kernel(training: Mapping[str, Any]) -> str:
     return str(training.get("gated_delta_kernel", "fla"))
 
@@ -81,6 +91,8 @@ def failures(training: Mapping[str, Any]) -> list[str]:
         ),
         ("dense_lora", dense_lora(training), DENSE_LORA),
         ("gated_norm", gated_norm(training), GATED_NORMS),
+        ("rms_norm", rms_norm(training), RMS_NORMS),
+        ("rotary", rotary(training), ROTARY),
         ("gated_delta_kernel", gated_delta_kernel(training), GATED_DELTA_KERNELS),
     ):
         if value not in allowed:
@@ -372,6 +384,73 @@ def rms_norm_gated(x, gate, weight, eps: float, activation: str):
     return (hidden * gate).to(dtype)
 
 
+def rms_norm_function(x, weight, eps: float):
+    """``Qwen4MoeTextRMSNorm.forward`` without groups, as a function."""
+    import torch
+
+    hidden = x.float()
+    hidden = hidden * torch.rsqrt(hidden.pow(2).mean(-1, keepdim=True) + eps)
+    return (hidden * (1.0 + weight.float())).type_as(x)
+
+
+def grouped_rms_norm_function(x, weight, eps: float, group_size: int):
+    """``Qwen4MoeTextRMSNorm.forward`` with ``group_size``, as a function."""
+    import torch
+
+    hidden = x.float().reshape(*x.shape[:-1], -1, group_size)
+    hidden = hidden * torch.rsqrt(hidden.pow(2).mean(-1, keepdim=True) + eps)
+    return (hidden.flatten(-2) * (1.0 + weight.float())).type_as(x)
+
+
+@contextmanager
+def compiled_rms_norm(compile: bool = True) -> Iterator[dict[str, Any]]:
+    """Replace ``Qwen4MoeTextRMSNorm.forward`` (QSA's query and key norms, the
+    indexer's and the per-layer embedding's): eagerly it runs about eight
+    kernels, saves an FP32 copy of its input, and the backward as many again.
+    The hyper-connection norms compute their own (:func:`hc_read`)."""
+    import torch
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    # Separate functions and dynamic shapes keep each under Dynamo's
+    # recompile limit (call sites differ in rank and dtype), past which it
+    # would run eagerly.
+    plain, grouped = rms_norm_function, grouped_rms_norm_function
+    if compile:
+        plain = torch.compile(plain, dynamic=True)
+        grouped = torch.compile(grouped, dynamic=True)
+    cls = module.Qwen4MoeTextRMSNorm
+    original = cls.forward
+
+    def forward(self, x):
+        if self.group_size is None:
+            return plain(x, self.weight, self.eps)
+        return grouped(x, self.weight, self.eps, self.group_size)
+
+    cls.forward = forward
+    try:
+        yield {"rms_norm": "compiled" if compile else "functional_eager"}
+    finally:
+        cls.forward = original
+
+
+@contextmanager
+def compiled_rotary(compile: bool = True) -> Iterator[dict[str, Any]]:
+    """Compile Transformers' ``apply_rotary_pos_emb`` (QSA queries and keys,
+    the indexer's): eagerly a slice, two products, a rotation by ``cat`` and
+    another ``cat`` per tensor, each a kernel."""
+    import torch
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    original = module.apply_rotary_pos_emb
+    module.apply_rotary_pos_emb = (
+        torch.compile(original, dynamic=True) if compile else original
+    )
+    try:
+        yield {"rotary": "compiled" if compile else "eager"}
+    finally:
+        module.apply_rotary_pos_emb = original
+
+
 @contextmanager
 def compiled_gated_norm(compile: bool = True) -> Iterator[dict[str, Any]]:
     import torch
@@ -463,6 +542,8 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         "residual_stream_dtype": residual_stream_dtype(training),
         "dense_lora": dense_lora(training),
         "gated_norm": gated_norm(training),
+        "rms_norm": rms_norm(training),
+        "rotary": rotary(training),
         "gated_delta_kernel": gated_delta_kernel(training),
     }
     with ExitStack() as stack:
@@ -478,6 +559,10 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
             stack.enter_context(model_dtype_residual_stream())
         if receipt["gated_norm"] == "compiled":
             stack.enter_context(compiled_gated_norm())
+        if receipt["rms_norm"] == "compiled":
+            stack.enter_context(compiled_rms_norm())
+        if receipt["rotary"] == "compiled":
+            stack.enter_context(compiled_rotary())
         if receipt["gated_delta_kernel"] == "cudnn":
             receipt["gated_delta_kernel_stats"] = stack.enter_context(
                 cudnn_gated_delta()
