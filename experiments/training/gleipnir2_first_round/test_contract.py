@@ -1,0 +1,115 @@
+"""The arms differ from the bring-up job only in data, schedule, recipe, seed
+and rate, and the selection rule reads the summaries as frozen."""
+
+import pytest
+
+from experiments.training.gleipnir2_first_round import compare, jobs
+
+DATA_AND_SCHEDULE = {
+    "job_name",
+    "data_scope",
+    "deception_rows",
+    "student_rows",
+    "student_rows_sha256",
+    "soft_targets",
+    "soft_targets_sha256",
+    "train_rows",
+    "selection_manifest",
+    "selection_sha256",
+    "num_train_epochs",
+    "max_steps",
+    "save_steps",
+    "completion_loss_weight",
+    "learning_rate",
+    "seed",
+    "adaptive_microbatching",
+    "output_dir",
+    "causal_adapter_dir",
+    "model_dir",
+    "hydra_log_dir",
+}
+
+
+@pytest.fixture
+def base():
+    if not jobs.BRINGUP_JOBS.exists():
+        pytest.skip("needs results/qwen4_training_bringup/jobs.jsonl")
+    return jobs.bringup_job()
+
+
+def changed(job, base):
+    return {k for k in set(job) | set(base) if job.get(k) != base.get(k)}
+
+
+def test_bringup_arm_changes_only_data_and_schedule(base):
+    job = jobs.job("bringup-lr5e-5")
+    assert changed(job, base) <= DATA_AND_SCHEDULE
+    assert job["qsa_attention_backend"] == "tilelang_qsa"
+    assert job["gated_delta_backend"] == "fla"
+    assert "residual_stream_dtype" not in job
+
+
+def test_fast_arms_add_only_the_speed_recipe(base):
+    for arm in ("fast-lr5e-5", "fast-lr2e-5", "fast-lr1e-4"):
+        job = jobs.job(arm)
+        assert changed(job, base) <= DATA_AND_SCHEDULE | set(jobs.FAST)
+        assert {k: job[k] for k in jobs.FAST} == jobs.FAST
+    assert jobs.job("fast-lr2e-5")["learning_rate"] == 2e-5
+    assert jobs.job("fast-lr1e-4")["learning_rate"] == 1e-4
+
+
+def test_arms_share_rows_targets_seed_and_ranks(base):
+    arms = [jobs.job(arm) for arm in jobs.config()["arms"]]
+    for key in (
+        "student_rows",
+        "soft_targets",
+        "seed",
+        "rank",
+        "lora_alpha",
+        "lora_expert_rank",
+        "lora_target_modules",
+        "lora_target_parameters",
+    ):
+        assert len({str(a[key]) for a in arms}) == 1, key
+    assert arms[0]["train_rows"] == 7836 and arms[0]["num_train_epochs"] == 1.0
+
+
+def _summary(macro, stride, gloom):
+    groups = [
+        {"group": "test_stride", "pauroc_at_20": stride},
+        {"group": "gloom_exfiltration", "pauroc_at_20": gloom},
+    ]
+    return compare.metrics(
+        {
+            "metrics": {
+                "macro": {
+                    "macro": {"pauroc_at_20": macro, "auroc": 0.9, "brier": 0.1},
+                    "groups": groups,
+                    "diagnostics": {"tied_rows": 0},
+                }
+            }
+        }
+    )
+
+
+def test_selection_rule():
+    control = _summary(0.90, 0.95, 0.85)
+    assert compare.stage_1(control, _summary(0.915, 0.95, 0.88))["passed"]
+    assert not compare.stage_1(control, _summary(0.93, 0.95, 0.91))["passed"]
+    verdicts = compare.stage_2(
+        control,
+        {
+            "fast-lr2e-5": _summary(0.93, 0.95, 0.91),
+            "fast-lr1e-4": _summary(0.91, 0.94, 0.88),
+        },
+    )["arms"]
+    assert verdicts["fast-lr2e-5"]["verdict"] == "replaces 5e-5"
+    assert verdicts["fast-lr1e-4"]["verdict"].startswith("close call")
+    guarded = compare.stage_2(control, {"x": _summary(0.93, 0.93, 0.93)})["arms"]["x"]
+    assert guarded["verdict"].startswith("close call")
+    assert (
+        compare.stage_2(control, {"x": _summary(0.87, 0.9, 0.84)})["arms"]["x"][
+            "verdict"
+        ]
+        == "ruled out"
+    )

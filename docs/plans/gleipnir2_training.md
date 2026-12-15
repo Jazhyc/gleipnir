@@ -35,10 +35,11 @@ scored the unadapted model (`0.35.0rc1.dev879+g926d5b192`, BF16 weights and KV
 cache, one sequence at a time, token ids, canonical block selection; its
 [experiment](../../experiments/evaluation/qwen4_ood/README.md)).
 
-**Prerequisite.** No Qwen 4 adapter has been merged or served yet. The adapter
-covers the experts, Gated DeltaNet and hyper-connections, which vLLM's LoRA
-support does not reach, so build the merge into a BF16 checkpoint first, with
-master-to-merge parity on a few rows before any scoring.
+**Prerequisite.** No Qwen 4 adapter had been merged or served. The adapter
+covers the routed experts and Gated DeltaNet, which vLLM's LoRA support does
+not reach, so it is merged into a BF16 checkpoint, with master-to-serving
+parity on a few rows before any scoring. Run in the
+[experiment](../../experiments/training/gleipnir2_first_round/README.md).
 
 ## Order: stability first, then the learning rate
 
@@ -63,7 +64,7 @@ carried unswept to the 27B; the only screen (4B, one seed, older data)
 preferred 2e-5 by 0.024 ID, within seed spread
 ([finding](../findings/training/monitoring_lr_sweep.md)). Qwen 4's adapter
 differs (rank-8 experts that each see 8 of 256 tokens, rank-128 dense layers,
-adapted Gated DeltaNet and hyper-connections).
+adapted Gated DeltaNet; hyper-connections stay frozen).
 
 Step 1 also serves as the release clearance the
 [recipe decision](../decisions/systems/qwen4_training_speed_recipe.md) requires

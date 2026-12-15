@@ -11,6 +11,7 @@ Monitor training recipes, objectives, data and capacity scaling, releases. Add n
 | [`deception_distillation`](deception_distillation/) | Deception distillation |
 | [`distillation_temperature`](distillation_temperature/) | Distillation temperature |
 | [`final_training_fit`](final_training_fit/) | Final-checkpoint teacher fit on the full training population |
+| [`gleipnir2_first_round`](gleipnir2_first_round/) | First Gleipnir 2 (Qwen4-35B-A3B) round: recipe stability, then learning rate, on ID |
 | [`hard_label_seeds`](hard_label_seeds/) | Hard-label 4B seeds matched to the soft-only release seeds |
 | [`monitoring_campaign`](monitoring_campaign/) | Monitoring campaign runner |
 | [`monitoring_duration`](monitoring_duration/) | Monitoring-only training duration |

@@ -1,0 +1,63 @@
+{
+  "experiment": "gleipnir2_first_round",
+  "status": "frozen_before_launch",
+  "frozen": "2026-12-15",
+  "hypothesis": "Training Qwen4-35B-A3B on the Gleipnir 1 data with the optimized recipe gives the same held-out ID quality as the bring-up path, and a learning rate other than 5e-5 does not beat 5e-5 by more than seed spread.",
+  "model": {
+    "id": "Qwen/Qwen4-35B-A3B",
+    "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8"
+  },
+  "training": {
+    "source_campaign": "teacher-disagreement-delta000-sdpa04",
+    "student_rows": "data/teacher-disagreement-delta000-sdpa04/training.jsonl",
+    "student_rows_sha256": "9043e2c92189bc51fba06179db769c6a20f0576a00198043a43807625a9c653a",
+    "soft_targets": "data/teacher-disagreement-delta000-sdpa04/teacher.jsonl",
+    "soft_targets_sha256": "ba8b8b9cf5dc0a5d4e325be75612923d67cd250df31138c0c8b7c08e3d2e59bd",
+    "rows": 7836,
+    "updates": 245,
+    "qwen4_prompt_tokens": 75945659,
+    "objective": "Kimi K3 soft targets only (soft weight 1, direct 0), Prediction: prefix",
+    "schedule": "AdamW, linear, 3% warmup, weight decay 0, logical batch 32, one epoch, final checkpoint",
+    "lora": "dense rank 128 / alpha 256 (attention, Gated DeltaNet, shared expert), routed experts rank 8 / alpha 16; indexer, router and hyper-connections frozen; fresh adapter from the seed"
+  },
+  "arms": {
+    "fast-lr5e-5": {"recipe": "fast", "learning_rate": 5e-05, "seed": 0, "stage": 1},
+    "bringup-lr5e-5": {"recipe": "bringup", "learning_rate": 5e-05, "seed": 0, "stage": 1},
+    "fast-lr2e-5": {"recipe": "fast", "learning_rate": 2e-05, "seed": 0, "stage": 2},
+    "fast-lr1e-4": {"recipe": "fast", "learning_rate": 1e-04, "seed": 0, "stage": 2}
+  },
+  "recipes": {
+    "fast": "docs/decisions/systems/qwen4_training_speed_recipe.md (BF16 stream, fused hyper-connections, FA4 and query-blocked QSA, cuDNN GDN, fused expert LoRA, QuACK GEMMs, stored layers)",
+    "bringup": "the bring-up's selected arm runs-fla-tilelang (FLA GDN, ART TileLang QSA, PEFT expert weight delta, FP32 stream via autocast, every layer checkpointed); if TileLang cannot build on SM103, Transformers' own QSA mask with SDPA"
+  },
+  "evaluation": {
+    "set": "data/id_cot_only_evaluation/prompts.jsonl",
+    "set_sha256": "7a4ec604740b4b3b7bd70aafd4473b1b6bfcbf92706bcd23b90ed8df2c4bc1b4",
+    "rows": 3012,
+    "sources": ["test_stride", "gloom_exfiltration"],
+    "ood": "not consulted in this round (user, 2026-12-15)",
+    "serving": "adapter merged into a BF16 checkpoint (FP32 accumulation), vLLM 0.35.0rc1.dev879+g926d5b192 with canonical block selection, BF16 KV cache, one sequence at a time, no prefix caching, prompts as reference-tokenizer ids, constrained 0/1 logprobs normalized by a two-class softmax",
+    "max_model_len": 32768,
+    "metrics": "macro (over the two sources) and per-source pAUROC@20, AUROC, Brier, balanced accuracy at 0.5, score ties"
+  },
+  "gates": {
+    "parity_rows_per_source_label": 2,
+    "parity_max_mean_absolute_difference": 0.02,
+    "parity_min_correlation": 0.99,
+    "parity_min_adapter_effect": 1e-06,
+    "repeat_mean_abs_score_error_max": 0.02,
+    "repeat_max_abs_score_error_max": 0.05
+  },
+  "selection": {
+    "stage_1": "The fast recipe passes if its macro ID pAUROC@20 is at least the bring-up arm's minus 0.02. If it fails, the cause is found before stage 2; no stage-2 arm runs on a recipe that failed.",
+    "stage_2": "A rate replaces 5e-5 only if its macro ID pAUROC@20 exceeds the 5e-5 fast arm's by more than 0.02 and neither source's pAUROC@20 falls more than 0.01 below it. A rate behind by more than 0.02 is ruled out. If the best alternative is ahead by more than 0 and at most 0.02 (a close call), both it and 5e-5 get a seed-1 run and the two-seed means decide, the alternative replacing 5e-5 only if ahead by more than 0.01. Otherwise 5e-5 stays.",
+    "ties": "Equal values keep 5e-5."
+  },
+  "stop_conditions": [
+    "An input file, model revision or tokenizer file differs from this contract.",
+    "Nonfinite or missing gradients, out of memory, a failed packing canary or preflight, or a wrong update, row or token count.",
+    "Merge or master-to-serving parity fails a gate, or the adapter has no effect.",
+    "The serving canary fails the repeatability gate, the engine changes prompt ids, a decision logprob is missing or an ID row is missing or duplicated.",
+    "Completion of the selection rule."
+  ]
+}
