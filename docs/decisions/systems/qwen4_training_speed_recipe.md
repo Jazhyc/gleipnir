@@ -19,6 +19,7 @@ rms_norm: compiled                     # QSA query/key norms (round 4)
 router: quack                          # fused MoE router top-k (round 4)
 ple: compiled                          # per-layer embedding block (round 4)
 moe_combine: compiled                  # shared-expert gate and add (round 4)
+expert_gemm: quack                     # QuACK grouped GEMMs, same bits (round 4)
 ngram_table: host
 stored_layers: true
 ```
@@ -50,7 +51,14 @@ GPU busy time per pack by 4.9% (16K pack, 672 -> 639 ms) and 5.3% (28.7K row,
 1,503 -> 1,424 ms), and three ten-update runs took 74.2, 74.0 and 76.2 s
 (steady updates 6.63-6.92 s). QuACK's top-k equals softmax, top-8 and
 renormalizing (same experts on 16,373 tokens, both logit gradients 0.17%
-from FP64). `hyper_connections: fused` (Triton kernels around the cuBLAS projections,
+from FP64). `expert_gemm: quack` (QuACK's grouped GEMMs for the concatenated expert LoRA,
+bit-identical to torch's on SM100 and SM103) took the B300's ten updates to
+56.1 and 55.9 s (steady 5.0 s). It tunes each GEMM shape once per GPU type
+(about 13 minutes in the first run); the B300 tuning file is
+`research/gleipnir/.runpod/caches/quack-configs-v2-NVIDIA_B300_SXM6_PC.json`
+(copy it to `.cache/kernels/sonic-moe-11d4576/`). On the B200 its gain was
+hidden by host stalls.
+`hyper_connections: fused` (Triton kernels around the cuBLAS projections,
 [`qwen4_hc.py`](../../../src/gleipnir/kernels/qwen4_hc.py)) cut GPU busy time per
 pack by a further 3.6% / 2.8% at unchanged peak memory and the ten updates to
 57.4, 57.4 and 58.0 s on a B300 (steady 5.16-5.20 s); one read and write is
@@ -61,8 +69,7 @@ further 2.3% on a B300 and the ten updates to 59.3-60.3 s.
 On a B300 (288 GB) the same recipe runs the ten updates in 60.5 s warm, 19%
 faster than the B200 at 3% more per hour, mostly because nearly every layer
 keeps its activations ([experiment](../../../experiments/systems/qwen4_training_profile/README.md)).
-`expert_gemm: quack` (same bits, 20% less expert-GEMM time in a pack) and
-`gc: frozen` exist but are off: neither shortened ten-update runs beyond
+`gc: frozen` exists but is off: neither shortened ten-update runs beyond
 their noise.
 
 - **BF16 residual stream: user decision, 2026-12-14.** Under autocast the

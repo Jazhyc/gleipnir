@@ -433,3 +433,10 @@ backward (1.5 ms), and was dropped. Result: 1.12 ms per read and write
 1,148 ms (28.7K row) at unchanged peak; ten updates 57.4, 57.4, 58.0 s
 against 59.3-60.3 s. A first version that saved the normed stream raised peak
 memory by 20-28 GiB per pack.
+
+**QuACK expert GEMMs on the B300 (selected).** With the full recipe plus
+`expert_gemm: quack`, the warm ten-update runs took 56.1 and 55.9 s (steady
+5.02, 5.00 s) against 57.4, 57.4, 58.0 s (5.16-5.20 s); the first run spent
+about 13 minutes tuning 90 GEMM roles for SM103. Outputs equal torch's bit
+for bit on all 24 checked shapes (three token counts; rows- and K-grouped).
+On the B200 the same option was within the stall noise.
