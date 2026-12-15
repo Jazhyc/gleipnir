@@ -1,8 +1,8 @@
 # Gleipnir 2 first training round: LR screen and BF16 baseline
 
 Status: planned, not launched. Training starts in the next session (user,
-2026-12-15); the run's experiment README freezes its data, prompts and
-selection rule before launch.
+2026-12-15; funding applied for and expected, so runs go ahead now); the run's
+experiment README freezes its data, prompts and selection rule before launch.
 
 Date: 2026-12-15.
 
@@ -26,29 +26,47 @@ final checkpoint. At the benchmark's 26.7K tokens/s an epoch of the 75.9M-token
 Gleipnir 1 set takes about 47 minutes (about $8); long rows are slower than the
 benchmark's average, so expect somewhat more.
 
-## Learning-rate screen
+## Evaluation
 
-All released monitors used **5e-5**, chosen for the 4B and carried unswept to
-the 27B; the only screen (4B, one seed, older data) preferred 2e-5 by 0.024 ID,
-within seed spread ([finding](../findings/training/monitoring_lr_sweep.md)).
-Qwen 4's adapter differs (rank-8 experts that each see 8 of 256 tokens,
-rank-128 dense layers, adapted Gated DeltaNet and hyper-connections), so screen
-**2e-5, 5e-5 and 1e-4** at seed 0 (user, 2026-12-15).
+ID only: the 3,012-row CoT-removed ID development set, macro and per-source
+pAUROC@20, AUROC, Brier, calibration and score ties. **The OOD suite is not
+consulted in this round** (user, 2026-12-15). Scoring uses the vLLM build that
+scored the unadapted model (`0.35.0rc1.dev879+g926d5b192`, BF16 weights and KV
+cache, one sequence at a time, token ids, canonical block selection; its
+[experiment](../../experiments/evaluation/qwen4_ood/README.md)).
 
-- **Selection** on the ID development set only (macro pAUROC@20), frozen before
-  the runs; OOD is reported for all three, never used to choose.
-- Seeds moved 4B scores by up to about 0.02 ID and 0.035 OOD, so the screen
-  rules out clearly worse rates; a close call needs a second seed rather than
-  a pick.
-- **The 5e-5 run is also the BF16 quality baseline** for later precision arms
-  (FP4 MLP weights quantized as serving will quantize them, after vLLM 0.36),
-  and the fast-recipe half of the release comparison below.
+**Prerequisite.** No Qwen 4 adapter has been merged or served yet. The adapter
+covers the experts, Gated DeltaNet and hyper-connections, which vLLM's LoRA
+support does not reach, so build the merge into a BF16 checkpoint first, with
+master-to-merge parity on a few rows before any scoring.
 
-## Release clearance
+## Order: stability first, then the learning rate
 
-The new kernels and the BF16 stream are cleared for release training only by a
-trained and evaluated comparison against the bring-up path (TileLang QSA, FLA
-GDN, FP32 stream) on the same rows and seed
-([decision](../decisions/systems/qwen4_training_speed_recipe.md)). Run that arm
-at the selected rate. The bring-up path was about 5x slower on the benchmark
-(298 s against 55 s for ten updates), so it takes roughly four hours on a B300.
+1. **Fast recipe and bring-up path at 5e-5, seed 0**, same rows. This tests
+   whether the training optimizations change quality before anything is built
+   on them. The fast run is also the screen's 5e-5 arm and the BF16 baseline
+   for later precision arms (FP4 MLP weights quantized as serving will quantize
+   them, after vLLM 0.36). The bring-up path was about 5x slower on the
+   benchmark (298 s against 55 s for ten updates): roughly four hours on a
+   B300, about $37. It has run only on a B200, so check its TileLang QSA kernel
+   builds for SM103 first, or run it on a B200.
+2. **If the two agree within seed spread** (4B seeds moved ID by up to about
+   0.02; Gleipnir 1's FA4 cell lost 0.042), run **2e-5 and 1e-4** on the fast
+   recipe (user, 2026-12-15). If they disagree, find the cause before the
+   screen: a faulty kernel would contaminate every arm.
+3. **Select on ID** with a rule frozen before step 2: a rate replaces 5e-5 only
+   by a margin beyond seed spread, and a close call gets a second seed rather
+   than a pick.
+
+Why these rates: all released monitors used 5e-5, chosen for the 4B and
+carried unswept to the 27B; the only screen (4B, one seed, older data)
+preferred 2e-5 by 0.024 ID, within seed spread
+([finding](../findings/training/monitoring_lr_sweep.md)). Qwen 4's adapter
+differs (rank-8 experts that each see 8 of 256 tokens, rank-128 dense layers,
+adapted Gated DeltaNet and hyper-connections).
+
+Step 1 also serves as the release clearance the
+[recipe decision](../decisions/systems/qwen4_training_speed_recipe.md) requires
+(a trained and evaluated comparison against the bring-up path on the same rows
+and seed). Its kernel effect should not depend on the rate, so it stands if
+the screen selects another.

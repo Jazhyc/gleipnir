@@ -133,7 +133,8 @@ them.
   ([decision](decisions/systems/qwen4_training_speed_recipe.md)), and release
   training waits on one evaluated comparison against the bring-up path.
   Speed work has stopped (user, 2026-12-15); next is monitor training on B300s,
-  starting with an LR screen ([plan](plans/gleipnir2_training.md)).
+  first checking the optimized recipe against the bring-up path, then an LR
+  screen, evaluated on ID only ([plan](plans/gleipnir2_training.md)).
   Further levers: [notes](plans/qwen4_training_optimization.md).
 - **H100 serving:** the fast stack (FP8 projections, lean GDN, Gigatoken,
   graphs) serves both models 1.38–1.46× faster than stock vLLM on a Lambda
