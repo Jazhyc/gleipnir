@@ -846,4 +846,9 @@ UTC. At the user's instruction `b2h9j70ehcrazz` was then terminated at 18:58
 UTC (`podTerminate`; `myself.pods` then listed only `yi3tphrlsxvub8`) after its
 results, logs, stall evidence and compiler caches
 (`research/gleipnir/.runpod/caches/qwen4-train-b200-kernels-2026-12-15-r4.tar.zst`,
-sha256 `7c86229f…`) were copied to the box and checked by checksum; about $90.
+sha256 `7c86229f…`) were copied to the box and checked by checksum; about $90. The B300
+`yi3tphrlsxvub8` was terminated at the user's instruction at 22:46 UTC
+(`podTerminate`; `myself.pods` then empty) after its results, logs, compiler
+caches (`research/gleipnir/.runpod/caches/qwen4-train-b300-kernels-2026-12-15-r4.tar.zst`,
+sha256 `dbf9bdc2…`, with the QuACK B300 tuning file) were copied to the box and
+checked by checksum; about $38. No Pod remains.

@@ -124,9 +124,11 @@ them.
   ([finding](findings/systems/qwen4_b200_training_bringup.md)). A first
   profiling round on 2026-12-14 cut that to 17.2 s
   ([finding](findings/systems/qwen4_b200_training_speed.md)) and two more on
-  2026-12-15 to 7.5 s, about 14% MFU (round 4 adds a query-blocked QSA
-  kernel for long rows, `fa4_qblock`: about 5% shorter ten-update runs)
-  ([finding](findings/systems/qwen4_b200_training_speed_rounds2_3.md)); new
+  2026-12-15 to 7.5 s, about 14% MFU
+  ([finding](findings/systems/qwen4_b200_training_speed_rounds2_3.md)), and a
+  fourth to 4.9 s on a B300 (19% faster than a B200 at 3% more per hour; about
+  21% MFU) with fused hyper-connections, QuACK expert GEMMs and a
+  query-blocked QSA kernel ([finding](findings/systems/qwen4_training_speed_round4.md)); new
   runs use a BF16 residual stream (user decision) and the speed options
   ([decision](decisions/systems/qwen4_training_speed_recipe.md)), and release
   training waits on one evaluated comparison against the bring-up path.

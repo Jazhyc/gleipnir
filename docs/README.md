@@ -216,6 +216,7 @@ Decisions:
 
 Findings:
 
+- [Qwen 4 training speed, round 4: B300 and fused kernels](findings/systems/qwen4_training_speed_round4.md) (2026-12-15): ten updates 74.8 -> 55.4 s; B300 19% faster than B200; fused hyper-connections, QuACK expert GEMMs, query-blocked QSA; about 21% MFU.
 - [Qwen4-35B-A3B LoRA training: 3× faster again on one B200](findings/systems/qwen4_b200_training_speed_rounds2_3.md) (2026-12-15): rounds 2 and 3, 238 → 79 s for ten updates (7.5 s per update, about 14% MFU); FA4 QSA, cuDNN GDN, concatenated expert LoRA, the host n-gram table and stored layers; the expert grouped GEMMs (30–50% of peak) and hyper-connections lead what is left; repeats vary by up to 8 s.
 - [Qwen4-35B-A3B LoRA training 41% faster on one B200](findings/systems/qwen4_b200_training_speed.md) (2026-12-14): 298 → 177 s for ten updates, 160 → 142 GiB; a third of the time had been copies and casts around the experts; Flex beats TileLang on short-row packs, not long rows; the BF16 stream shifts the losses reproducibly.
 - [Qwen4-35B-A3B packed LoRA training on one B200](findings/systems/qwen4_b200_training_bringup.md) (2026-12-13): about 30 s per 132K-token update; ART TileLang QSA kept (−13%), FlashQLA and activation-side expert LoRA not; BF16 MoE parity unachievable, canaries waived by the user on ten-update losses.
