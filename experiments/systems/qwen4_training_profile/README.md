@@ -345,3 +345,24 @@ the device limit; the kernel keeps them in a grow-only workspace. The
 diagnosis used the `stack_sampler` patch (main-thread stacks every 20 ms;
 the containers refuse ptrace, so py-spy cannot attach). Stalls of a few
 seconds remain in both arms (`r14b2` update 5: 13.9 s against about 10).
+
+**The remaining stalls are GPU-driver lock waits (Pod `b2h9j70ehcrazz`,
+driver 595.112.07; `round4/stalls/`).** About half the ten-update runs lose
+4-15 s to a few slow packs, at random places. Ruled out per pack: the CUDA
+allocator (no retries, frees or allocations), CPU-quota throttling (0
+events), page faults, host compaction (counters unchanged), Python GC,
+compiles, lazy module loading (`CUDA_MODULE_LOADING=EAGER` was worse:
+95 s), Inductor's compile workers (`TORCHINDUCTOR_COMPILE_THREADS=1`:
+unchanged) and the stack sampler itself; thermal slowdown reads 0 and the
+power cap keeps the clock at or above 1,620 MHz. In a stalled pack the
+process is off the CPU (5.7 s wall, 1.5 s CPU) holding the GIL inside a
+kernel launch. `nvidia-smi`, sampled alongside, freezes for 4.0-4.4 s (or
+twice that) at the same moments, waiting in `os_acquire_rwlock_write`, the
+driver's resource-manager lock, which all 8 GPUs of the host share; our
+own threads queue on it then too (model loading, Adam, grouped GEMMs,
+LoRA backward). The freezes come continuously while a training process
+loads the model and in pairs about every 60 s while it trains, and not at
+all over about 14 minutes of idle, plain-GEMM, pinned-host-table and
+resident-worker loops. The lock holder is not visible from the container
+(`dmesg` and ptrace refused). A clean run here takes 72.8-73.8 s; compare
+options with paired worker timing or repeated runs.

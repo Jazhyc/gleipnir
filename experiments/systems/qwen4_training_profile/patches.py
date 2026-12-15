@@ -388,9 +388,50 @@ def install_stack_sampler() -> Callable[[], None]:
     syncs: list[float] = []
     original_sync = torch.cuda.synchronize
 
+    sync_stats: list[list[float]] = []
+    keys = (
+        "num_alloc_retries",
+        "num_device_alloc",
+        "num_device_free",
+        "num_sync_all_streams",
+    )
+    host_keys = (
+        "nr_throttled",
+        "throttled_ms",
+        "majflt",
+        "minflt",
+        "nonvoluntary_ctxt_switches",
+        "voluntary_ctxt_switches",
+    )
+
+    def host_counters() -> list[int]:
+        out = {}
+        try:
+            for line in open("/sys/fs/cgroup/cpu.stat"):
+                k, v = line.split()
+                if k == "nr_throttled":
+                    out[k] = int(v)
+                elif k == "throttled_usec":
+                    out["throttled_ms"] = int(v) // 1000
+        except OSError:
+            pass
+        fields = open("/proc/self/stat").read().rsplit(")", 1)[1].split()
+        out["minflt"], out["majflt"] = int(fields[7]), int(fields[9])
+        for line in open("/proc/self/status"):
+            if line.startswith(("voluntary_ctxt", "nonvoluntary_ctxt")):
+                k, v = line.split(":")
+                out[k] = int(v)
+        return [out.get(k, -1) for k in host_keys]
+
     def synchronize(*args, **kwargs):
         out = original_sync(*args, **kwargs)
         syncs.append(time.time() - started)
+        stats = torch.cuda.memory_stats()
+        sync_stats.append(
+            [round(time.process_time(), 3)]
+            + [int(stats.get(k, 0)) for k in keys]
+            + host_counters()
+        )
         return out
 
     torch.cuda.synchronize = synchronize
@@ -410,16 +451,28 @@ def install_stack_sampler() -> Callable[[], None]:
             frame = frame.f_back
         return tuple(out)
 
+    names: dict[int, str] = {}
+
     def run() -> None:
+        me = threading.get_ident()
         while not stop.wait(0.02):
-            frame = sys._current_frames().get(main)
-            if frame is None:
-                continue
-            stack = describe(frame, 24)
             now = time.time() - started
-            stacks[stack[:14]] += 1
-            timeline[int(now)][" < ".join(stack[:4])] += 1
-            samples.append((round(now, 3), stack_ids.setdefault(stack, len(stack_ids))))
+            frames = sys._current_frames()
+            if len(names) != len(frames):
+                names.update({t.ident: t.name for t in threading.enumerate()})
+            for ident, frame in frames.items():
+                if ident == me:
+                    continue
+                # The backward runs on PyTorch's autograd thread (custom
+                # Functions' backward and checkpoint recomputes included).
+                name = "main" if ident == main else names.get(ident, str(ident))
+                stack = (f"[{name}]",) + describe(frame, 24)
+                if ident == main:
+                    stacks[stack[1:15]] += 1
+                    timeline[int(now)][" < ".join(stack[1:5])] += 1
+                samples.append(
+                    (round(now, 3), stack_ids.setdefault(stack, len(stack_ids)))
+                )
 
     thread = threading.Thread(target=run, name="stack-sampler", daemon=True)
     thread.start()
@@ -428,12 +481,15 @@ def install_stack_sampler() -> Callable[[], None]:
         stop.set()
         torch.cuda.synchronize = original_sync
         data = {
+            "started_epoch": started,
             "interval_s": 0.02,
             "samples": samples,
             "stacks": [
                 list(st) for st, _ in sorted(stack_ids.items(), key=lambda kv: kv[1])
             ],
             "syncs": [round(t, 4) for t in syncs],
+            "sync_stats_keys": ["process_cpu_s", *keys, *host_keys],
+            "sync_stats": sync_stats,
             "top_stacks": [[n, list(st)] for st, n in stacks.most_common(60)],
             "timeline": {
                 str(sec): c.most_common(3) for sec, c in sorted(timeline.items())
