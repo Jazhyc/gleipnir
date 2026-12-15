@@ -123,8 +123,10 @@ them.
   at about 30 s per 132K-token update with ART's TileLang QSA kernel
   ([finding](findings/systems/qwen4_b200_training_bringup.md)). A first
   profiling round on 2026-12-14 cut that to 17.2 s
-  ([finding](findings/systems/qwen4_b200_training_speed.md)); new runs use a
-  BF16 residual stream (user decision) and the speed options
+  ([finding](findings/systems/qwen4_b200_training_speed.md)) and two more on
+  2026-12-15 to 7.5 s, about 14% MFU
+  ([finding](findings/systems/qwen4_b200_training_speed_rounds2_3.md)); new
+  runs use a BF16 residual stream (user decision) and the speed options
   ([decision](decisions/systems/qwen4_training_speed_recipe.md)), and release
   training waits on one evaluated comparison against the bring-up path.
   Further levers: [notes](plans/qwen4_training_optimization.md).

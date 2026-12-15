@@ -1,9 +1,10 @@
 # Qwen4-35B-A3B training: profile and speed-up
 
-Status: completed (2026-12-14). One Runpod B200 (user authorization
-2026-12-14: profile the Qwen 4 training loop, then cut end-to-end training
-time, testing each kernel or component change in isolation before a ten-update
-run; autonomous). Plan and levers:
+Status: completed (round 1 2026-12-14; rounds 2 and 3 2026-12-15). One
+Runpod B200 per round (user authorization 2026-12-14: profile the Qwen 4
+training loop, then cut end-to-end training time, testing each kernel or
+component change in isolation before a ten-update run; autonomous; extended
+that evening by eight hours with a 30% MFU goal). Plan and levers:
 [optimization notes](../../../docs/plans/qwen4_training_optimization.md).
 
 ## Question
@@ -152,3 +153,114 @@ Next levers: the remaining copies (LoRA input casts, FP32 master
 reads), FLA's Gated DeltaNet, launch overhead on packs of short rows, and the
 n-gram table and last-layer trim from the
 [plan](../../../docs/plans/qwen4_training_optimization.md).
+
+## Rounds 2 and 3
+
+Pod `p8z1ecn1zgpuop` (B200, US-NE-1, image `gleipnir-serve:1.3` with the
+lock's train stack: torch 2.14.1+cu130, Transformers 5.27.1, flash-attn-4
+4.0.0b43, cuDNN frontend 1.35.1), 2026-12-14 20:05 to 2026-12-15 UTC, under the
+same authorization, rows, method and keep rule. Receipts:
+`results/qwen4_training_profile/{round2,round3}/` and `runs/r2*`, `runs/r3*`.
+The round-1 recipe ran slower on this Pod (`r2base10`, 21.6 s per steady
+update against 17.2 s), so the comparisons below stay within it.
+
+**Kept**, each checked in isolation first (error against an FP32 or FP64
+reference of the same computation; timings at 16K tokens unless named):
+
+| Option | Change | Isolated check |
+| --- | --- | --- |
+| `dense_lora: fused` | one autograd function per PEFT `Linear` on BF16 activations (BF16 copies of the FP32 masters, split-K weight gradients) | output and input-gradient error at or below PEFT's on every projection |
+| `gated_norm: compiled` | Gated DeltaNet's output norm compiled | error 1.7e-3 vs eager 2.8e-3; 2.24 → 1.22 ms fwd+bwd |
+| `qsa_attention_backend: fa4` | QSA on FlashAttention 4 with a bit-packed selection mask, adapted from NeMo AutoModel's `fa4_qsa`; the mask built with one atomic OR per selected key | out 1.8e-3, dq 6.3e-3 (Flex 1.7e-3, 6.0e-3); 18.6 → 8.7 ms fwd+bwd; mask 3.9 → 0.17 ms |
+| `gated_delta_kernel: cudnn` | cuDNN's Gated DeltaNet forward and backward (varlen) through its FLA shim | errors at or below FLA's; 5.1 → 2.9 ms, 29K row 10.6 → 3.7 ms |
+| `expert_lora_application: fused_concat` | the rank-8 expert LoRA folded into the frozen experts' GEMMs by concatenation along K | out 3.8e-3 vs 4.8e-3 (`fused_activations`); 5.6 → 4.6 ms fwd+bwd per layer |
+| `stored_layers: true` | before each pack, keep the activations of as many layers as predicted memory allows ([`qwen4_memory.py`](../../../src/gleipnir/training/backends/qwen4_memory.py)); stored layers' experts save a quarter of their activations | the same step as full checkpointing (CPU test); about 9 ms saved per stored layer |
+| `ngram_table: host` | the 38 GiB n-gram table in pinned host memory; a GPU kernel gathers the rows a pack needs | exact; 46.5 → 2.0 ms (Transformers' host path synchronizes) |
+| exact top-k set (fused indexer, FA4 only) | per query, the budget-th largest score found bit by bit inside its valid group range, ties to the earliest group; returns the stable sort's set in index order, which is all FA4's bit table needs | equal sets on every packing pattern tried; selection 5.0 → 1.3–2.1 ms per QSA layer |
+| `gated_delta_conv: split` | Dao's causal convolution per query, key and value slice: contiguous outputs for the GDN kernel (no copies), slice gradients written into one buffer (no `cat`) | outputs and all gradients bit-identical; a GDN layer 8.9 → 7.0 ms fwd+bwd |
+| packed-start scan over `[B, T]`; readout rows padded to 64 | Transformers' `[B, T, 1]` `cummax` ran the outer-dimension scan; cuBLAS ran the head's 14-row input-gradient GEMM slowly | exact; about 1 ms and 5.3 ms per pack |
+| `rms_norm: compiled`, `rotary: compiled` | the remaining eager norms (QSA, indexer, per-layer embedding) and rotary embedding | norm error equal to eager; rotary closer to FP64 (9.3e-4 vs 1.2e-3); pack 0.738 → 0.674 s |
+
+**Not kept:** FlashQLA for Gated DeltaNet (`r2qlaw` 149.9 s against 148.7 s;
+its TileLang kernels compile per pack length); quack's grouped GEMMs (no
+faster than torch's); a fused router kernel (1.82 vs 1.77 ms); apache-tvm-ffi
+0.1.16 (cuDNN's C++ launcher falls back to Python on 0.1.11 and 0.1.16 alike,
+and the version change voids cuDNN's compiled-plan cache);
+`hyper_connections: autotuned` (`r3hat`, 88 s of compile in update 1, steady
+9.1 s); two fused hyper-connection read kernels (products inside Triton: 3.1 ms
+fwd+bwd; cuBLAS products with fused elementwise kernels: about 1.25 ms of GPU
+time; Inductor's compiled read takes 0.94 ms and is close to memory-bound);
+checkpointing the two hyper-connection reads in stored layers (−32 KB per
+token per layer, 20 instead of 16 layers stored on the longest row, no faster).
+
+**Ten-update runs** (train runtime; steady = the trainer's mean of updates 3–10; losses are
+the trainer's means over updates 1–5 and 6–10; `w` = repeat with warm caches):
+
+| Run | Options (each adds to the row above unless noted) | Runtime | Steady s/update | Losses | Peak GiB |
+| --- | --- | --- | --- | --- | --- |
+| `r2base10` | round 1's selection (`lib10`) | 238.3 s | 21.60 | 0.293, 0.261 | 132.1 |
+| `r2fast10w` | `dense_lora: fused`, `gated_norm: compiled` | 148.7 s | 14.55 | 0.293, 0.276 | 131.7 |
+| `r2qlaw` | FlashQLA GDN instead (not kept) | 149.9 s | 15.73 | 0.295, 0.280 | — |
+| `r2fa4w` | `qsa_attention_backend: fa4` | 117.6 s | 11.46 | 0.297, 0.258 | 132.2 |
+| `r3gdnw` | `gated_delta_kernel: cudnn` | 109.1 s | 10.01 | 0.296, 0.280 | 132.2 |
+| `r3cat` | `expert_lora_application: fused_concat` | 101.7 s | 9.82 | 0.317, 0.273 | 132.4 |
+| `r3all3` | + stored layers, n-gram table on Transformers' host path | 142.8 s | 8.95 | 0.304, 0.278 | 130.6 |
+| `r3h` | `ngram_table: host`, `stored_layers: true` | 80.9 s | 7.82 | 0.298, 0.266 | 162.1 |
+| `r3hw` | repeat | 84.0 s | 8.18 | 0.295, 0.283 | 162.1 |
+| `r3hat` | `hyper_connections: autotuned` (not kept) | 174.8 s | 9.11 | 0.300, 0.264 | — |
+| `r3k` | exact top-k set, 2D scan, padded readout | 79.5 s | 7.71 | 0.311, 0.263 | 162.1 |
+| `r3kw` | repeat | 78.4 s | 7.38 | 0.297, 0.262 | 162.1 |
+| `r3n`, `r3nw` | `rms_norm`, `rotary: compiled` (not kept) | 79.3, 79.4 s | 7.69, 7.30 | 0.286–0.290, 0.272–0.277 | — |
+| `r3o`, `r3ow` | `stored_layers.reserve_gib: 5` (not kept) | 84.1, 75.6 s | 7.72, 7.22 | 0.302–0.303, 0.268–0.271 | — |
+| `r3kx1`, `r3kx2` | repeats of `r3k`, alternating with the next row | 82.7, 77.7 s | 7.86, 7.27 | 0.297–0.305, 0.261–0.269 | — |
+| `r3p`, `r3pw2`, `r3px1`, `r3px2` | `gated_delta_conv: split` | 81.5, 77.2, 79.6, 79.4 s | 7.71, 7.29, 7.53, 7.40 | 0.298–0.304, 0.262–0.269 | 162.1 |
+
+Over four repeats each, the split convolution's runs average 79.4 s against
+79.6 s and its packs 73.2 s against 74.6 s (−1.9%; the packs' own time, from
+the microbatching records). It is bit-identical to Transformers' forward
+(`round3/split_conv_check.json`: outputs and every gradient equal; a GDN layer
+8.9 → 7.0 ms forward and backward), so it is kept on the lower mean runtime.
+The selected recipe (round-3 options plus `gated_delta_conv: split`) runs ten
+updates in 79 s, 7.5 s per steady update, about 14% MFU at 6 × 3B active
+parameters per token.
+
+`r3m`/`r3mw` (91.6, 88.8 s; not in the table) ran the compiled norms before
+they were split into two functions: one function served every norm call site,
+hit Dynamo's recompile limit and fell back to eager. Off-pack stalls of 1–4 s
+(update time beyond the packs' own time, with no OOM or retry recorded) appear
+in several arms (`r3o`, `r3p`), so single repeats now vary by up to 8 s
+(`r3o` 84.1 s, `r3ow` 75.6 s), more than the 1–2% effects left to test; a
+`du` and archive listing on the Pod during `r3pw` (139 s) slowed its kernel
+loading, and that run was repeated as `r3pw2`.
+
+**Losses.** Updates 1–5 sit at 0.286–0.317 and 6–10 at 0.258–0.283 across
+rounds 2 and 3, against 0.304–0.307 and 0.262–0.274 for round 1's BF16-stream
+runs. Repeats of identical code differ by up to 0.014 (first half, `r3k` and
+`r3kw`) and 0.017 (second half, `r3h` and `r3hw`), so the band cannot separate
+changes of that size. Round 2's three FA4 runs had the lowest second halves
+(0.256–0.259); round 3's FA4 runs spread over 0.257–0.283, so FA4 shows no
+consistent shift in this benchmark. FA4 QSA, cuDNN GDN and the BF16 stream
+still need the trained-and-evaluated comparison above before a release run.
+
+**Where a 16K pack's 0.70 s goes now** (`round3/r3k_16k.*`; all 40 layers
+stored, 15,920 launches, 0.727 s wall): dense GEMMs 0.17 s (about 78% of BF16
+peak), the expert grouped GEMMs 0.14 s (30–50%: torch's CUTLASS grouped kernel
+reaches 31–52% on these shapes even with uniform routing), the four-stream
+hyper-connections about 0.10 s (Inductor's compiled read is close to
+memory-bound), copies and casts 0.11 s, the experts' Triton gather, gate and
+combine kernels about 0.05 s, GDN and its convolution 0.05 s, FA4 0.03 s, the
+router's top-k 0.014 s. Rows longer than 16K tokens are 54% of the benchmark's
+tokens and keep only 16–26 layers' activations; a stored layer keeps about
+165 KB per token, a third of it the two hyper-connection reads' input and
+normalized copy.
+
+**Next levers:** MXFP8 for the expert and dense GEMMs as an option with its
+own quality check (torch 2.14's rowwise FP8 grouped GEMM has no SM100 kernel;
+its MXFP8 grouped GEMM needs per-group 128-row scale layouts, which torchao's
+MXFP8 MoE training path builds; torchao is not in the lock); a faster BF16
+grouped GEMM; the expert LoRA's rank-8 products (13 ms per pack as N=8 grouped
+GEMMs, a few ms as dense ones over all experts); and activation memory per
+stored layer for long rows. Comparisons of 1–2% effects need three or more
+repeats per arm. Arm launchers and the comparison helpers are with the
+logs on the box (`logs/runpod/qwen4_training_profile/arm_scripts/`); compiler
+caches for this stack are `.runpod/caches/qwen4-train-b200-kernels-2026-12-15.tar.zst`.

@@ -1,11 +1,12 @@
 # Qwen4-35B-A3B training: profiling and optimization notes
 
-Status: in progress. The first round ran on 2026-12-14 and cut an update from
-30.0 to 17.2 s ([finding](../findings/systems/qwen4_b200_training_speed.md)):
-levers 3 and 4 below are done (compiled hyper-connections; a fused expert
-LoRA function rather than SonicMoE, since the grouped GEMMs were 1 ms of a
-3.7 s pack), and QSA got FlexAttention instead of FA4. Levers 1, 2, 5 and 6
-remain.
+Status: in progress. Round 1 (2026-12-14) cut an update from 30.0 to 17.2 s
+([finding](../findings/systems/qwen4_b200_training_speed.md)); rounds 2 and 3
+(2026-12-15) to 7.5 s, about 14% MFU
+([finding](../findings/systems/qwen4_b200_training_speed_rounds2_3.md)).
+Levers 1 (n-gram table in host memory), 3, 4 (concatenated expert LoRA rather
+than SonicMoE) and 5 (FA4 QSA) are done; FP8 GEMM inputs (lever 6, now as
+compute rather than memory) and a faster grouped GEMM lead what is left.
 Date: 2026-12-13.
 
 ## Why optimize now

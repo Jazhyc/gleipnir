@@ -802,4 +802,18 @@ checks and eight ten-update runs through 19:05; compiler caches archived to
 `research/gleipnir/.runpod/caches/qwen4-train-b200-kernels-2026-12-14.tar.zst`;
 terminated at 19:21 (`podTerminate`; `myself.pods` empty) after a dry-run
 rsync confirmed receipts, logs and final adapters were collected; about $24.
-No Pod remains.
+
+Rounds 2 and 3 of the same profile (same authorization, extended that evening
+by eight hours): `p8z1ecn1zgpuop` (`gleipnir-qwen4-train-opt2`, US-NE-1, image
+`1.3`, machine `xqngmgt06h2d`, 41 vCPU, 431 GB RAM, no volume, $8.99/hour,
+snapshot `.runpod/qwen4-opt2.json`). Created at 20:05 UTC on 2026-12-14 and
+started warm from round 1's kernel archive; resident profiling workers,
+isolated kernel checks and 35 ten-update runs through 04:04 on 2026-12-15;
+compiler caches archived to
+`research/gleipnir/.runpod/caches/qwen4-train-b200-kernels-2026-12-15.tar.zst`;
+receipts, logs, arm launchers and the final adapters of `r3kw` and `r3px2`
+copied to the box and checked by checksum (other runs' ten-update adapters
+were not kept); terminated at 04:20 (`podTerminate`; `myself.pods` empty),
+about two hours inside the authorized window, when the levers left needed a
+quality check or more repeats than the window allowed; about $74. No Pod
+remains.

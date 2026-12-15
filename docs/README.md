@@ -198,7 +198,7 @@ Findings:
 
 Decisions:
 
-- [Qwen4-35B-A3B training: BF16 residual stream and the speed options](decisions/systems/qwen4_training_speed_recipe.md) (2026-12-14): user selection of a BF16 stream (autocast had made it FP32) plus compiled hyper-connections, a fused indexer, fused expert LoRA and Flex/TileLang QSA for new runs; 17.2 s per update; release training waits on an evaluated comparison.
+- [Qwen4-35B-A3B training: BF16 residual stream and the speed options](decisions/systems/qwen4_training_speed_recipe.md) (2026-12-15): user selection of a BF16 stream (autocast had made it FP32) plus FA4 QSA, cuDNN GDN with a split convolution, concatenated expert LoRA, fused dense LoRA, compiled hyper-connections and norms, the fused indexer, the host n-gram table and stored layers for new runs; 7.5 s per update (about 14% MFU); release training waits on an evaluated comparison.
 - [Qwen3.8-27B B200 training default](decisions/systems/qwen38_27b_b200_training_default.md) (2026-10-17): BF16/SDPA with trim and 12 stored attention layers, 25.0 s per benchmark update (−10.1%).
 - [Native FP4 MLP B200 training default](decisions/systems/b200_native_fp4_training_recipe.md) (2026-10-16) *(superseded)*: Superseded as the default on 2026-10-16 by BF16/SDPA; the profile below remains available as `qwen35_4b_b200_fp4_mlp`.
 - [BF16/SDPA B200 training default](decisions/systems/b200_bf16_sdpa_training_default.md) (2026-10-16): replaces the FP4/FA4 default after the teacher precision factorial.
@@ -216,6 +216,7 @@ Decisions:
 
 Findings:
 
+- [Qwen4-35B-A3B LoRA training: 3× faster again on one B200](findings/systems/qwen4_b200_training_speed_rounds2_3.md) (2026-12-15): rounds 2 and 3, 238 → 79 s for ten updates (7.5 s per update, about 14% MFU); FA4 QSA, cuDNN GDN, concatenated expert LoRA, the host n-gram table and stored layers; the expert grouped GEMMs (30–50% of peak) and hyper-connections lead what is left; repeats vary by up to 8 s.
 - [Qwen4-35B-A3B LoRA training 41% faster on one B200](findings/systems/qwen4_b200_training_speed.md) (2026-12-14): 298 → 177 s for ten updates, 160 → 142 GiB; a third of the time had been copies and casts around the experts; Flex beats TileLang on short-row packs, not long rows; the BF16 stream shifts the losses reproducibly.
 - [Qwen4-35B-A3B packed LoRA training on one B200](findings/systems/qwen4_b200_training_bringup.md) (2026-12-13): about 30 s per 132K-token update; ART TileLang QSA kept (−13%), FlashQLA and activation-side expert LoRA not; BF16 MoE parity unachievable, canaries waived by the user on ten-update losses.
 - [Direct FROST bindings in FP4 LoRA training](findings/systems/b200_frost_training.md) (2026-10-07): 2026-10-07.
