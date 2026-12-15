@@ -24,6 +24,7 @@ from __future__ import annotations
 import math
 
 import torch
+import torch.nn.functional as F
 
 try:
     import triton
@@ -151,3 +152,158 @@ def select_topk_indices(scores: torch.Tensor, budget: int) -> torch.Tensor:
     _, indices = keys.topk(k, dim=-1, sorted=True)
     top_scores = scores.gather(-1, indices)
     return indices.masked_fill(top_scores == float("-inf"), -1)
+
+
+if triton is not None:
+
+    @triton.jit
+    def _topk_keys(scores, offs, hi):
+        value = tl.load(scores + offs, mask=offs < hi, other=float("-inf")) + 0.0
+        bits = value.to(tl.int32, bitcast=True)
+        # Order-preserving map of FP32 to unsigned (-0.0 was made +0.0, as
+        # the stable sort ties them); lanes past the range below every score.
+        key = tl.where(bits < 0, ~bits, bits | -0x80000000).to(tl.uint32, bitcast=True)
+        return value, tl.where(offs < hi, key, 0)
+
+    @triton.jit
+    def _topk_set_kernel(scores, lo_ptr, hi_ptr, out, count, k, BLOCK: tl.constexpr):
+        row = tl.program_id(0).to(tl.int64)
+        lo = tl.maximum(tl.load(lo_ptr + row), 0)
+        hi = tl.minimum(tl.load(hi_ptr + row), count)
+        base = scores + row * count
+        dest = out + row * k
+        lanes = tl.arange(0, BLOCK)
+        if hi - lo <= k:
+            for start in range(lo, hi, BLOCK):
+                offs = start + lanes
+                value, _ = _topk_keys(base, offs, hi)
+                index = tl.where(value == float("-inf"), -1, offs).to(tl.int64)
+                tl.store(dest + offs - lo, index, mask=offs < hi)
+        else:
+            # The k-th largest key in the range, one bit at a time from the top.
+            threshold = tl.zeros((), dtype=tl.uint32)
+            for b in tl.static_range(31, -1, -1):
+                candidate = threshold | (tl.full((), 1, tl.uint32) << b)
+                above = 0
+                for start in range(lo, hi, BLOCK):
+                    _, key = _topk_keys(base, start + lanes, hi)
+                    above += tl.sum((key >= candidate).to(tl.int32), axis=0)
+                threshold = tl.where(above >= k, candidate, threshold)
+            greater_total = 0
+            for start in range(lo, hi, BLOCK):
+                _, key = _topk_keys(base, start + lanes, hi)
+                greater_total += tl.sum((key > threshold).to(tl.int32), axis=0)
+            need = k - greater_total
+            written = 0
+            ties = 0
+            for start in range(lo, hi, BLOCK):
+                offs = start + lanes
+                value, key = _topk_keys(base, offs, hi)
+                equal = key == threshold
+                rank = ties + tl.cumsum(equal.to(tl.int32), axis=0)
+                # Ties to the earliest index, as the stable sort.
+                chosen = (key > threshold) | (equal & (rank <= need))
+                position = written + tl.cumsum(chosen.to(tl.int32), axis=0) - 1
+                index = tl.where(value == float("-inf"), -1, offs).to(tl.int64)
+                tl.store(dest + position, index, mask=chosen)
+                written += tl.sum(chosen.to(tl.int32), axis=0)
+                ties += tl.sum(equal.to(tl.int32), axis=0)
+
+
+def select_topk_set(
+    scores: torch.Tensor,
+    budget: int,
+    lo: torch.Tensor | None = None,
+    hi: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """The set :func:`select_topk_indices` selects, in index order instead of
+    score order (``-1`` entries last), for consumers that only need the set
+    (the FA4 path's bit table). Scores outside ``[lo, hi)`` (per row,
+    broadcast to ``scores.shape[:-1]``) count as ``-inf``. One program per row
+    finds the ``budget``-th largest score in its range bit by bit, then takes
+    ties by earliest index: no int64 keys, no sort and no work outside the
+    range."""
+    if scores.dtype is not torch.float32:
+        raise TypeError("exact top-k needs FP32 scores")
+    count = scores.shape[-1]
+    k = min(budget, count)
+    rows = scores.shape[:-1]
+    lo = torch.zeros((), dtype=torch.int64) if lo is None else lo
+    hi = torch.full((), count, dtype=torch.int64) if hi is None else hi
+    lo = lo.to(scores.device).expand(*rows, 1)[..., 0]
+    hi = hi.to(scores.device).expand(*rows, 1)[..., 0]
+    if triton is None or not scores.is_cuda:
+        candidates = torch.arange(count, device=scores.device)
+        outside = (candidates < lo[..., None]) | (candidates >= hi[..., None])
+        chosen = select_topk_indices(scores.masked_fill(outside, float("-inf")), k)
+        ordered = torch.where(chosen < 0, count, chosen).sort(-1).values
+        return torch.where(ordered < count, ordered, -1)
+    flat = scores.reshape(-1, count).contiguous()
+    out = torch.full((flat.shape[0], k), -1, dtype=torch.int64, device=scores.device)
+    if flat.shape[0]:
+        _topk_set_kernel[(flat.shape[0],)](
+            flat,
+            lo.reshape(-1).contiguous(),
+            hi.reshape(-1).contiguous(),
+            out,
+            count,
+            k,
+            BLOCK=1024,
+            num_warps=4,
+        )
+    return out.reshape(*rows, k)
+
+
+def select_compression_indices(
+    scores: torch.Tensor,
+    attention_mask: torch.Tensor,
+    budget: int,
+    group_size: int,
+    include_tail: bool = True,
+    ordered: bool = True,
+) -> torch.Tensor:
+    """Transformers 5.27's ``select_compression_indices`` (Apache 2.0) with the
+    packed-sequence starts scanned along a 2D view.
+
+    ``cummax`` over Transformers' ``[B, T, 1]`` view runs PyTorch's outer-
+    dimension scan, about 1 ms for 16K queries, once per QSA layer; the same
+    scan over ``[B, T]`` is the inner-dimension kernel. The selection calls
+    :func:`select_topk_indices` (exact, ties to the earliest group);
+    ``ordered=False`` returns the same set in index order
+    (:func:`select_topk_set`).
+    """
+    attention_mask = torch.atleast_2d(attention_mask)
+    counts = attention_mask[:, -(scores.shape[-2] + 1) :, None]
+    increments = counts.diff(dim=1)
+    query_counts = counts[:, 1:].masked_fill(increments == 0, 0)
+
+    starts = torch.where(increments > 1, query_counts - 1, 0)
+    sequence_starts = starts.squeeze(-1).cummax(dim=1)[0].unsqueeze(-1)
+    first_group = sequence_starts // group_size
+    complete_groups = query_counts // group_size
+
+    if ordered:
+        candidates = torch.arange(scores.shape[-1], device=scores.device)
+        invalid = (candidates < first_group) | (candidates >= complete_groups)
+        scores = scores.masked_fill(invalid, float("-inf"))
+        groups = select_topk_indices(scores, budget // group_size)
+    else:
+        groups = select_topk_set(
+            scores, budget // group_size, first_group, complete_groups
+        )
+    offsets = torch.arange(group_size, device=scores.device)
+    indices = (groups[..., None] * group_size + offsets).flatten(-2).clamp_min(-1)
+    if indices.shape[-1] < budget:
+        indices = F.pad(indices, (0, budget - indices.shape[-1]), value=-1)
+    if include_tail:
+        tail = complete_groups * group_size + offsets[:-1]
+        indices = torch.cat(
+            (indices, tail.masked_fill(tail >= query_counts, -1)), dim=-1
+        )
+    return (
+        torch.searchsorted(
+            attention_mask, indices.flatten(1), right=True, out_int32=True
+        ).reshape_as(indices)
+        - 1
+        + attention_mask[0, 0]
+    )

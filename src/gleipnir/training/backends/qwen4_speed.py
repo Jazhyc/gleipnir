@@ -37,7 +37,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from typing import Any
 
-HYPER_CONNECTIONS = frozenset({"eager", "compiled", "autotuned"})
+HYPER_CONNECTIONS = frozenset({"eager", "compiled"})
 QSA_INDEXERS = frozenset({"reference", "fused"})
 RESIDUAL_STREAM_DTYPES = frozenset({"autocast", "model_dtype"})
 DENSE_LORA = frozenset({"peft", "fused", "grouped"})
@@ -125,23 +125,18 @@ def hc_write(hyper, block_out, weights):
 
 
 @contextmanager
-def compiled_hyper_connections(
-    compile: bool = True, mode: str | None = None
-) -> Iterator[dict[str, Any]]:
+def compiled_hyper_connections(compile: bool = True) -> Iterator[dict[str, Any]]:
     """Replace the hyper-connection and decoder-layer forwards.
 
     Transformers checkpoints a decoder layer by wrapping its class's
     ``forward`` when the class is defined, so the replacement checkpoints the
-    same way. ``compile=False`` runs the same functions eagerly (tests);
-    ``mode`` is torch.compile's (``autotuned`` passes
-    ``max-autotune-no-cudagraphs``: Triton GEMM templates with the norm and
-    mix fused around them).
+    same way. ``compile=False`` runs the same functions eagerly (tests).
     """
     import torch
     from transformers.models.qwen4_moe import modeling_qwen4_moe as module
 
-    read = torch.compile(hc_read, mode=mode) if compile else hc_read
-    write = torch.compile(hc_write, mode=mode) if compile else hc_write
+    read = torch.compile(hc_read) if compile else hc_read
+    write = torch.compile(hc_write) if compile else hc_write
     residual = module.Qwen4MoeTextGatedResidual
     layer = module.Qwen4MoeTextDecoderLayer
     original_residual = residual.forward
@@ -211,9 +206,7 @@ def compiled_hyper_connections(
     residual.forward = residual_forward
     layer.forward = checkpointed_forward
     try:
-        yield {
-            "hyper_connections": (mode or "compiled") if compile else "functional_eager"
-        }
+        yield {"hyper_connections": "compiled" if compile else "functional_eager"}
     finally:
         residual.forward = original_residual
         layer.forward = original_layer
@@ -226,8 +219,12 @@ def _in_backward() -> bool:
 
 
 @contextmanager
-def fused_qsa_indexer() -> Iterator[dict[str, Any]]:
+def fused_qsa_indexer(ordered: bool = True) -> Iterator[dict[str, Any]]:
     """Fused FP32 indexer scores, exact top-k, and route replay.
+
+    ``ordered=False`` returns the same selected set in index order instead of
+    score order (:func:`~gleipnir.kernels.qwen4_indexer.select_topk_set`), for
+    an attention backend that only needs the set (FA4's bit table).
 
     Everything before the scores is Transformers' code. The indexer runs
     without autograd in both passes (its indices carry no gradient, and the
@@ -247,7 +244,7 @@ def fused_qsa_indexer() -> Iterator[dict[str, Any]]:
     original = cls.forward
     original_topk = module.select_topk_indices
     routes: dict[int, tuple[tuple, Any]] = {}
-    stats = {"computed": 0, "replayed": 0}
+    stats = {"computed": 0, "replayed": 0, "ordered": ordered}
 
     def compute(self, hidden_states, position_embeddings, attention_mask, **kwargs):
         batch_size, seq_length, _ = hidden_states.shape
@@ -288,8 +285,12 @@ def fused_qsa_indexer() -> Iterator[dict[str, Any]]:
             scores = qwen4_indexer.relu_head_sum_scores(q, k)
         else:
             scores = qwen4_indexer.reference_scores(q, k)
-        return module.select_compression_indices(
-            scores, attention_mask, self.token_budget, group_size=group_size, **kwargs
+        return qwen4_indexer.select_compression_indices(
+            scores,
+            attention_mask,
+            self.token_budget,
+            group_size=group_size,
+            ordered=ordered,
         )
 
     def forward(
@@ -467,14 +468,12 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
     with ExitStack() as stack:
         if receipt["hyper_connections"] == "compiled":
             stack.enter_context(compiled_hyper_connections())
-        elif receipt["hyper_connections"] == "autotuned":
-            stack.enter_context(
-                compiled_hyper_connections(mode="max-autotune-no-cudagraphs")
-            )
         if receipt["qsa_indexer"] == "fused":
-            receipt["qsa_indexer_stats"] = stack.enter_context(fused_qsa_indexer())[
-                "stats"
-            ]
+            # FA4 builds a bit table from the indices: only the set matters.
+            ordered = training.get("qsa_attention_backend") != "fa4"
+            receipt["qsa_indexer_stats"] = stack.enter_context(
+                fused_qsa_indexer(ordered=ordered)
+            )["stats"]
         if receipt["residual_stream_dtype"] == "model_dtype":
             stack.enter_context(model_dtype_residual_stream())
         if receipt["gated_norm"] == "compiled":

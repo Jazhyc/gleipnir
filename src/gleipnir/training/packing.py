@@ -439,6 +439,9 @@ def forward_packed_monitoring_logits(
     return _forward_packed_selected(model, input_ids, lengths, keep, inputs_embeds)
 
 
+_HEAD_ROWS = 64
+
+
 def _forward_packed_selected(
     model: Any,
     input_ids: torch.Tensor,
@@ -465,6 +468,13 @@ def _forward_packed_selected(
     kwargs = layout.kernel_kwargs(input_ids.device)
     if not sparse_attention:
         kwargs["attention_mask"] = {"full_attention": None, "linear_attention": None}
+    selected = len(keep)
+    if sparse_attention and selected % _HEAD_ROWS:
+        # cuBLAS runs the head's input-gradient GEMM with a handful of rows
+        # ([14, 248320] x [248320, 2048]) at a tiny fraction of peak, 5.6 ms a
+        # pack; 64 rows take 0.3 ms. The repeated rows get zero gradient.
+        pad = keep[-1:].expand(_HEAD_ROWS - selected % _HEAD_ROWS)
+        keep = torch.cat((keep, pad))
     kwargs["logits_to_keep"] = keep
     if inputs_embeds is None:
         kwargs["input_ids"] = input_ids
@@ -481,4 +491,6 @@ def _forward_packed_selected(
         _HOST_CUTS.reset(token)
     if outputs.logits.shape[:2] != (1, len(keep)):
         raise ValueError("packed model did not preserve every decision boundary")
+    if len(keep) != selected:
+        outputs.logits = outputs.logits[:, :selected]
     return outputs.logits[0], outputs

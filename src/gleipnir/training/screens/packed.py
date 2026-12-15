@@ -34,6 +34,10 @@ def _layer_comparison(reference: dict, candidate: dict) -> list[dict]:
     for name, tensors in reference.items():
         expected = torch.cat(tensors, dim=1).float()
         actual = candidate[name][0].float()
+        if name.endswith("lm_head") and actual.shape[1] > expected.shape[1]:
+            # Qwen 4's packed readout pads its rows (repeats of the last
+            # position) to a multiple of 64; see packing._HEAD_ROWS.
+            actual = actual[:, : expected.shape[1]]
         if actual.shape != expected.shape:
             raise ValueError(f"diagnostic layer shape mismatch: {name}")
         difference = actual - expected

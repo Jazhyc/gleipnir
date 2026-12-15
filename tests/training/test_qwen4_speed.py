@@ -89,6 +89,40 @@ def test_training_command_passes_the_speed_options():
         assert f"++student.training.{key}={value}" in command
 
 
+def test_compression_indices_match_transformers_on_packed_rows(reference, monkeypatch):
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    from gleipnir.training.packing import forward_packed_monitoring_logits
+
+    calls = []
+    original = module.select_compression_indices
+
+    def recording(scores, attention_mask, budget, group_size, **kwargs):
+        calls.append((scores.clone(), attention_mask.clone(), budget, group_size))
+        return original(scores, attention_mask, budget, group_size, **kwargs)
+
+    monkeypatch.setattr(module, "select_compression_indices", recording)
+    model = reference.tiny_model(0)
+    with torch.no_grad(), reference.reference_kernels():
+        with qwen4.packing_runtime(qwen4_student()):
+            forward_packed_monitoring_logits(model, _ids(), LENGTHS)
+    assert calls
+    # Transformers' selection with the exact top-k, as the fused indexer runs it.
+    monkeypatch.setattr(
+        module,
+        "select_topk_indices",
+        lambda scores, budget, **_: qwen4_indexer.select_topk_indices(scores, budget),
+    )
+    for scores, mask, budget, group_size in calls:
+        want = original(scores, mask, budget, group_size)
+        got = qwen4_indexer.select_compression_indices(scores, mask, budget, group_size)
+        assert torch.equal(got, want)
+        unordered = qwen4_indexer.select_compression_indices(
+            scores, mask, budget, group_size, ordered=False
+        )
+        assert torch.equal(unordered.sort(-1).values, want.sort(-1).values)
+
+
 def test_exact_topk_matches_the_stable_sort_with_ties_and_masks():
     generator = torch.Generator().manual_seed(0)
     scores = torch.randint(-3, 4, (3, 5, 64), generator=generator).float()
@@ -420,7 +454,11 @@ def test_fused_indexer_and_functional_hyper_connections_match_under_checkpointin
     attention_layers = len(qwen4.text_config(model).layer_types) - qwen4.text_config(
         model
     ).layer_types.count("linear_attention")
-    assert stats == {"computed": attention_layers, "replayed": attention_layers}
+    assert stats == {
+        "computed": attention_layers,
+        "replayed": attention_layers,
+        "ordered": True,
+    }
 
 
 def test_model_dtype_stream_keeps_bf16_under_autocast(reference):
