@@ -440,3 +440,12 @@ memory by 20-28 GiB per pack.
 about 13 minutes tuning 90 GEMM roles for SM103. Outputs equal torch's bit
 for bit on all 24 checked shapes (three token counts; rows- and K-grouped).
 On the B200 the same option was within the stall noise.
+
+**Gathered expert weight gradient (selected with `expert_gemm: quack`).** The
+lean backward's A1 gradient runs as a K-grouped QuACK GEMM gathering x's token
+columns (bit-identical; lean expert layer 4.32 -> 4.12 ms at 16K tokens).
+Ten updates: 55.2 and 55.6 s warm (steady 4.93 s) against 56.1 and 55.9 s.
+At 4.93 s per update the B300 trains 26.7K tokens/s: about 21% MFU by the
+6 x 3B active-parameter convention against 2.25 PFLOP/s dense BF16 (the plan's
+B200 figure; the B300's BF16 rate is the same), or about 25% with the FLOPs per
+token implied by NeMo AutoModel's 17.5% (8,165 tokens/s per H100).
