@@ -29,6 +29,7 @@ SPEED = {
     "rotary": "compiled",
     "gated_delta_conv": "split",
     "gated_delta_kernel": "cudnn",
+    "expert_gemm": "quack",
 }
 
 
@@ -47,6 +48,7 @@ def test_recipe_accepts_the_speed_options_and_refuses_unknown_values():
         ("rotary", "triton"),
         ("gated_delta_conv", "joint"),
         ("gated_delta_kernel", "flashqla"),
+        ("expert_gemm", "cutlass"),
     ]:
         bad = copy.deepcopy(student)
         bad["training"][key] = value
@@ -55,6 +57,10 @@ def test_recipe_accepts_the_speed_options_and_refuses_unknown_values():
     bad = copy.deepcopy(student)
     bad["training"]["gated_delta_backend"] = "flashqla"
     with pytest.raises(ValueError, match="gated_delta_kernel"):
+        validate_packed_training_config(bad)
+    bad = copy.deepcopy(student)
+    bad["training"]["expert_lora_application"] = "weight_delta"
+    with pytest.raises(ValueError, match="expert_gemm"):
         validate_packed_training_config(bad)
     bad = copy.deepcopy(student)
     bad["training"]["experts_implementation"] = "eager"

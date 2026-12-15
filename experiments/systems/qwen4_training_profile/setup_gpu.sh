@@ -35,6 +35,9 @@ echo "python packages installed $(date -Is)"
 # The archive's causal-conv1d build (torch 2.14.1+cu130, SM100), FlashQLA
 # target and compiler caches.
 zstd -dc /root/kernels.tar.zst | tar -x -C /
+# SonicMoE's pinned Hub build, for QuACK's grouped GEMMs (`expert_gemm: quack`):
+# downloaded, renamed for CUTLASS DSL 4.9 and checked against its tree hash.
+PYTHONPATH=src $RT/bin/python -m gleipnir.kernels.quack_gemm fetch
 uv pip freeze --python $RT/bin/python > $L/runtime_freeze.txt
 $RT/bin/python -c "import torch, transformers, peft, fla, causal_conv1d; print('runtime', torch.__version__, torch.version.cuda, transformers.__version__, peft.__version__, fla.__version__, causal_conv1d.__version__, torch.cuda.get_device_name())"
 PYTHONPATH=.cache/kernels/flashqla-da06429 $RT/bin/python -c "import tilelang; print('tilelang', tilelang.__version__)"

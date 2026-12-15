@@ -24,6 +24,11 @@ bring-up recipe unchanged. Measurements and checks:
   on cuDNN's gated delta rule kernels (NVIDIA's shim for FLA 0.5.2, which
   falls back to FLA for inputs it declines); needs ``gated_delta_backend:
   fla``.
+- ``expert_gemm: quack`` runs the routed experts' grouped GEMMs
+  (``expert_lora_application`` ``fused_activations`` or ``fused_concat``) on
+  QuACK from SonicMoE's pinned build (:mod:`gleipnir.kernels.quack_gemm`)
+  instead of torch's CUTLASS kernel: the same bits, less time on skewed
+  routing. Each GEMM shape is tuned once per process.
 - ``residual_stream_dtype: model_dtype`` keeps the residual stream in the
   model's dtype. Under autocast the per-layer embedding's gate returns FP32,
   which made the stream FP32 from layer 2 on (``autocast``, the bring-up
@@ -46,6 +51,8 @@ RMS_NORMS = frozenset({"eager", "compiled"})
 ROTARY = frozenset({"eager", "compiled"})
 GATED_DELTA_CONVS = frozenset({"fused", "split"})
 GATED_DELTA_KERNELS = frozenset({"fla", "cudnn"})
+EXPERT_GEMMS = frozenset({"torch", "quack"})
+QUACK_EXPERT_LORA = frozenset({"fused_activations", "fused_concat"})
 
 
 def hyper_connections(training: Mapping[str, Any]) -> str:
@@ -84,6 +91,10 @@ def gated_delta_kernel(training: Mapping[str, Any]) -> str:
     return str(training.get("gated_delta_kernel", "fla"))
 
 
+def expert_gemm(training: Mapping[str, Any]) -> str:
+    return str(training.get("expert_gemm", "torch"))
+
+
 def failures(training: Mapping[str, Any]) -> list[str]:
     found = []
     for name, value, allowed in (
@@ -100,12 +111,18 @@ def failures(training: Mapping[str, Any]) -> list[str]:
         ("rotary", rotary(training), ROTARY),
         ("gated_delta_conv", gated_delta_conv(training), GATED_DELTA_CONVS),
         ("gated_delta_kernel", gated_delta_kernel(training), GATED_DELTA_KERNELS),
+        ("expert_gemm", expert_gemm(training), EXPERT_GEMMS),
     ):
         if value not in allowed:
             found.append(f"training.{name}={value!r}")
     backend = training.get("gated_delta_backend", "fla")
     if gated_delta_kernel(training) == "cudnn" and backend != "fla":
         found.append(f"training.gated_delta_kernel='cudnn' with backend {backend!r}")
+    application = training.get("expert_lora_application", "weight_delta")
+    if expert_gemm(training) == "quack" and application not in QUACK_EXPERT_LORA:
+        found.append(
+            f"training.expert_gemm='quack' with expert_lora_application {application!r}"
+        )
     return found
 
 
@@ -699,6 +716,39 @@ def fused_dense_lora() -> Iterator[dict[str, int]]:
 
 
 @contextmanager
+def quack_expert_gemm() -> Iterator[dict[str, Any]]:
+    """Route :mod:`gleipnir.kernels.qwen4_experts`' grouped GEMMs to QuACK.
+
+    The stats count the calls and record the build's revision and the tuned
+    configuration of each GEMM shape (as they are chosen; kept in the file
+    named by ``config_file`` for later processes).
+    """
+    from gleipnir.kernels import quack_gemm, qwen4_experts
+
+    quack_gemm.gemm_interface()  # fail early when the build is missing
+    stats: dict[str, Any] = {
+        "calls": 0,
+        "revision": quack_gemm.REVISION,
+        "config_file": str(quack_gemm.config_file()),
+        "configs": {},
+    }
+
+    def grouped_mm(a: Any, b: Any, offsets: Any) -> Any:
+        stats["calls"] += 1
+        out = quack_gemm.grouped_mm(a, b, offsets)
+        if len(stats["configs"]) != len(quack_gemm.CONFIGS):
+            stats["configs"] = {k: str(v) for k, v in quack_gemm.CONFIGS.items()}
+        return out
+
+    previous = qwen4_experts.GROUPED_MM[0]
+    qwen4_experts.GROUPED_MM[0] = grouped_mm
+    try:
+        yield stats
+    finally:
+        qwen4_experts.GROUPED_MM[0] = previous
+
+
+@contextmanager
 def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
     """Enter the selected options; returns their receipts."""
     receipt: dict[str, Any] = {
@@ -711,6 +761,7 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         "rotary": rotary(training),
         "gated_delta_conv": gated_delta_conv(training),
         "gated_delta_kernel": gated_delta_kernel(training),
+        "expert_gemm": expert_gemm(training),
     }
     with ExitStack() as stack:
         if receipt["hyper_connections"] == "compiled":
@@ -737,6 +788,8 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
             receipt["gated_delta_kernel_stats"] = stack.enter_context(
                 cudnn_gated_delta()
             )
+        if receipt["expert_gemm"] == "quack":
+            receipt["expert_gemm_stats"] = stack.enter_context(quack_expert_gemm())
         if receipt["dense_lora"] in ("fused", "grouped"):
             receipt["dense_lora_calls"] = stack.enter_context(fused_dense_lora())
         yield receipt

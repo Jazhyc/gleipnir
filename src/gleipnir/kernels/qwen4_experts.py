@@ -225,9 +225,17 @@ def silu_gate_backward(h: torch.Tensor, grad: torch.Tensor) -> torch.Tensor:
     return grad_h
 
 
+# A replacement for ``torch._grouped_mm`` with its arguments, set while a
+# speed option is entered (``qwen4_speed.quack_expert_gemm``).
+GROUPED_MM: list[Any] = [None]
+
+
 def _gmm(a: torch.Tensor, b: torch.Tensor, offsets: torch.Tensor) -> torch.Tensor:
-    """``torch._grouped_mm``; off CUDA a per-group loop (any shapes)."""
+    """``torch._grouped_mm`` (or :data:`GROUPED_MM`); off CUDA a per-group
+    loop (any shapes)."""
     if a.is_cuda:
+        if GROUPED_MM[0] is not None:
+            return GROUPED_MM[0](a, b, offsets)
         return torch._grouped_mm(a, b, offs=offsets)
     starts = [0, *offsets.tolist()[:-1]]
     ends = offsets.tolist()
