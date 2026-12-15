@@ -31,7 +31,9 @@ bring-up recipe unchanged. Measurements and checks:
   on cuDNN's gated delta rule kernels (NVIDIA's shim for FLA 0.5.2, which
   falls back to FLA for inputs it declines); needs ``gated_delta_backend:
   fla``.
-- ``expert_gemm: quack`` runs the routed experts' grouped GEMMs
+- ``expert_gemm: quack`` (also: the lean backward's A₁ gradient gathers its
+  token columns inside the GEMM, bit-identical and about 4x faster than
+  rebuilding the sorted input) runs the routed experts' grouped GEMMs
   (``expert_lora_application`` ``fused_activations`` or ``fused_concat``) on
   QuACK from SonicMoE's pinned build (:mod:`gleipnir.kernels.quack_gemm`)
   instead of torch's CUTLASS kernel: the same bits, less time on skewed
@@ -1005,6 +1007,7 @@ def quack_expert_gemm() -> Iterator[dict[str, Any]]:
     quack_gemm.gemm_interface()  # fail early when the build is missing
     stats: dict[str, Any] = {
         "calls": 0,
+        "gathered_calls": 0,
         "revision": quack_gemm.REVISION,
         "config_file": str(quack_gemm.config_file()),
         "configs": {},
@@ -1017,12 +1020,17 @@ def quack_expert_gemm() -> Iterator[dict[str, Any]]:
             stats["configs"] = {k: str(v) for k, v in quack_gemm.CONFIGS.items()}
         return out
 
-    previous = qwen4_experts.GROUPED_MM[0]
+    def gathered_k_mm(a: Any, b: Any, offsets: Any, index: Any) -> Any:
+        stats["gathered_calls"] += 1
+        return quack_gemm.gathered_k_mm(a, b, offsets, index)
+
+    previous = qwen4_experts.GROUPED_MM[0], qwen4_experts.GATHERED_K_MM[0]
     qwen4_experts.GROUPED_MM[0] = grouped_mm
+    qwen4_experts.GATHERED_K_MM[0] = gathered_k_mm
     try:
         yield stats
     finally:
-        qwen4_experts.GROUPED_MM[0] = previous
+        qwen4_experts.GROUPED_MM[0], qwen4_experts.GATHERED_K_MM[0] = previous
 
 
 @contextmanager

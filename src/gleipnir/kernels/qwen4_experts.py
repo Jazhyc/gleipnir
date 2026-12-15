@@ -228,6 +228,9 @@ def silu_gate_backward(h: torch.Tensor, grad: torch.Tensor) -> torch.Tensor:
 # A replacement for ``torch._grouped_mm`` with its arguments, set while a
 # speed option is entered (``qwen4_speed.quack_expert_gemm``).
 GROUPED_MM: list[Any] = [None]
+# Set with GROUPED_MM to QuACK: the lean backward's A₁ gradient gathers its
+# token columns inside the GEMM instead of rebuilding the sorted input.
+GATHERED_K_MM: list[Any] = [None]
 
 
 def _gmm(a: torch.Tensor, b: torch.Tensor, offsets: torch.Tensor) -> torch.Tensor:
@@ -577,6 +580,10 @@ def concat_buffers(experts: Any, rank: int) -> tuple[torch.Tensor, torch.Tensor]
     return experts.__dict__["_gleipnir_concat"]
 
 
+def h_is_cuda(saved: Any) -> bool:
+    return bool(saved) and saved[0].is_cuda
+
+
 class ExpertsLoRACat(torch.autograd.Function):
     """:class:`ExpertsLoRA` with the LoRA terms inside the frozen GEMMs.
 
@@ -656,12 +663,14 @@ class ExpertsLoRACat(torch.autograd.Function):
         rank = saved[1].shape[1] if ctx.lean else w1cat.shape[1] - saved[1].shape[1]
         o1, i1 = w1cat.shape[1] - rank, w1cat.shape[2] - rank
         o2, i2 = w2cat.shape[1] - rank, w2cat.shape[2] - rank
+        gathered = ctx.lean and GATHERED_K_MM[0] is not None and h_is_cuda(saved)
         if ctx.lean:
             x, low1, h, low2 = saved
             rows = h.shape[0]
-            xcat = x.new_empty(rows, i1 + rank)
-            gather_rows_into(x, perm // top_k, xcat[:, :i1])
-            xcat[:, i1:] = low1
+            if not gathered:
+                xcat = x.new_empty(rows, i1 + rank)
+                gather_rows_into(x, perm // top_k, xcat[:, :i1])
+                xcat[:, i1:] = low1
             acat = h.new_empty(rows, i2 + rank)
             silu_gate_into(h, acat[:, :i2])
             acat[:, i2:] = low2
@@ -686,8 +695,12 @@ class ExpertsLoRACat(torch.autograd.Function):
         grad_low1 = _gmm(grad_h, w1cat[:, :o1, i1:], offsets)  # s1 dh B1ᵀ
         grad_hcat[:, o1:] = grad_low1
         grad_x_sorted = _gmm(grad_hcat, w1cat[:, :, :i1], offsets)
-        grad_b1 = _gmm(xcat[:, i1:].t(), grad_h, offsets).mul_(s1)
-        grad_a1 = _gmm(xcat[:, :i1].t(), grad_low1, offsets)
+        if gathered:
+            grad_b1 = _gmm(low1.t(), grad_h, offsets).mul_(s1)
+            grad_a1 = GATHERED_K_MM[0](x.t(), grad_low1, offsets, perm // top_k)
+        else:
+            grad_b1 = _gmm(xcat[:, i1:].t(), grad_h, offsets).mul_(s1)
+            grad_a1 = _gmm(xcat[:, :i1].t(), grad_low1, offsets)
         grad_x = combine_rows(grad_x_sorted, inverse, None, top_k)
         grad_weights = grad_weights.to(ctx.weights_dtype).view(ctx.weights_shape)
         factor = ctx.factor_dtype

@@ -227,6 +227,39 @@ def grouped_mm(a: torch.Tensor, b: torch.Tensor, offsets: torch.Tensor) -> torch
     return out
 
 
+def gathered_k_mm(
+    a: torch.Tensor, b: torch.Tensor, offsets: torch.Tensor, index: torch.Tensor
+) -> torch.Tensor:
+    """``grouped_mm(a[:, index], b, offsets)`` without the gathered copy:
+    ``a [M, T]`` (for example ``xᵀ``), ``index [R]`` the column of each of
+    ``b``'s ``R`` rows, ``-> [E, M, N]``. QuACK gathers the shared dimension's
+    columns as it loads them (the expert weight gradient that needs the
+    tokens in expert order)."""
+    tuned = gemm_interface().gemm_tuned
+    cu = _padded(offsets)
+    out = a.new_empty(offsets.numel(), a.shape[0], b.shape[-1])
+    index = index.to(torch.int32)
+    key = repr(
+        (
+            "kg",
+            bucket(index.numel()),
+            a.shape[0],
+            b.shape[1],
+            _pattern(a),
+            _pattern(b),
+            a.dtype,
+        )
+    )
+    config = CONFIGS.get(key)
+    if config is None:
+        tuned(a, b, out, cu_seqlens_k=cu, A_idx=index)
+        CONFIGS[key] = tuned.best_config.kwargs["config"]
+        _save_configs()
+    else:
+        tuned.fn(a, b, out, cu_seqlens_k=cu, A_idx=index, config=config)
+    return out
+
+
 if __name__ == "__main__":
     if sys.argv[1:] != ["fetch"]:
         raise SystemExit("usage: python -m gleipnir.kernels.quack_gemm fetch")
