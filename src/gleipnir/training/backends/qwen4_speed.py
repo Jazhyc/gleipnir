@@ -29,6 +29,12 @@ bring-up recipe unchanged. Measurements and checks:
   QuACK from SonicMoE's pinned build (:mod:`gleipnir.kernels.quack_gemm`)
   instead of torch's CUTLASS kernel: the same bits, less time on skewed
   routing. Each GEMM shape is tuned once per process.
+- ``router: quack`` computes the MoE router's top-8 with QuACK's fused
+  top-k (top-8 of the logits, then a softmax over the eight, forward and
+  backward in one kernel each): the same weights as softmax, top-8 and
+  renormalizing (FP64 error 0.17% either way), 7.9x faster than
+  ``torch.topk`` over 256 experts. Ties aside, the same experts are chosen;
+  their order can differ, which changes only the summation order.
 - ``gc: frozen`` collects and freezes Python's garbage collector once, at
   the first optimizer step, so its full collections no longer scan the
   model's million long-lived objects (0.4-0.7 s per collection, about every
@@ -57,6 +63,7 @@ GATED_DELTA_CONVS = frozenset({"fused", "split"})
 GATED_DELTA_KERNELS = frozenset({"fla", "cudnn"})
 EXPERT_GEMMS = frozenset({"torch", "quack"})
 GC_MODES = frozenset({"default", "frozen"})
+ROUTERS = frozenset({"torch", "quack"})
 QUACK_EXPERT_LORA = frozenset({"fused_activations", "fused_concat"})
 
 
@@ -96,6 +103,10 @@ def gated_delta_kernel(training: Mapping[str, Any]) -> str:
     return str(training.get("gated_delta_kernel", "fla"))
 
 
+def router(training: Mapping[str, Any]) -> str:
+    return str(training.get("router", "torch"))
+
+
 def gc_mode(training: Mapping[str, Any]) -> str:
     return str(training.get("gc", "default"))
 
@@ -122,6 +133,7 @@ def failures(training: Mapping[str, Any]) -> list[str]:
         ("gated_delta_kernel", gated_delta_kernel(training), GATED_DELTA_KERNELS),
         ("expert_gemm", expert_gemm(training), EXPERT_GEMMS),
         ("gc", gc_mode(training), GC_MODES),
+        ("router", router(training), ROUTERS),
     ):
         if value not in allowed:
             found.append(f"training.{name}={value!r}")
@@ -726,6 +738,37 @@ def fused_dense_lora() -> Iterator[dict[str, int]]:
 
 
 @contextmanager
+def quack_router() -> Iterator[dict[str, Any]]:
+    """Replace ``Qwen4MoeTextTopKRouter.forward`` with QuACK's fused top-k."""
+    import torch.nn.functional as F
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    cls = module.Qwen4MoeTextTopKRouter
+    original = cls.forward
+    stats = {"calls": 0, "fallbacks": 0}
+
+    def forward(self, hidden_states):
+        hidden_states = hidden_states.reshape(-1, self.hidden_dim)
+        if not (self.norm_topk_prob and hidden_states.is_cuda):
+            stats["fallbacks"] += 1
+            return original(self, hidden_states)
+        from quack.topk import topk
+
+        router_logits = F.linear(hidden_states, self.weight)
+        # softmax, top-k, renormalize == top-k of the logits, softmax over k.
+        weights, indices = topk(router_logits.float(), self.top_k, softmax=True)
+        stats["calls"] += 1
+        return router_logits, weights.to(router_logits.dtype), indices
+
+    forward.__wrapped__ = original
+    cls.forward = forward
+    try:
+        yield stats
+    finally:
+        cls.forward = original
+
+
+@contextmanager
 def frozen_gc() -> Iterator[dict[str, Any]]:
     """Freeze the garbage collector at the first optimizer step (once)."""
     import gc
@@ -797,6 +840,7 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         "gated_delta_kernel": gated_delta_kernel(training),
         "expert_gemm": expert_gemm(training),
         "gc": gc_mode(training),
+        "router": router(training),
     }
     with ExitStack() as stack:
         if receipt["hyper_connections"] == "compiled":
@@ -823,6 +867,8 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
             receipt["gated_delta_kernel_stats"] = stack.enter_context(
                 cudnn_gated_delta()
             )
+        if receipt["router"] == "quack":
+            receipt["router_stats"] = stack.enter_context(quack_router())
         if receipt["gc"] == "frozen":
             receipt["gc_stats"] = stack.enter_context(frozen_gc())
         if receipt["expert_gemm"] == "quack":

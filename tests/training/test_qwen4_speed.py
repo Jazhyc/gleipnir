@@ -31,6 +31,7 @@ SPEED = {
     "gated_delta_kernel": "cudnn",
     "expert_gemm": "quack",
     "gc": "frozen",
+    "router": "quack",
 }
 
 
@@ -51,6 +52,7 @@ def test_recipe_accepts_the_speed_options_and_refuses_unknown_values():
         ("gated_delta_kernel", "flashqla"),
         ("expert_gemm", "cutlass"),
         ("gc", "off"),
+        ("router", "tilelang"),
     ]:
         bad = copy.deepcopy(student)
         bad["training"][key] = value
@@ -120,6 +122,42 @@ def test_recipe_accepts_the_query_blocked_qsa_backend():
     student = qwen4_student()
     student["training"].update({**SPEED, "qsa_attention_backend": "fa4_qblock"})
     assert validate_packed_training_config(student) is True
+
+
+def test_topk_of_logits_then_softmax_equals_the_renormalized_router():
+    torch.manual_seed(0)
+    logits = torch.randn(64, 256, dtype=torch.float64) * 3
+    probs = torch.softmax(logits, -1)
+    values, indices = torch.topk(probs, 8, -1)
+    values = values / values.sum(-1, keepdim=True)
+    top_logits, top_indices = torch.topk(logits, 8, -1)
+    assert torch.equal(top_indices, indices)
+    torch.testing.assert_close(torch.softmax(top_logits, -1), values)
+
+
+def test_quack_router_falls_back_off_cuda():
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    config = type(
+        "C",
+        (),
+        {
+            "num_experts_per_tok": 2,
+            "num_experts": 6,
+            "norm_topk_prob": True,
+            "hidden_size": 8,
+        },
+    )()
+    router = module.Qwen4MoeTextTopKRouter(config)
+    torch.nn.init.normal_(router.weight)
+    hidden = torch.randn(5, 8)
+    expected = router(hidden)
+    with qwen4_speed.quack_router() as stats:
+        got = router(hidden)
+    assert stats == {"calls": 0, "fallbacks": 1}
+    for a, b in zip(got, expected, strict=True):
+        torch.testing.assert_close(a, b)
+    assert module.Qwen4MoeTextTopKRouter.forward is not None
 
 
 def test_frozen_gc_freezes_once_at_the_first_optimizer_step():

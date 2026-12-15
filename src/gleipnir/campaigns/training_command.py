@@ -164,6 +164,7 @@ def training_command(job: dict[str, Any]) -> list[str]:
         "gated_delta_conv",
         "expert_gemm",
         "gc",
+        "router",
         "gated_delta_kernel",
         "ngram_table",
     ):
