@@ -43,11 +43,21 @@ def test_loading_refuses_a_missing_or_changed_build(tmp_path, monkeypatch):
         quack_gemm.gemm_interface()
 
 
-def test_role_ignores_only_the_grouped_dimension():
+def test_role_buckets_only_the_grouped_dimension():
     b = torch.zeros(4, 16, 8)
-    assert quack_gemm.role(torch.zeros(100, 16), b) == quack_gemm.role(
-        torch.zeros(300, 16), b
+    assert quack_gemm.role(torch.zeros(1100, 16), b) == quack_gemm.role(
+        torch.zeros(2048, 16), b
     )
+    assert quack_gemm.role(torch.zeros(2048, 16), b) != quack_gemm.role(
+        torch.zeros(2049, 16), b
+    )
+    assert [quack_gemm.bucket(n) for n in (1, 1024, 1025, 131000, 229960)] == [
+        1024,
+        1024,
+        2048,
+        131072,
+        262144,
+    ]
     assert quack_gemm.role(torch.zeros(100, 16), b) != quack_gemm.role(
         torch.zeros(100, 16), torch.zeros(4, 16, 12)
     )
@@ -56,7 +66,7 @@ def test_role_ignores_only_the_grouped_dimension():
     )
     # Weight gradients: [M, R] x [R, N], R grouped.
     assert quack_gemm.role(torch.zeros(8, 50), torch.zeros(50, 32)) == quack_gemm.role(
-        torch.zeros(8, 70), torch.zeros(70, 32)
+        torch.zeros(8, 700), torch.zeros(700, 32)
     )
 
 

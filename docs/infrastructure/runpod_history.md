@@ -815,5 +815,21 @@ receipts, logs, arm launchers and the final adapters of `r3kw` and `r3px2`
 copied to the box and checked by checksum (other runs' ten-update adapters
 were not kept); terminated at 04:20 (`podTerminate`; `myself.pods` empty),
 about two hours inside the authorized window, when the levers left needed a
-quality check or more repeats than the window allowed; about $74. No Pod
-remains.
+quality check or more repeats than the window allowed; about $74.
+
+Round 4 (user instruction 2026-12-15 morning: optimize again, SonicMoE
+first, keep the Pod for further work): `672oj5zkf0pf2y`
+(`gleipnir-qwen4-train-opt3`, US-NC-2, image `1.3`, machine `hgmwgcbuiv4y`,
+24 vCPU, 251 GB RAM, no volume, $8.99/hour, snapshot
+`.runpod/qwen4-opt3.json`), created 06:42 UTC. Its host (two Xeon Platinum
+8568Y+ sockets, a 20.4-CPU quota, other tenants' load 11-16) left packs
+host-bound: the round-3 recipe took 85.9-91.2 s for ten updates. At the
+user's suggestion a Pod was requested in round 2's data center and landed on
+round 2's machine: `b2h9j70ehcrazz` (`gleipnir-qwen4-train-opt4`, US-NE-1,
+machine `xqngmgt06h2d`, 41 vCPU, 431 GB RAM, Xeon 6960P host with a 34.85-CPU
+quota, snapshot `.runpod/qwen4-opt4.json`), created 08:56 UTC; the same
+recipe took 76.8 s there. `672oj5zkf0pf2y` was terminated at 09:14 UTC
+(`podTerminate`; `myself.pods` then listed only `b2h9j70ehcrazz`) after its
+receipts, logs and the QuACK configuration file were copied to the box and
+checked by checksum; about $23. `b2h9j70ehcrazz` is kept running at the
+user's instruction.

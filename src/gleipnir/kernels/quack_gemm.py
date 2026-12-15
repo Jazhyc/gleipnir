@@ -140,13 +140,14 @@ def gemm_interface() -> Any:
 
 
 def config_file() -> Path:
-    """Tuned configurations by role, kept next to the build (per GPU type)."""
+    """Tuned configurations by role, kept next to the build (per GPU type;
+    version 2 keys carry the size bucket)."""
     name = (
         torch.cuda.get_device_name().replace(" ", "_")
         if torch.cuda.is_available()
         else "cpu"
     )
-    return cache_dir() / f"configs-{name}.json"
+    return cache_dir() / f"configs-v2-{name}.json"
 
 
 def _load_configs() -> None:
@@ -179,13 +180,20 @@ def _pattern(t: torch.Tensor) -> tuple[int, ...]:
     return tuple(s if s in (0, 1) else 2 for s in t.stride())
 
 
+def bucket(n: int) -> int:
+    """``n`` rounded up to a power of two (at least 1024)."""
+    return max(1024, 1 << max(0, n - 1).bit_length())
+
+
 def role(a: torch.Tensor, b: torch.Tensor) -> str:
-    """The GEMM's identity without its grouped (token-dependent) dimension."""
+    """The GEMM's identity, with its grouped (token-dependent) dimension
+    rounded up by :func:`bucket`: the best tile depends on that size, and
+    rounding keeps the tunings to a few per GEMM."""
     if b.dim() == 3:  # rows grouped
-        parts = ("m", a.shape[1], tuple(b.shape), _pattern(a), _pattern(b), a.dtype)
+        parts = ("m", bucket(a.shape[0]), a.shape[1], tuple(b.shape))
     else:
-        parts = ("k", a.shape[0], b.shape[1], _pattern(a), _pattern(b), a.dtype)
-    return repr(parts)
+        parts = ("k", bucket(a.shape[1]), a.shape[0], b.shape[1])
+    return repr((*parts, _pattern(a), _pattern(b), a.dtype))
 
 
 def grouped_mm(a: torch.Tensor, b: torch.Tensor, offsets: torch.Tensor) -> torch.Tensor:
@@ -195,9 +203,10 @@ def grouped_mm(a: torch.Tensor, b: torch.Tensor, offsets: torch.Tensor) -> torch
     ``[M, R] x [R, N] -> [E, M, N]`` with the shared dimension grouped.
 
     QuACK's autotuner keys on every shape, so each new token count would tune
-    again (seconds). Each :func:`role` is tuned once, on its first call, and
-    later calls run that configuration for any token count; the choices are
-    kept in :func:`config_file` for later processes.
+    again (seconds). Each :func:`role` (the shape with its token-dependent size
+    bucketed) is tuned once, on its first call, and later calls in the same
+    bucket run that configuration; the choices are kept in
+    :func:`config_file` for later processes.
     """
     tuned = gemm_interface().gemm_tuned
     cu = _padded(offsets)
