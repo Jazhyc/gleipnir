@@ -838,4 +838,12 @@ center reported no supply for a minute, then `p36r0894x7q7dx` (US-NC-2,
 machine `ln97zod82rmk`) was created at 16:35 UTC. A control run on
 `b2h9j70ehcrazz` showed no freezes without a training process, so an idle
 check could not tell the machines apart; the probe was terminated unused at
-16:36 UTC (`podTerminate`; `myself.pods` then listed only `b2h9j70ehcrazz`).
+16:36 UTC (`podTerminate`; `myself.pods` then listed only `b2h9j70ehcrazz`). For a B300 comparison (user instruction), `yi3tphrlsxvub8`
+(`gleipnir-qwen4-train-b300`, `NVIDIA B300 SXM6 AC`, machine `u7aqghz2bh5l`,
+AMD EPYC 9555 host with a 13.6-CPU quota, 16 vCPU, 377 GB RAM, image `1.3`, no
+volume, $9.29/hour, snapshot `.runpod/qwen4-b300.json`) was created at 18:38
+UTC. At the user's instruction `b2h9j70ehcrazz` was then terminated at 18:58
+UTC (`podTerminate`; `myself.pods` then listed only `yi3tphrlsxvub8`) after its
+results, logs, stall evidence and compiler caches
+(`research/gleipnir/.runpod/caches/qwen4-train-b200-kernels-2026-12-15-r4.tar.zst`,
+sha256 `7c86229f…`) were copied to the box and checked by checksum; about $90.
