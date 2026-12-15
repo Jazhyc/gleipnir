@@ -44,7 +44,13 @@ PACKING_RECIPES = frozenset({DEFAULT_PACKING_RECIPE, PACKING_RECIPE})
 MINIMUM_VERSIONS = {"transformers": "5.26.0", "peft": "0.22.0"}
 EXPERTS_IMPLEMENTATIONS = frozenset({"eager", "grouped_mm"})
 GATED_DELTA_BACKENDS = frozenset({"fla", "flashqla"})
-QSA_ATTENTION_BACKENDS = frozenset({"sdpa", "tilelang_qsa", "flex_tilelang", "fa4"})
+QSA_ATTENTION_BACKENDS = frozenset(
+    {"sdpa", "tilelang_qsa", "flex_tilelang", "fa4", "fa4_qblock"}
+)
+# ``fa4_qblock``: QSA calls over longer sequences (in the packed recipe, packs
+# above the 16,384-token packing limit hold one row) run on the query-blocked
+# kernel (gleipnir.kernels.qsa_qblock), shorter ones on FA4.
+QBLOCK_MIN_TOKENS = 16385
 EXPERT_LORA_APPLICATIONS = frozenset(
     {"weight_delta", "activations", "fused_activations", "fused_concat"}
 )
@@ -263,6 +269,9 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
     runs every call on FlashAttention 4 with a bit-packed selection mask
     (:func:`gleipnir.kernels.fa4_qsa.fa4_qsa`); each layer's mask is built once
     per step and reused by the checkpoint recompute and the backward.
+    ``fa4_qblock`` runs calls of at least :data:`QBLOCK_MIN_TOKENS` keys on the
+    query-blocked kernel (:func:`gleipnir.kernels.qsa_qblock.qblock_qsa`,
+    1.5-1.9x FA4 on 20-29K-token rows) and the rest on FA4.
     Calls without QSA indices go to the original interface either way.
     """
     import torch
@@ -288,17 +297,19 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
                     )
             return original(attention, query, key, value, attention_mask, **kwargs)
 
-    elif backend == "fa4":
+    elif backend in ("fa4", "fa4_qblock"):
         from importlib.metadata import version
 
-        from gleipnir.kernels import fa4_qsa
+        from gleipnir.kernels import fa4_qsa, qsa_qblock
 
         receipt["kernel"] = {
             "package": "flash-attn-4",
             "version": version("flash-attn-4"),
             "mask": "bit-packed selection, vectorized forward",
         }
-        receipt["stats"] = fa4_stats = {"calls": 0, "masks_built": 0}
+        receipt["stats"] = fa4_stats = {"calls": 0, "masks_built": 0, "qblock_calls": 0}
+        if backend == "fa4_qblock":
+            receipt["qblock_min_tokens"] = QBLOCK_MIN_TOKENS
         prepared: dict[int, Any] = {}
 
         def interface(attention, query, key, value, attention_mask, **kwargs):
@@ -310,6 +321,16 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
             if not (query.is_cuda and query.dtype is torch.bfloat16):
                 raise ValueError(f"FA4 QSA needs BF16 CUDA inputs, got {query.dtype}")
             fa4_stats["calls"] += 1
+            if backend == "fa4_qblock" and key.shape[-2] >= QBLOCK_MIN_TOKENS:
+                fa4_stats["qblock_calls"] += 1
+                output = qsa_qblock.qblock_qsa(
+                    query.transpose(1, 2),
+                    key.transpose(1, 2),
+                    value.transpose(1, 2),
+                    indices,
+                    kwargs["scaling"],
+                )
+                return output, None
             cached = prepared.get(id(indices))
             if cached is None or cached[0] is not indices:
                 major = torch.cuda.get_device_capability(query.device)[0]
@@ -404,7 +425,7 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
         module.build_attention_mask_from_topk = original_mask
         if backend == "flex_tilelang":
             masks.clear()
-        if backend == "fa4":
+        if backend in ("fa4", "fa4_qblock"):
             prepared.clear()
 
 

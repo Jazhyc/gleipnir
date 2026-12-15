@@ -459,8 +459,9 @@ def backward(
 
 class _QBlockQSA(torch.autograd.Function):
     """Forward over 16-query blocks; backward as a 16-query kernel for the
-    query gradient and a 64-key kernel for the key/value gradients. The lists
-    are rebuilt in backward from the indices (about 1 ms) rather than kept."""
+    query gradient and a 64-key kernel for the key/value gradients, both with
+    TMA gathers and warp-specialized pipelines (Blackwell). The lists are
+    rebuilt in backward from the indices (about 1 ms) rather than kept."""
 
     @staticmethod
     def forward(ctx, query, key, value, indices, scale):  # type: ignore[override]
@@ -475,23 +476,16 @@ class _QBlockQSA(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_out):  # type: ignore[override]
-        from gleipnir.kernels import fa4_qsa
 
         query, key, value, out, lse, indices = ctx.saved_tensors
-        table = fa4_qsa.packed_table(indices, key.shape[1])
+        table = bit_table(indices, key.shape[1])
         blocks = build_lists(indices, key.shape[1], table=table)
         key_blocks = build_key_lists(indices, key.shape[1], table=table)
-        del table
-        dq, dk, dv = backward(
-            grad_out,
-            query,
-            key,
-            value,
-            out,
-            lse,
-            blocks,
-            ctx.scale,
-            key_blocks=key_blocks,
+        grad_out = grad_out if grad_out.stride(-1) == 1 else grad_out.contiguous()
+        delta = (grad_out.float() * out.float()).sum(-1)
+        dq = query_grad_tma(grad_out, query, key, value, lse, delta, blocks, ctx.scale)
+        dk, dv = key_grads_tma(
+            grad_out, query, key, value, lse, delta, key_blocks, ctx.scale
         )
         return dq, dk, dv, None, None
 
@@ -897,21 +891,57 @@ if triton is not None:
         tl.store(counts_ptr + batch * key_blocks + kblock, base)
 
 
+# Grow-only buffers reused by every call: the lists, bit tables and gradient
+# accumulators change size with every pack, and fresh allocations of about
+# 1 GB per long-row call fragmented the caching allocator near the device's
+# limit (multi-second stalls in ten-update runs). Calls run one after another
+# on one stream and nothing returned aliases these buffers.
+_WORKSPACE: dict[tuple[str, torch.dtype, torch.device], torch.Tensor] = {}
+
+
+def _workspace(name: str, shape: tuple[int, ...], dtype, device) -> torch.Tensor:
+    numel = 1
+    for n in shape:
+        numel *= n
+    key = (name, dtype, torch.device(device))
+    buffer = _WORKSPACE.get(key)
+    if buffer is None or buffer.numel() < numel:
+        _WORKSPACE.pop(key, None)
+        buffer = torch.empty(max(numel + numel // 4, 1), dtype=dtype, device=device)
+        _WORKSPACE[key] = buffer
+    return buffer[:numel].view(shape)
+
+
+def bit_table(indices: torch.Tensor, kv_length: int) -> torch.Tensor:
+    """:func:`gleipnir.kernels.fa4_qsa.packed_table` in the workspace."""
+    from gleipnir.kernels import fa4_qsa
+
+    batch, queries, selected = indices.shape
+    width = -(-kv_length // 128) * 4
+    words = _workspace("table", (batch, queries, width), torch.int32, indices.device)
+    words.zero_()
+    block = 1024
+    fa4_qsa._packed_bits_kernel[(batch * queries, triton.cdiv(selected, block))](
+        indices.contiguous(), words, selected, width, kv_length, BLOCK=block
+    )
+    return words
+
+
 def build_lists(
     indices: torch.Tensor, kv_length: int, queries: int = QUERIES, *, table=None
 ) -> dict[str, torch.Tensor]:
     """:func:`build_blocks` on CUDA from FA4's bit table (one pass, no sort).
 
-    The lists are sized for the worst case, so nothing waits on the device."""
-    from gleipnir.kernels import fa4_qsa
-
-    words = fa4_qsa.packed_table(indices, kv_length) if table is None else table
+    The lists are sized for the worst case, so nothing waits on the device;
+    they live in the workspace until the next call."""
+    words = bit_table(indices, kv_length) if table is None else table
     batch, length, num_words = words.shape
     blocks = -(-length // queries)
     width = -(-min(kv_length, queries * indices.shape[-1]) // KEY_TILE) * KEY_TILE
-    keys = torch.zeros(batch, blocks, width, dtype=torch.int32, device=words.device)
-    masks = torch.zeros_like(keys)
-    counts = torch.empty(batch, blocks, dtype=torch.int32, device=words.device)
+    device = words.device
+    keys = _workspace(f"q{queries}_keys", (batch, blocks, width), torch.int32, device)
+    masks = _workspace(f"q{queries}_masks", (batch, blocks, width), torch.int32, device)
+    counts = _workspace(f"q{queries}_counts", (batch, blocks), torch.int32, device)
     _query_lists_kernel[(blocks, batch)](
         words,
         keys,
@@ -931,21 +961,18 @@ def build_lists(
 def build_key_lists(
     indices: torch.Tensor, kv_length: int, *, table=None
 ) -> dict[str, torch.Tensor]:
-    """:func:`build_key_blocks` (64-key blocks) on CUDA from FA4's bit table."""
-    from gleipnir.kernels import fa4_qsa
-
-    words = fa4_qsa.packed_table(indices, kv_length) if table is None else table
+    """:func:`build_key_blocks` (64-key blocks) on CUDA from FA4's bit table,
+    in the workspace."""
+    words = bit_table(indices, kv_length) if table is None else table
     batch, length, num_words = words.shape
-    wt = words.transpose(1, 2).contiguous()  # [B, words, queries]
+    device = words.device
+    wt = _workspace("table_t", (batch, num_words, length), torch.int32, device)
+    wt.copy_(words.transpose(1, 2))  # [B, words, queries]
     key_blocks = -(-kv_length // KEY_BLOCK)
     width = length
-    queries = torch.zeros(
-        batch, key_blocks, width, dtype=torch.int32, device=words.device
-    )
-    masks = torch.zeros(
-        batch, key_blocks, width, 1, dtype=torch.int64, device=words.device
-    )
-    counts = torch.empty(batch, key_blocks, dtype=torch.int32, device=words.device)
+    queries = _workspace("k_queries", (batch, key_blocks, width), torch.int32, device)
+    masks = _workspace("k_masks", (batch, key_blocks, width, 1), torch.int64, device)
+    counts = _workspace("k_counts", (batch, key_blocks), torch.int32, device)
     _key_lists_kernel[(key_blocks, batch)](
         wt,
         queries,
@@ -959,3 +986,451 @@ def build_key_lists(
         num_warps=4,
     )
     return {"queries": queries, "masks": masks, "counts": counts, "keys": KEY_BLOCK}
+
+
+def _row_view(t: torch.Tensor, dim: int) -> tuple[torch.Tensor, tuple[int, ...]]:
+    """``t [B, S, H, D]`` as rows of its storage (any layout whose strides are
+    multiples of ``D``): the flat ``[rows, D]`` tensor and the row strides."""
+    strides = t.stride()
+    if strides[-1] != 1 or any(s % dim for s in strides[:-1]):
+        t = t.contiguous()
+        strides = t.stride()
+    span = (
+        1
+        + sum((n - 1) * s for n, s in zip(t.shape[:-1], strides[:-1], strict=True))
+        // dim
+    )
+    flat = torch.as_strided(t, (span, dim), (dim, 1))
+    return flat, tuple(s // dim for s in strides[:-1])
+
+
+if triton is not None:
+
+    @triton.jit
+    def _key_grad_tma_kernel(
+        q_desc,
+        k_desc,
+        v_desc,
+        do_desc,
+        lse_ptr,
+        delta_ptr,
+        dk_ptr,
+        dv_ptr,
+        queries_ptr,
+        masks_ptr,
+        counts_ptr,
+        scale,
+        scale_log2,
+        kv_length,
+        width,
+        key_blocks,
+        kv_heads,
+        q_rb,
+        q_rs,
+        q_rh,
+        k_rb,
+        k_rs,
+        k_rh,
+        v_rb,
+        v_rs,
+        v_rh,
+        o_rb,
+        o_rs,
+        o_rh,
+        stride_lb,
+        stride_ls,
+        stride_gb,
+        stride_gs,
+        stride_gh,
+        HEADS: tl.constexpr,
+        KB: tl.constexpr,
+        BQ: tl.constexpr,
+        D: tl.constexpr,
+        CHUNK: tl.constexpr,
+        WARP_SPECIALIZE: tl.constexpr,
+        STAGES: tl.constexpr,
+    ):
+        kblock = tl.program_id(0)
+        chunk = tl.program_id(1)
+        kv_head = tl.program_id(2) % kv_heads
+        batch = tl.program_id(2) // kv_heads
+        count = tl.load(counts_ptr + batch * key_blocks + kblock)
+        first = chunk * CHUNK
+        if first >= count:
+            return
+        last = tl.minimum(count, first + CHUNK)
+        keys = kblock * KB + tl.arange(0, KB)
+        key_ok = keys < kv_length
+        safe_keys = tl.where(key_ok, keys, 0)
+        k = k_desc.gather(batch * k_rb + safe_keys * k_rs + kv_head * k_rh, 0)
+        v = v_desc.gather(batch * v_rb + safe_keys * v_rs + kv_head * v_rh, 0)
+        lists = (batch * key_blocks + kblock) * width
+        cols = tl.arange(0, BQ * HEADS)
+        col_head = kv_head * HEADS + cols % HEADS
+        local = tl.arange(0, KB).to(tl.int64)
+        dk = tl.zeros([KB, D], tl.float32)
+        dv = tl.zeros([KB, D], tl.float32)
+        for start in tl.range(
+            first, last, BQ, num_stages=STAGES, warp_specialize=WARP_SPECIALIZE
+        ):
+            entry = start + cols // HEADS
+            inside = entry < last
+            query = tl.load(queries_ptr + lists + entry, mask=inside, other=0)
+            bits = tl.load(masks_ptr + lists + entry, mask=inside, other=0)
+            q_rows = q_desc.gather(batch * q_rb + query * q_rs + col_head * q_rh, 0)
+            do_rows = do_desc.gather(batch * o_rb + query * o_rs + col_head * o_rh, 0)
+            stat = batch * stride_lb + query.to(tl.int64) * stride_ls + col_head
+            lse = tl.load(lse_ptr + stat, mask=inside, other=float("inf"))
+            delta = tl.load(delta_ptr + stat, mask=inside, other=0.0)
+            live = inside & (lse != float("inf"))
+            lse = tl.where(live, lse, 0.0)
+            s = tl.dot(k, tl.trans(q_rows)) * scale_log2
+            chosen = (((bits[None, :] >> local[:, None]) & 1) != 0) & live[None, :]
+            p = tl.where(chosen, tl.exp2(s - lse[None, :]), 0.0)
+            dv += tl.dot(p.to(do_rows.dtype), do_rows)
+            dp = tl.dot(v, tl.trans(do_rows))
+            ds = p * (dp - delta[None, :])
+            dk += tl.dot(ds.to(q_rows.dtype), q_rows)
+        dims = tl.arange(0, D)
+        grad = (
+            batch * stride_gb
+            + kv_head * stride_gh
+            + keys[:, None] * stride_gs
+            + dims[None, :]
+        )
+        tl.atomic_add(dk_ptr + grad, dk * scale, mask=key_ok[:, None], sem="relaxed")
+        tl.atomic_add(dv_ptr + grad, dv, mask=key_ok[:, None], sem="relaxed")
+
+
+def key_grads_tma(
+    grad_out: torch.Tensor,
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    lse: torch.Tensor,
+    delta: torch.Tensor,
+    key_blocks: dict[str, torch.Tensor],
+    scale: float,
+    *,
+    query_tile: int = 4,
+    num_warps: int = 4,
+    num_stages: int = 5,
+    chunk: int = 2048,
+    warp_specialize: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """:func:`key_grads` with TMA gathers of the key, value, query and
+    output-gradient rows (Blackwell)."""
+    from triton.tools.tensor_descriptor import TensorDescriptor
+
+    if key_blocks["keys"] != 64:
+        raise ValueError("TMA key gradients take 64-key blocks")
+    batch, length, heads, dim = query.shape
+    kv_heads = key.shape[2]
+    group = heads // kv_heads
+    descs, rows = [], []
+    for t in (query, key, value, grad_out):
+        flat, row_strides = _row_view(t, dim)
+        descs.append(TensorDescriptor(flat, list(flat.shape), [dim, 1], [1, dim]))
+        rows.append(row_strides)
+    shape = tuple(key.shape)
+    dk = _workspace("dk", shape, torch.float32, key.device)
+    dv = _workspace("dv", shape, torch.float32, key.device)
+    dk.zero_()
+    dv.zero_()
+    nkb = key_blocks["counts"].shape[1]
+    width = key_blocks["queries"].shape[-1]
+    chunks = -(-width // chunk)
+    _key_grad_tma_kernel[(nkb, chunks, kv_heads * batch)](
+        *descs,
+        lse,
+        delta,
+        dk,
+        dv,
+        key_blocks["queries"],
+        key_blocks["masks"],
+        key_blocks["counts"],
+        scale,
+        scale * LOG2E,
+        key.shape[1],
+        width,
+        nkb,
+        kv_heads,
+        *rows[0],
+        *rows[1],
+        *rows[2],
+        *rows[3],
+        lse.stride(0),
+        lse.stride(1),
+        dk.stride(0),
+        dk.stride(1),
+        dk.stride(2),
+        HEADS=group,
+        KB=64,
+        BQ=query_tile,
+        D=dim,
+        CHUNK=chunk,
+        WARP_SPECIALIZE=warp_specialize,
+        STAGES=num_stages,
+        num_warps=num_warps,
+    )
+    return dk.to(key.dtype), dv.to(value.dtype)
+
+
+if triton is not None:
+
+    @triton.jit
+    def _query_tma_kernel(
+        q_desc,
+        k_desc,
+        v_desc,
+        do_desc,
+        o_ptr,
+        lse_ptr,
+        delta_ptr,
+        dq_ptr,
+        keys_ptr,
+        masks_ptr,
+        counts_ptr,
+        scale,
+        scale_log2,
+        length,
+        width,
+        blocks,
+        kv_heads,
+        q_rb,
+        q_rs,
+        q_rh,
+        k_rb,
+        k_rs,
+        k_rh,
+        v_rb,
+        v_rs,
+        v_rh,
+        o_rb,
+        o_rs,
+        o_rh,
+        stride_os,
+        stride_oh,
+        stride_ob,
+        stride_lb,
+        stride_ls,
+        HEADS: tl.constexpr,
+        QB: tl.constexpr,
+        D: tl.constexpr,
+        BN: tl.constexpr,
+        BACKWARD: tl.constexpr,
+        WARP_SPECIALIZE: tl.constexpr,
+        STAGES: tl.constexpr,
+    ):
+        """Forward (output, log-sum-exp) or, with BACKWARD, the query gradient,
+        over one block's key list with TMA gathers."""
+        block = tl.program_id(0)
+        kv_head = tl.program_id(1) % kv_heads
+        batch = tl.program_id(1) // kv_heads
+        rows = tl.arange(0, QB * HEADS)
+        q_in_block = rows // HEADS
+        head = kv_head * HEADS + rows % HEADS
+        position = block * QB + q_in_block
+        valid = position < length
+        safe_pos = tl.where(valid, position, 0)
+        q = q_desc.gather(batch * q_rb + safe_pos * q_rs + head * q_rh, 0)
+        lists = (batch * blocks + block) * width
+        count = tl.load(counts_ptr + batch * blocks + block)
+        stat = batch * stride_lb + position.to(tl.int64) * stride_ls + head
+        if BACKWARD:
+            do = do_desc.gather(batch * o_rb + safe_pos * o_rs + head * o_rh, 0)
+            lse = tl.load(lse_ptr + stat, mask=valid, other=float("inf"))
+            delta = tl.load(delta_ptr + stat, mask=valid, other=0.0)
+            live = lse != float("inf")
+            lse = tl.where(live, lse, 0.0)
+            acc = tl.zeros([QB * HEADS, D], tl.float32)
+        else:
+            m = tl.full([QB * HEADS], float("-inf"), tl.float32)
+            denom = tl.zeros([QB * HEADS], tl.float32)
+            acc = tl.zeros([QB * HEADS, D], tl.float32)
+        for start in tl.range(
+            0, count, BN, num_stages=STAGES, warp_specialize=WARP_SPECIALIZE
+        ):
+            cols = start + tl.arange(0, BN)
+            inside = cols < count
+            kid = tl.load(keys_ptr + lists + cols, mask=inside, other=0)
+            bits = tl.load(masks_ptr + lists + cols, mask=inside, other=0)
+            k = k_desc.gather(batch * k_rb + kid * k_rs + kv_head * k_rh, 0)
+            v = v_desc.gather(batch * v_rb + kid * v_rs + kv_head * v_rh, 0)
+            s = tl.dot(q, tl.trans(k)) * scale_log2
+            chosen = ((bits[None, :] >> q_in_block[:, None]) & 1) != 0
+            if BACKWARD:
+                chosen = chosen & live[:, None]
+                p = tl.where(chosen, tl.exp2(s - lse[:, None]), 0.0)
+                dp = tl.dot(do, tl.trans(v))
+                ds = p * (dp - delta[:, None])
+                acc += tl.dot(ds.to(k.dtype), k)
+            else:
+                s = tl.where(chosen, s, float("-inf"))
+                m_new = tl.maximum(m, tl.max(s, 1))
+                m_safe = tl.where(m_new == float("-inf"), 0.0, m_new)
+                p = tl.exp2(s - m_safe[:, None])
+                alpha = tl.exp2(m - m_safe)
+                denom = denom * alpha + tl.sum(p, 1)
+                acc = acc * alpha[:, None] + tl.dot(p.to(v.dtype), v)
+                m = m_new
+        dims = tl.arange(0, D)
+        offset = (
+            batch * stride_ob
+            + position[:, None] * stride_os
+            + head[:, None] * stride_oh
+            + dims[None, :]
+        )
+        if BACKWARD:
+            tl.store(
+                dq_ptr + offset,
+                (acc * scale).to(dq_ptr.dtype.element_ty),
+                mask=valid[:, None],
+            )
+        else:
+            out = acc / tl.where(denom > 0, denom, 1.0)[:, None]
+            tl.store(
+                o_ptr + offset, out.to(o_ptr.dtype.element_ty), mask=valid[:, None]
+            )
+            m_safe = tl.where(m == float("-inf"), 0.0, m)
+            lse_out = tl.where(
+                denom > 0,
+                m_safe + tl.log2(tl.where(denom > 0, denom, 1.0)),
+                float("inf"),
+            )
+            tl.store(lse_ptr + stat, lse_out, mask=valid)
+
+
+def _query_tma(
+    query,
+    key,
+    value,
+    grad_out,
+    out,
+    lse,
+    delta,
+    blocks,
+    scale,
+    *,
+    backward,
+    key_tile,
+    num_warps,
+    num_stages,
+    warp_specialize,
+):
+    from triton.tools.tensor_descriptor import TensorDescriptor
+
+    batch, length, heads, dim = query.shape
+    kv_heads = key.shape[2]
+    group = heads // kv_heads
+    descs, rows = [], []
+    for t in (query, key, value, grad_out):
+        flat, row_strides = _row_view(t, dim)
+        descs.append(TensorDescriptor(flat, list(flat.shape), [dim, 1], [1, dim]))
+        rows.append(row_strides)
+    target = torch.empty_like(query) if backward else out
+    nb = blocks["counts"].shape[1]
+    width = blocks["keys"].shape[-1]
+    _query_tma_kernel[(nb, kv_heads * batch)](
+        *descs,
+        out,
+        lse,
+        delta,
+        target,
+        blocks["keys"],
+        blocks["masks"],
+        blocks["counts"],
+        scale,
+        scale * LOG2E,
+        length,
+        width,
+        nb,
+        kv_heads,
+        *rows[0],
+        *rows[1],
+        *rows[2],
+        *rows[3],
+        target.stride(1),
+        target.stride(2),
+        target.stride(0),
+        lse.stride(0),
+        lse.stride(1),
+        HEADS=group,
+        QB=blocks["queries"],
+        D=dim,
+        BN=key_tile,
+        BACKWARD=backward,
+        WARP_SPECIALIZE=warp_specialize,
+        STAGES=num_stages,
+        num_warps=num_warps,
+    )
+    return target
+
+
+def forward_tma(
+    query,
+    key,
+    value,
+    blocks,
+    scale,
+    *,
+    key_tile=32,
+    num_warps=4,
+    num_stages=3,
+    warp_specialize=True,
+):
+    """:func:`forward` with TMA gathers and a warp-specialized pipeline."""
+    out = torch.empty_like(query)
+    batch, length, heads, _ = query.shape
+    lse = torch.empty(batch, length, heads, device=query.device, dtype=torch.float32)
+    _query_tma(
+        query,
+        key,
+        value,
+        query,
+        out,
+        lse,
+        lse,
+        blocks,
+        scale,
+        backward=False,
+        key_tile=key_tile,
+        num_warps=num_warps,
+        num_stages=num_stages,
+        warp_specialize=warp_specialize,
+    )
+    return out, lse
+
+
+def query_grad_tma(
+    grad_out,
+    query,
+    key,
+    value,
+    lse,
+    delta,
+    blocks,
+    scale,
+    *,
+    key_tile=32,
+    num_warps=4,
+    num_stages=2,
+    warp_specialize=True,
+):
+    """The query gradient with TMA gathers and a warp-specialized pipeline."""
+    return _query_tma(
+        query,
+        key,
+        value,
+        grad_out,
+        grad_out,
+        lse,
+        delta,
+        blocks,
+        scale,
+        backward=True,
+        key_tile=key_tile,
+        num_warps=num_warps,
+        num_stages=num_stages,
+        warp_specialize=warp_specialize,
+    )

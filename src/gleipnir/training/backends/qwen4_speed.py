@@ -803,7 +803,7 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
             stack.enter_context(compiled_hyper_connections())
         if receipt["qsa_indexer"] == "fused":
             # FA4 builds a bit table from the indices: only the set matters.
-            ordered = training.get("qsa_attention_backend") != "fa4"
+            ordered = training.get("qsa_attention_backend") not in ("fa4", "fa4_qblock")
             receipt["qsa_indexer_stats"] = stack.enter_context(
                 fused_qsa_indexer(ordered=ordered)
             )["stats"]

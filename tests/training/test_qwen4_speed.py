@@ -116,6 +116,12 @@ def test_split_gated_delta_conv_keeps_transformers_forward_off_cuda(reference):
     assert torch.equal(got, want)
 
 
+def test_recipe_accepts_the_query_blocked_qsa_backend():
+    student = qwen4_student()
+    student["training"].update({**SPEED, "qsa_attention_backend": "fa4_qblock"})
+    assert validate_packed_training_config(student) is True
+
+
 def test_frozen_gc_freezes_once_at_the_first_optimizer_step():
     import gc
 
