@@ -144,20 +144,25 @@ def test_stored_layers_options_validate():
     ]
 
 
-def test_host_ngram_table_moves_at_the_first_forward(reference):  # noqa: F811
+def test_host_ngram_table_gives_the_same_embeddings(reference):  # noqa: F811
     from transformers.models.qwen4_moe import modeling_qwen4_moe as module
 
     model = reference.tiny_model(0)
-    assert qwen4_memory.failures({"ngram_table": "disk"})
-    assert qwen4_memory.install_host_ngram_table(model) == 1
     (table,) = [
         m for m in model.modules() if isinstance(m, module.Qwen4MoeTextNGramEmbedding)
     ]
-    # On CPU the hook leaves the table where it is; it moves only CUDA tables.
-    before = table.ngram_embedding.weight.data_ptr()
+    ids = torch.tensor([[1, 2, 3, 4, 5]])
     with torch.no_grad():
-        table(torch.tensor([[1, 2, 3]]), None)
-    assert table.ngram_embedding.weight.data_ptr() == before
+        want = table(ids, None)
+    assert qwen4_memory.failures({"ngram_table": "disk"})
+    assert qwen4_memory.install_host_ngram_table(model) == 1
+    assert isinstance(table.ngram_embedding, qwen4_memory.HostTableEmbedding)
+    assert qwen4_memory.install_host_ngram_table(model) == 1  # idempotent
+    # The table is no parameter: a device move would leave it on the host.
+    assert all("ngram_embedding.table" not in n for n, _ in model.named_parameters())
+    assert table.ngram_embedding.weight.numel() == 0
+    with torch.no_grad():
+        torch.testing.assert_close(table(ids, None), want, rtol=0, atol=0)
 
 
 def test_training_command_flattens_stored_layers():

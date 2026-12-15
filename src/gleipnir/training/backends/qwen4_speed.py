@@ -37,7 +37,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from typing import Any
 
-HYPER_CONNECTIONS = frozenset({"eager", "compiled"})
+HYPER_CONNECTIONS = frozenset({"eager", "compiled", "autotuned"})
 QSA_INDEXERS = frozenset({"reference", "fused"})
 RESIDUAL_STREAM_DTYPES = frozenset({"autocast", "model_dtype"})
 DENSE_LORA = frozenset({"peft", "fused", "grouped"})
@@ -125,18 +125,23 @@ def hc_write(hyper, block_out, weights):
 
 
 @contextmanager
-def compiled_hyper_connections(compile: bool = True) -> Iterator[dict[str, Any]]:
+def compiled_hyper_connections(
+    compile: bool = True, mode: str | None = None
+) -> Iterator[dict[str, Any]]:
     """Replace the hyper-connection and decoder-layer forwards.
 
     Transformers checkpoints a decoder layer by wrapping its class's
     ``forward`` when the class is defined, so the replacement checkpoints the
-    same way. ``compile=False`` runs the same functions eagerly (tests).
+    same way. ``compile=False`` runs the same functions eagerly (tests);
+    ``mode`` is torch.compile's (``autotuned`` passes
+    ``max-autotune-no-cudagraphs``: Triton GEMM templates with the norm and
+    mix fused around them).
     """
     import torch
     from transformers.models.qwen4_moe import modeling_qwen4_moe as module
 
-    read = torch.compile(hc_read) if compile else hc_read
-    write = torch.compile(hc_write) if compile else hc_write
+    read = torch.compile(hc_read, mode=mode) if compile else hc_read
+    write = torch.compile(hc_write, mode=mode) if compile else hc_write
     residual = module.Qwen4MoeTextGatedResidual
     layer = module.Qwen4MoeTextDecoderLayer
     original_residual = residual.forward
@@ -206,7 +211,9 @@ def compiled_hyper_connections(compile: bool = True) -> Iterator[dict[str, Any]]
     residual.forward = residual_forward
     layer.forward = checkpointed_forward
     try:
-        yield {"hyper_connections": "compiled" if compile else "functional_eager"}
+        yield {
+            "hyper_connections": (mode or "compiled") if compile else "functional_eager"
+        }
     finally:
         residual.forward = original_residual
         layer.forward = original_layer
@@ -460,6 +467,10 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
     with ExitStack() as stack:
         if receipt["hyper_connections"] == "compiled":
             stack.enter_context(compiled_hyper_connections())
+        elif receipt["hyper_connections"] == "autotuned":
+            stack.enter_context(
+                compiled_hyper_connections(mode="max-autotune-no-cudagraphs")
+            )
         if receipt["qsa_indexer"] == "fused":
             receipt["qsa_indexer_stats"] = stack.enter_context(fused_qsa_indexer())[
                 "stats"

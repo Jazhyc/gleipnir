@@ -26,16 +26,20 @@ the rest in backward (:class:`gleipnir.kernels.qwen4_experts.ExpertsLoRACat`).
 Which layers are stored changes no result: a stored layer's backward sees the
 same tensors its recompute would have produced.
 
-``ngram_table: cpu`` keeps the per-layer n-gram embedding table (38 GiB in
-Qwen4-35B-A3B, frozen) in pinned host memory; Transformers' module already
-looks rows up on the table's device and copies them to the GPU. The table moves
-at the first training forward, after any device placement by the trainer.
+``ngram_table: host`` keeps the per-layer n-gram embedding table (38 GiB in
+Qwen4-35B-A3B, frozen) in pinned host memory, and a GPU kernel gathers the
+rows each pack needs over the host link (about 2 ms for a 16K pack), with no
+synchronizing lookup on the host.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
+
+import torch
+
+from gleipnir.kernels import host_gather
 
 # Bytes per token, measured on one B200 with the round-3 options (BF16
 # stream, fused dense LoRA, compiled hyper-connections, FA4 QSA, cuDNN GDN,
@@ -76,7 +80,7 @@ def stored_layers(training: Mapping[str, Any]) -> dict[str, Any] | None:
     return options
 
 
-NGRAM_TABLES = frozenset({"gpu", "cpu"})
+NGRAM_TABLES = frozenset({"gpu", "host"})
 
 
 def ngram_table(training: Mapping[str, Any]) -> str:
@@ -322,22 +326,41 @@ def install_stored_layer_planner(
 
 
 def install_host_ngram_table(model: Any) -> int:
-    """Move each n-gram table to pinned host memory at its first training
-    forward; returns the number of tables."""
-    import torch
+    """Replace each n-gram table with :class:`HostTableEmbedding`; returns the
+    number of tables."""
     from transformers.models.qwen4_moe import modeling_qwen4_moe as module
 
     tables = [
         m for m in model.modules() if isinstance(m, module.Qwen4MoeTextNGramEmbedding)
     ]
-
-    def before(module_, args):
-        weight = module_.ngram_embedding.weight
-        if weight.device.type == "cuda":
-            weight.data = weight.data.to("cpu").pin_memory()
-            torch.cuda.empty_cache()
-        return None
-
     for table in tables:
-        table.register_forward_pre_hook(before)
+        if not isinstance(table.ngram_embedding, HostTableEmbedding):
+            table.ngram_embedding = HostTableEmbedding(table.ngram_embedding)
     return len(tables)
+
+
+class HostTableEmbedding(torch.nn.Module):
+    """A frozen embedding whose table lives in pinned host memory.
+
+    ``weight`` is an empty placeholder that follows the module's device, so
+    Transformers' n-gram module keeps the ids on the GPU, and a device move by
+    the trainer leaves the table where it is. Lookups gather rows from host
+    memory in a GPU kernel (:mod:`gleipnir.kernels.host_gather`).
+    """
+
+    def __init__(self, embedding: torch.nn.Embedding) -> None:
+        super().__init__()
+        table = embedding.weight.detach()
+        device = table.device
+        table = table.to("cpu")
+        if torch.cuda.is_available():
+            table = table.pin_memory()
+        self.table = table  # neither a parameter nor a buffer: never moved
+        self.embedding_dim = table.shape[1]
+        self.weight = torch.nn.Parameter(
+            torch.empty(0, table.shape[1], dtype=table.dtype, device=device),
+            requires_grad=False,
+        )
+
+    def forward(self, index: torch.Tensor) -> torch.Tensor:
+        return host_gather.gather_rows(self.table, index)

@@ -910,7 +910,7 @@ def configure_adapted_model(model: Any, training: Mapping[str, Any]) -> dict[str
         from gleipnir.kernels import lora_linear
 
         receipt["projection_groups"] = lora_linear.install_projection_groups(model)
-    if qwen4_memory.ngram_table(training) == "cpu":
+    if qwen4_memory.ngram_table(training) == "host":
         receipt["host_ngram_tables"] = qwen4_memory.install_host_ngram_table(model)
     if (options := qwen4_memory.stored_layers(training)) is not None:
         receipt["stored_layers"] = {
