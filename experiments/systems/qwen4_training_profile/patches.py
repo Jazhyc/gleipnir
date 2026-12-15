@@ -358,7 +358,76 @@ def install_hybrid_qsa(dynamic: bool | None = None) -> Callable[[], None]:
     return uninstall
 
 
+def install_stack_sampler() -> Callable[[], None]:
+    """Sample the main thread's Python stack every 20 ms (diagnostics).
+
+    Containers here refuse ptrace, so py-spy cannot attach; a daemon thread
+    reads ``sys._current_frames()`` instead. At exit the most frequent stacks
+    and a per-second timeline of the innermost frames are written to
+    ``$GLEIPNIR_STACK_SAMPLES`` (JSON). Native time shows as the Python line
+    that called into it.
+    """
+    import atexit
+    import collections
+    import json
+    import os
+    import sys
+    import threading
+    import time
+
+    target = os.environ.get("GLEIPNIR_STACK_SAMPLES", "stack_samples.json")
+    main = threading.main_thread().ident
+    stacks: collections.Counter = collections.Counter()
+    timeline: dict[int, collections.Counter] = collections.defaultdict(
+        collections.Counter
+    )
+    stop = threading.Event()
+    started = time.time()
+
+    def describe(frame, depth: int = 14) -> tuple[str, ...]:
+        out = []
+        while frame is not None and len(out) < depth:
+            code = frame.f_code
+            out.append(
+                f"{os.path.basename(code.co_filename)}:{frame.f_lineno}:{code.co_name}"
+            )
+            frame = frame.f_back
+        return tuple(out)
+
+    def run() -> None:
+        while not stop.wait(0.02):
+            frame = sys._current_frames().get(main)
+            if frame is None:
+                continue
+            stack = describe(frame)
+            stacks[stack] += 1
+            timeline[int(time.time() - started)][" < ".join(stack[:4])] += 1
+
+    thread = threading.Thread(target=run, name="stack-sampler", daemon=True)
+    thread.start()
+
+    def write() -> None:
+        stop.set()
+        data = {
+            "interval_s": 0.02,
+            "top_stacks": [[n, list(st)] for st, n in stacks.most_common(60)],
+            "timeline": {
+                str(sec): c.most_common(3) for sec, c in sorted(timeline.items())
+            },
+        }
+        with open(target, "w") as handle:
+            json.dump(data, handle)
+
+    atexit.register(write)
+
+    def uninstall() -> None:
+        write()
+
+    return uninstall
+
+
 PATCHES: dict[str, Callable[[], Callable[[], None]]] = {
+    "stack_sampler": install_stack_sampler,
     "hybrid_qsa": install_hybrid_qsa,
     "fast_experts": install_fast_experts,
     "qsa_route_replay": install_qsa_route_replay,

@@ -219,7 +219,9 @@ def forward(
     for t in (query, key, value):
         if t.stride(-1) != 1:
             raise ValueError("last dimension must be contiguous")
-    out = torch.empty_like(query)
+    # Contiguous, as FA4 returns it: the compiled code after attention guards
+    # on strides, and a second layout made it recompile in training runs.
+    out = torch.empty(query.shape, device=query.device, dtype=query.dtype)
     lse = torch.empty(batch, length, heads, device=query.device, dtype=torch.float32)
     nb = blocks["counts"].shape[1]
     width = blocks["keys"].shape[-1]

@@ -88,6 +88,20 @@ def _load() -> tuple[Callable, type, Callable, Callable]:
         return utils.scalar_to_ssa(word, cutlass.Uint32)
 
     packed_mask_mod.__vec_size__ = 32
+    # FA4 keys its compile cache on a hash of the mask that mixes in repr() of
+    # every captured value; ``const_expr`` (a function) shows its address, so
+    # the persistent cache never hit and each training process recompiled
+    # every masked kernel (seconds each, inside the first updates). A stable
+    # hash: the masks' source and the FA4 build they are compiled with.
+    import hashlib
+    import inspect
+    from importlib.metadata import version
+
+    for fn in (mask_mod, packed_mask_mod):
+        source = inspect.getsource(getattr(fn, "__wrapped__", fn))
+        fn.__cute_hash__ = hashlib.sha256(
+            f"gleipnir.fa4_qsa|{version('flash-attn-4')}|{source}".encode()
+        ).hexdigest()
     return (
         interface.flash_attn_func,
         block_sparsity.BlockSparseTensorsTorch,
