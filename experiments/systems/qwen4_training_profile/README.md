@@ -399,3 +399,20 @@ start a B300 with an empty FA4 cache or the B300 archive
 `research/gleipnir/.runpod/caches/qwen4-train-b300-kernels-2026-12-15.tar.zst`
 (sha256 `7d23ef99…`). The B200 archive after this round is
 `qwen4-train-b200-kernels-2026-12-15-r4.tar.zst` (sha256 `7c86229f…`).
+
+**Small glue fixes on the B300 (`glue_arms_b300.json`, `grouped_lora_b300.json`).**
+GPU busy per pack with the full recipe went 561 -> 543 ms (16K) and 1,195 ->
+1,163 ms (28.7K row): `ple: compiled` (the per-layer embedding block after its
+projections as one compiled function: -1.9% / -1.6%), `moe_combine: compiled`
+(-0.3% / -0.6%) and the indexer's count lookup in place of a 33.5M-query
+`searchsorted` (0.45 -> 0.26 ms a call, identical results). Ten-update runs with
+`ple` and `moe_combine`: 60.3, 59.5, 59.3 s (steady 5.36-5.44 s), against
+60.6 and 60.5 s. Not selected: compiled rotary (0.4-0.6% slower) and
+`dense_lora: grouped` (at most 0.5% faster). Each compiled replacement is at
+least as close to an FP32 run of the eager code as the eager code itself, yet
+any of these options moves one pack's loss by 0.0005-0.025 and its gradients
+by 70-270% against a 0.7-1.0% run-to-run floor: the PLE gate's signed square
+root has an ill-conditioned gradient in BF16 (eager 95% from FP32 on random
+inputs), and routing amplifies small differences. Ten-update losses stay in
+the usual band. Update 1 of every run carries about 3.5 s outside its packs
+(once per process, likely the optimizer's first step).

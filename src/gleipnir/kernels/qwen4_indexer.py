@@ -300,10 +300,22 @@ def select_compression_indices(
         indices = torch.cat(
             (indices, tail.masked_fill(tail >= query_counts, -1)), dim=-1
         )
-    return (
-        torch.searchsorted(
-            attention_mask, indices.flatten(1), right=True, out_int32=True
-        ).reshape_as(indices)
-        - 1
-        + attention_mask[0, 0]
+    return count_positions(attention_mask, indices) - 1 + attention_mask[0, 0]
+
+
+def count_positions(counts: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
+    """``searchsorted(counts, indices, right=True)`` per row, by a lookup.
+
+    ``counts [B, L]`` is non-decreasing and integral, so each index from -1 to
+    L maps to one position: the table of those ``L + 2`` answers is one small
+    ``searchsorted``, and every query (``B`` rows of millions of indices for
+    QSA) becomes a gather. Indices outside [-1, L] are clamped, which leaves
+    their answers unchanged (0 below, ``L`` above, as no count exceeds L).
+    """
+    batch, length = counts.shape
+    values = torch.arange(-1, length + 1, device=counts.device, dtype=counts.dtype)
+    table = torch.searchsorted(
+        counts, values.expand(batch, -1).contiguous(), right=True, out_int32=True
     )
+    flat = indices.reshape(batch, -1).clamp(-1, length).long() + 1
+    return torch.gather(table, 1, flat).reshape_as(indices)

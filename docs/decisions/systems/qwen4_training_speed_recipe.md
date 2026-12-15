@@ -17,6 +17,8 @@ dense_lora: fused
 gated_norm: compiled
 rms_norm: compiled                     # QSA query/key norms (round 4)
 router: quack                          # fused MoE router top-k (round 4)
+ple: compiled                          # per-layer embedding block (round 4)
+moe_combine: compiled                  # shared-expert gate and add (round 4)
 ngram_table: host
 stored_layers: true
 ```
@@ -48,7 +50,9 @@ GPU busy time per pack by 4.9% (16K pack, 672 -> 639 ms) and 5.3% (28.7K row,
 1,503 -> 1,424 ms), and three ten-update runs took 74.2, 74.0 and 76.2 s
 (steady updates 6.63-6.92 s). QuACK's top-k equals softmax, top-8 and
 renormalizing (same experts on 16,373 tokens, both logit gradients 0.17%
-from FP64). On a B300 (288 GB) the same recipe runs the ten updates in 60.5 s warm, 19%
+from FP64). `ple: compiled` and `moe_combine: compiled` cut GPU busy time per pack by a
+further 2.3% on a B300 and the ten updates to 59.3-60.3 s.
+On a B300 (288 GB) the same recipe runs the ten updates in 60.5 s warm, 19%
 faster than the B200 at 3% more per hour, mostly because nearly every layer
 keeps its activations ([experiment](../../../experiments/systems/qwen4_training_profile/README.md)).
 `expert_gemm: quack` (same bits, 20% less expert-GEMM time in a pack) and
