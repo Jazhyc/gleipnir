@@ -375,9 +375,25 @@ def install_stack_sampler() -> Callable[[], None]:
     import threading
     import time
 
+    import torch
+
     target = os.environ.get("GLEIPNIR_STACK_SAMPLES", "stack_samples.json")
     main = threading.main_thread().ident
     stacks: collections.Counter = collections.Counter()
+    # Every sample (time, stack id) and every torch.cuda.synchronize call: the
+    # adaptive microbatcher synchronizes at each pack's end, so these give the
+    # pack windows to read stalls against.
+    stack_ids: dict[tuple[str, ...], int] = {}
+    samples: list[tuple[float, int]] = []
+    syncs: list[float] = []
+    original_sync = torch.cuda.synchronize
+
+    def synchronize(*args, **kwargs):
+        out = original_sync(*args, **kwargs)
+        syncs.append(time.time() - started)
+        return out
+
+    torch.cuda.synchronize = synchronize
     timeline: dict[int, collections.Counter] = collections.defaultdict(
         collections.Counter
     )
@@ -399,17 +415,25 @@ def install_stack_sampler() -> Callable[[], None]:
             frame = sys._current_frames().get(main)
             if frame is None:
                 continue
-            stack = describe(frame)
-            stacks[stack] += 1
-            timeline[int(time.time() - started)][" < ".join(stack[:4])] += 1
+            stack = describe(frame, 24)
+            now = time.time() - started
+            stacks[stack[:14]] += 1
+            timeline[int(now)][" < ".join(stack[:4])] += 1
+            samples.append((round(now, 3), stack_ids.setdefault(stack, len(stack_ids))))
 
     thread = threading.Thread(target=run, name="stack-sampler", daemon=True)
     thread.start()
 
     def write() -> None:
         stop.set()
+        torch.cuda.synchronize = original_sync
         data = {
             "interval_s": 0.02,
+            "samples": samples,
+            "stacks": [
+                list(st) for st, _ in sorted(stack_ids.items(), key=lambda kv: kv[1])
+            ],
+            "syncs": [round(t, 4) for t in syncs],
             "top_stacks": [[n, list(st)] for st, n in stacks.most_common(60)],
             "timeline": {
                 str(sec): c.most_common(3) for sec, c in sorted(timeline.items())

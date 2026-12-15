@@ -309,3 +309,39 @@ GPU work (FP8 GEMM inputs, recompute for long rows, hyper-connection fusion).
 Comparisons of options now run paired on the resident worker (each logical
 batch timed under every arm, interleaved; about 3 minutes per comparison
 against about 6 minutes of fixed startup per ten-update run).
+
+**Query-blocked QSA kernel (selected).** On long rows FA4's 128 x 128 tiles
+skip almost nothing: each query selects its own ~2,000 keys in groups of 4
+across the row, so 95% of causal tiles run on a 28.7K row and 14% of the work
+is attention a query selected (`qsa_long_rows.json`). Neighbouring queries
+share most keys (16 adjacent queries select 2.35 times one query's set;
+`qsa_union.json`), so `gleipnir.kernels.qsa_qblock` takes 16 queries x 8
+heads (128 rows) over their combined key list with a 16-bit mask per key.
+The backward is a query-block kernel for dQ and a key-block kernel for dK/dV
+(chunked lists, one partial add per chunk); both use TMA gathers and
+warp-specialized pipelines. ART's TileLang gather kernel was 2.4-3.3x slower
+than FA4 even on long rows, and FA4 with GQA packing would skip at most 13%
+more tiles. Per QSA layer, forward and backward (`qblock_e2e.json`):
+
+| | FA4 | query-blocked |
+| --- | --- | --- |
+| 28.7K row | 39.8 ms | 21.4 ms |
+| 20K row | 20.7 ms | 13.9 ms |
+| 16K pack of 14 rows | 3.4 ms | 4.2 ms |
+
+`qsa_attention_backend: fa4_qblock` uses it above 16,384 keys (one-row
+packs). Ten-update runs, three alternating pairs: 78.3, 81.4, 79.0 s against
+80.1, 87.5, 83.4 s (`r14*`); losses within the band.
+
+**Host stalls found on the way.** (1) FA4 hashed our mask functions with the
+`repr` of a captured function, which carries its address, so every process
+recompiled every masked FA4 kernel (348 objects had piled up; baseline runs
+paid it in the startup preflight, `fa4_qblock` runs in their first updates
+as 10-90 s stalls); the masks now carry a stable `__cute_hash__`. (2) The
+first FA4 call of a configuration in a process takes about 2 s even from the
+cache; the first QSA call now runs FA4 once at six lengths (`fa4_qsa.warm_up`,
+0.2-3 s). (3) Per-call buffers of about 1 GB fragmented the allocator near
+the device limit; the kernel keeps them in a grow-only workspace. The
+diagnosis used the `stack_sampler` patch (main-thread stacks every 20 ms;
+the containers refuse ptrace, so py-spy cannot attach). Stalls of a few
+seconds remain in both arms (`r14b2` update 5: 13.9 s against about 10).

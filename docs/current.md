@@ -124,7 +124,8 @@ them.
   ([finding](findings/systems/qwen4_b200_training_bringup.md)). A first
   profiling round on 2026-12-14 cut that to 17.2 s
   ([finding](findings/systems/qwen4_b200_training_speed.md)) and two more on
-  2026-12-15 to 7.5 s, about 14% MFU
+  2026-12-15 to 7.5 s, about 14% MFU (round 4 adds a query-blocked QSA
+  kernel for long rows, `fa4_qblock`: about 5% shorter ten-update runs)
   ([finding](findings/systems/qwen4_b200_training_speed_rounds2_3.md)); new
   runs use a BF16 residual stream (user decision) and the speed options
   ([decision](decisions/systems/qwen4_training_speed_recipe.md)), and release

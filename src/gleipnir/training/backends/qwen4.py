@@ -321,6 +321,25 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
             if not (query.is_cuda and query.dtype is torch.bfloat16):
                 raise ValueError(f"FA4 QSA needs BF16 CUDA inputs, got {query.dtype}")
             fa4_stats["calls"] += 1
+            if "warm_up_s" not in fa4_stats:
+                # Load FA4's configurations for every pack length before training
+                # (the first call is in the startup checks); see fa4_qsa.warm_up.
+                lengths = tuple(
+                    n
+                    for n in fa4_qsa.WARM_UP_LENGTHS
+                    if backend == "fa4" or n < QBLOCK_MIN_TOKENS
+                )
+                fa4_stats["warm_up_s"] = round(
+                    fa4_qsa.warm_up(
+                        query.shape[1],
+                        key.shape[1],
+                        query.shape[-1],
+                        indices.shape[-1],
+                        lengths=lengths,
+                        device=query.device,
+                    ),
+                    2,
+                )
             if backend == "fa4_qblock" and key.shape[-2] >= QBLOCK_MIN_TOKENS:
                 fa4_stats["qblock_calls"] += 1
                 output = qsa_qblock.qblock_qsa(

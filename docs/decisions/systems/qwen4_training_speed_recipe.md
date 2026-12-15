@@ -9,7 +9,7 @@ New Qwen4-35B-A3B training runs set, in `student.training`:
 residual_stream_dtype: model_dtype     # BF16 stream (user decision)
 hyper_connections: compiled
 qsa_indexer: fused
-qsa_attention_backend: fa4
+qsa_attention_backend: fa4_qblock     # FA4, query-blocked kernel on long rows
 gated_delta_kernel: cudnn
 gated_delta_conv: split
 expert_lora_application: fused_concat
@@ -31,6 +31,20 @@ repeats each its packs ran 1.9% faster and its runs 0.3% (within noise).
 `rms_norm: compiled`, `rotary: compiled` and a 5 GiB `stored_layers.reserve_gib`
 exist but are off: each sped packs up, none shortened ten-update runs.
 
+`qsa_attention_backend: fa4_qblock` (round 4, 2026-12-15) runs QSA calls over
+more than 16,384 keys (the packs that hold one long row) on the query-blocked
+kernel (`gleipnir.kernels.qsa_qblock`) and the rest on FA4: per QSA layer,
+forward and backward, 39.8 -> 21.4 ms on a 28.7K-token row and 20.7 -> 13.9 ms
+on a 20K row. In three alternating ten-update pairs on Pod `b2h9j70ehcrazz`
+it ran 78.3, 81.4 and 79.0 s against 80.1, 87.5 and 83.4 s (mean -4.8%;
+steady updates 7.41 against 7.97 s); paired over the same batches on the
+resident worker, 2.8% faster. Both arms now warm FA4's configurations on the
+first QSA call, and FA4's masks carry a stable compile-cache hash (it had
+recompiled every masked kernel in every process).
+`expert_gemm: quack` (same bits, 20% less expert-GEMM time in a pack) and
+`gc: frozen` exist but are off: neither shortened ten-update runs beyond
+their noise.
+
 - **BF16 residual stream: user decision, 2026-12-14.** Under autocast the
   per-layer embedding's gate returned FP32 and the residual stream stayed
   FP32 from layer 2 on. Serving, without autocast, computes a BF16 stream,
@@ -45,12 +59,14 @@ exist but are off: each sped packs up, none shortened ten-update runs.
   convolution, the host n-gram table and stored layers each compute what the
   path they replace computes, at least as close to an FP32 reference.
 - **New kernels:** FA4 for QSA and cuDNN for Gated DeltaNet match the
-  replaced kernels' isolated error (Flex/TileLang, FLA).
+  replaced kernels' isolated error (Flex/TileLang, FLA). The query-blocked
+  QSA kernel matches FA4 (output 0.15%, dq 0.6%, dk 0.4% relative, the
+  BF16 level of FA4 against ART's gather kernel) and an FP32 reference.
 
 **Before a release run.** Gleipnir 1's BF16/FA4 cell passed its parity checks
 and still lost 4.2 ID and 3.4 OOD macro pAUROC@20
 ([decision](b200_bf16_sdpa_training_default.md)), so new attention kernels
-(FA4 QSA, cuDNN GDN) and a new stream precision are cleared for release
+(FA4 and query-blocked QSA, cuDNN GDN) and a new stream precision are cleared for release
 training only by a trained and evaluated comparison against the bring-up path
 (TileLang QSA, FLA GDN, FP32 stream) on the same rows and seed. Until then
 these options serve development and pilot runs.

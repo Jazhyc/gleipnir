@@ -288,3 +288,51 @@ def fa4_qsa(
         block_sparse_tensors_bwd=backward,
     )
     return output
+
+
+WARM_UP_LENGTHS = (1024, 2048, 4096, 8192, 12288, 16384)
+
+
+def warm_up(
+    heads: int,
+    kv_heads: int,
+    dim: int,
+    selected: int,
+    *,
+    lengths: tuple[int, ...] = WARM_UP_LENGTHS,
+    device: Any = "cuda",
+) -> float:
+    """Run FA4 QSA forward and backward once at each length; returns seconds.
+
+    FA4 picks its kernel configuration from host facts about each call (token
+    totals, sequence bounds, SM count), and a process's first call to each
+    configuration loads it, about 2 s even from the disk cache. Calling this
+    before training moves those loads out of the first updates."""
+    import time
+
+    started = time.perf_counter()
+    generator = torch.Generator(device=device).manual_seed(0)
+    for length in lengths:
+        shape_q = (1, length, heads, dim)
+        shape_kv = (1, length, kv_heads, dim)
+        q, k, v = (
+            (torch.randn(s, device=device, generator=generator) * 0.1)
+            .to(torch.bfloat16)
+            .requires_grad_()
+            for s in (shape_q, shape_kv, shape_kv)
+        )
+        position = torch.arange(length, device=device)[:, None]
+        indices = (
+            torch.rand(length, selected, device=device, generator=generator)
+            * (position + 1)
+        ).to(torch.int32)[None]
+        # Identity saved-tensor hooks: the first QSA call may sit inside a
+        # checkpointed layer, whose hooks must not see this separate graph.
+        with (
+            torch.enable_grad(),
+            torch.autograd.graph.saved_tensors_hooks(lambda t: t, lambda t: t),
+        ):
+            out = fa4_qsa(q, k, v, indices, dim**-0.5)
+            out.backward(torch.ones_like(out))
+    torch.cuda.synchronize(device)
+    return time.perf_counter() - started
