@@ -15,6 +15,8 @@ gated_delta_conv: split
 expert_lora_application: fused_concat
 dense_lora: fused
 gated_norm: compiled
+rms_norm: compiled                     # QSA query/key norms (round 4)
+router: quack                          # fused MoE router top-k (round 4)
 ngram_table: host
 stored_layers: true
 ```
@@ -28,8 +30,8 @@ Pod and 238 s for round 1's selection on round 2's Pod
 defaults stay the bring-up's, so frozen bring-up commands still reproduce.
 `gated_delta_conv: split` is bit-identical to Transformers' forward; over four
 repeats each its packs ran 1.9% faster and its runs 0.3% (within noise).
-`rms_norm: compiled`, `rotary: compiled` and a 5 GiB `stored_layers.reserve_gib`
-exist but are off: each sped packs up, none shortened ten-update runs.
+`rotary: compiled` and a 5 GiB `stored_layers.reserve_gib` exist but are off:
+each sped packs up, neither shortened ten-update runs.
 
 `qsa_attention_backend: fa4_qblock` (round 4, 2026-12-15) runs QSA calls over
 more than 16,384 keys (the packs that hold one long row) on the query-blocked
@@ -41,7 +43,12 @@ steady updates 7.41 against 7.97 s); paired over the same batches on the
 resident worker, 2.8% faster. Both arms now warm FA4's configurations on the
 first QSA call, and FA4's masks carry a stable compile-cache hash (it had
 recompiled every masked kernel in every process).
-`expert_gemm: quack` (same bits, 20% less expert-GEMM time in a pack) and
+`rms_norm: compiled` and `router: quack` (round 4, 2026-12-15) together cut
+GPU busy time per pack by 4.9% (16K pack, 672 -> 639 ms) and 5.3% (28.7K row,
+1,503 -> 1,424 ms), and three ten-update runs took 74.2, 74.0 and 76.2 s
+(steady updates 6.63-6.92 s). QuACK's top-k equals softmax, top-8 and
+renormalizing (same experts on 16,373 tokens, both logit gradients 0.17%
+from FP64). `expert_gemm: quack` (same bits, 20% less expert-GEMM time in a pack) and
 `gc: frozen` exist but are off: neither shortened ten-update runs beyond
 their noise.
 

@@ -366,3 +366,21 @@ all over about 14 minutes of idle, plain-GEMM, pinned-host-table and
 resident-worker loops. The lock holder is not visible from the container
 (`dmesg` and ptrace refused). A clean run here takes 72.8-73.8 s; compare
 options with paired worker timing or repeated runs.
+
+**Glue kernels (selected: compiled query/key norms, QuACK router).** A
+profile of a 16K pack with `fa4_qblock` (`profile_now.json`, `glue_map.json`)
+puts the GEMMs at 42% of GPU time and memory-bound glue at about 40%: eager
+elementwise ops and copies (141 ms), compiled hyper-connection, norm and gate
+kernels (88 ms), expert gather and combine (47 ms). By source, the largest
+eager items were the QSA query/key RMSNorm (about 20 ms, eager in Transformers;
+`rms_norm: compiled` already existed), the router's `torch.topk` over 256
+experts (13.5 ms, 280 us a call) and the residual-stream gradient adds after
+the compiled hyper-connection backward (9.5 ms). QuACK 0.6.5 (in the lock)
+has a fused top-k with softmax and backward: 0.036 ms a call, same experts,
+`router: quack`. OpenPipe ART's fused Triton hyper-connection kernels (PR
+#1286, commit `0462c6cc`) were slower than our compiled `hc_read`/`hc_write`
+(read plus write, forward and backward, 16K tokens: 1.95 against 1.67 ms;
+eager Transformers 7.87 ms), and their RMSNorm was slower than the compiled
+one (0.86 against 0.13 ms on the query norm), so neither was adopted. GPU
+busy time per pack with both selected options: 16K 672 -> 639 ms, 28.7K row
+1,503 -> 1,424 ms; ten-update runs 74.2, 74.0, 76.2 s.
