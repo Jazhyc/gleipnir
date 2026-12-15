@@ -32,6 +32,8 @@ SPEED = {
     "expert_gemm": "quack",
     "gc": "frozen",
     "router": "quack",
+    "ple": "compiled",
+    "moe_combine": "compiled",
 }
 
 
@@ -53,6 +55,8 @@ def test_recipe_accepts_the_speed_options_and_refuses_unknown_values():
         ("expert_gemm", "cutlass"),
         ("gc", "off"),
         ("router", "tilelang"),
+        ("ple", "triton"),
+        ("moe_combine", "fused"),
     ]:
         bad = copy.deepcopy(student)
         bad["training"][key] = value
@@ -99,7 +103,9 @@ def test_training_command_passes_the_speed_options():
         "save_steps": 1,
     }
     plain = training_command(job)
-    assert not any(key in item for item in plain for key in SPEED)
+    assert not any(
+        item.startswith(f"++student.training.{key}=") for item in plain for key in SPEED
+    )
     command = training_command({**job, **SPEED})
     for key, value in SPEED.items():
         assert f"++student.training.{key}={value}" in command
@@ -116,6 +122,41 @@ def test_split_gated_delta_conv_keeps_transformers_forward_off_cuda(reference):
                 got, _ = forward_packed_monitoring_logits(model, _ids(), LENGTHS)
     assert stats["split"] == 0 and stats["original"] > 0
     assert torch.equal(got, want)
+
+
+def test_compiled_ple_matches_transformers_on_packed_rows(reference):
+    from gleipnir.training.packing import forward_packed_monitoring_logits
+
+    model = reference.tiny_model(0)
+    with torch.no_grad(), reference.reference_kernels():
+        with qwen4.packing_runtime(qwen4_student()):
+            want, _ = forward_packed_monitoring_logits(model, _ids(), LENGTHS)
+            with qwen4_speed.compiled_ple(compile=False) as stats:
+                got, _ = forward_packed_monitoring_logits(model, _ids(), LENGTHS)
+    assert stats["fused"] > 0 and stats["original"] == 0
+    torch.testing.assert_close(got, want, rtol=1e-4, atol=1e-4)
+
+
+def test_compiled_moe_combine_matches_transformers(reference):
+    from gleipnir.training.packing import forward_packed_monitoring_logits
+
+    model = reference.tiny_model(0)
+    with torch.no_grad(), reference.reference_kernels():
+        with qwen4.packing_runtime(qwen4_student()):
+            want, _ = forward_packed_monitoring_logits(model, _ids(), LENGTHS)
+            with qwen4_speed.compiled_moe_combine(compile=False) as stats:
+                got, _ = forward_packed_monitoring_logits(model, _ids(), LENGTHS)
+    assert stats["calls"] > 0
+    torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-5)
+
+
+def test_compiled_ple_needs_the_model_dtype_stream():
+    student = qwen4_student()
+    student["training"].update(
+        {**SPEED, "residual_stream_dtype": "autocast", "ple": "compiled"}
+    )
+    with pytest.raises(ValueError, match="needs residual_stream_dtype"):
+        validate_packed_training_config(student)
 
 
 def test_recipe_accepts_the_query_blocked_qsa_backend():

@@ -35,6 +35,16 @@ bring-up recipe unchanged. Measurements and checks:
   renormalizing (FP64 error 0.17% either way), 7.9x faster than
   ``torch.topk`` over 256 experts. Ties aside, the same experts are chosen;
   their order can differ, which changes only the summation order.
+- ``ple: compiled`` runs the per-layer embedding block after its embedding
+  lookup and projections (three grouped RMSNorms, the signed-sqrt sigmoid
+  gate and the 4-tap dilated packed convolution with SiLU) as one compiled
+  function on ``[batch, time, channels]``: eagerly the convolution alone is a
+  pad, slice, product and mask per tap plus two transposes. Calls without
+  packing (``seq_idx``), with a cache or with a convolution mask keep
+  Transformers' forward. Needs ``residual_stream_dtype: model_dtype``.
+- ``moe_combine: compiled`` adds the shared expert into the routed experts'
+  output through its sigmoid gate in one compiled function (eagerly a
+  sigmoid, a product and a sum, and as many kernels in backward).
 - ``gc: frozen`` collects and freezes Python's garbage collector once, at
   the first optimizer step, so its full collections no longer scan the
   model's million long-lived objects (0.4-0.7 s per collection, about every
@@ -64,6 +74,8 @@ GATED_DELTA_KERNELS = frozenset({"fla", "cudnn"})
 EXPERT_GEMMS = frozenset({"torch", "quack"})
 GC_MODES = frozenset({"default", "frozen"})
 ROUTERS = frozenset({"torch", "quack"})
+PLE_MODES = frozenset({"eager", "compiled"})
+MOE_COMBINES = frozenset({"eager", "compiled"})
 QUACK_EXPERT_LORA = frozenset({"fused_activations", "fused_concat"})
 
 
@@ -103,6 +115,14 @@ def gated_delta_kernel(training: Mapping[str, Any]) -> str:
     return str(training.get("gated_delta_kernel", "fla"))
 
 
+def moe_combine(training: Mapping[str, Any]) -> str:
+    return str(training.get("moe_combine", "eager"))
+
+
+def ple_mode(training: Mapping[str, Any]) -> str:
+    return str(training.get("ple", "eager"))
+
+
 def router(training: Mapping[str, Any]) -> str:
     return str(training.get("router", "torch"))
 
@@ -134,9 +154,15 @@ def failures(training: Mapping[str, Any]) -> list[str]:
         ("expert_gemm", expert_gemm(training), EXPERT_GEMMS),
         ("gc", gc_mode(training), GC_MODES),
         ("router", router(training), ROUTERS),
+        ("ple", ple_mode(training), PLE_MODES),
+        ("moe_combine", moe_combine(training), MOE_COMBINES),
     ):
         if value not in allowed:
             found.append(f"training.{name}={value!r}")
+    if ple_mode(training) == "compiled" and residual_stream_dtype(training) != (
+        "model_dtype"
+    ):
+        found.append("training.ple='compiled' needs residual_stream_dtype=model_dtype")
     backend = training.get("gated_delta_backend", "fla")
     if gated_delta_kernel(training) == "cudnn" and backend != "fla":
         found.append(f"training.gated_delta_kernel='cudnn' with backend {backend!r}")
@@ -737,6 +763,141 @@ def fused_dense_lora() -> Iterator[dict[str, int]]:
         Linear.forward = original
 
 
+def packed_positions(seq_idx):
+    """Each token's position within its packed sequence (``seq_idx [B, T]``)."""
+    import torch
+    import torch.nn.functional as F
+
+    positions = torch.arange(seq_idx.shape[-1], device=seq_idx.device)
+    positions = positions.expand_as(seq_idx)
+    is_start = F.pad(seq_idx[:, 1:] != seq_idx[:, :-1], (1, 0), value=True)
+    starts = torch.where(is_start, positions, torch.zeros_like(positions))
+    return positions - torch.cummax(starts, dim=-1).values
+
+
+def ple_tail(
+    hidden,
+    key,
+    value,
+    key_w,
+    query_w,
+    conv_norm_w,
+    conv_w,
+    position,
+    hc: int,
+    eps: float,
+    dilation: int,
+):
+    """``Qwen4MoeTextPLELayer.forward`` after the projections, on packed
+    sequences without a cache or mask; the convolution is
+    :func:`gleipnir.training.backends.qwen4.packed_dilated_causal_conv1d`
+    with SiLU, written on ``[B, T, C]``."""
+    import math
+
+    import torch
+    import torch.nn.functional as F
+
+    size = value.shape[-1]
+    key_n = grouped_rms_norm_function(key, key_w, eps, size).unflatten(-1, (hc, size))
+    query_n = grouped_rms_norm_function(hidden, query_w, eps, size)
+    query_n = query_n.unflatten(-1, (hc, size))
+    gate = (key_n * query_n).sum(dim=-1, keepdim=True) / math.sqrt(size)
+    gate = gate.abs().clamp_min(1e-6).sqrt() * gate.sign()
+    gated = torch.sigmoid(gate) * value.unsqueeze(-2)
+    normed = grouped_rms_norm_function(gated.flatten(-2), conv_norm_w, eps, size)
+    gated = gated.flatten(-2)
+    x = normed.to(conv_w.dtype)
+    length, width = x.shape[1], conv_w.shape[-1]
+    out = None
+    for tap in range(width):
+        offset = (width - 1 - tap) * dilation
+        shifted = F.pad(x, (0, 0, offset, 0))[:, :length] if offset else x
+        term = shifted * conv_w[:, tap]
+        if offset:
+            term = term * (position >= offset).unsqueeze(-1).to(term.dtype)
+        out = term if out is None else out + term
+    return gated + F.silu(out).to(normed.dtype)
+
+
+def moe_tail(routed, shared, gate_logit):
+    """The sparse MoE block's output: routed experts plus the gated shared one."""
+    import torch
+
+    return routed + torch.sigmoid(gate_logit) * shared
+
+
+@contextmanager
+def compiled_moe_combine(compile: bool = True) -> Iterator[dict[str, Any]]:
+    """Replace ``Qwen4MoeTextSparseMoeBlock.forward`` (``moe_combine``)."""
+    import torch
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    tail = torch.compile(moe_tail, dynamic=True) if compile else moe_tail
+    cls = module.Qwen4MoeTextSparseMoeBlock
+    original = cls.forward
+    stats = {"calls": 0}
+
+    def forward(self, hidden_states):
+        batch, length, size = hidden_states.shape
+        rows = hidden_states.view(-1, size)
+        shared = self.shared_expert(rows)
+        _, weights, experts = self.gate(rows)
+        routed = self.experts(rows, experts, weights)
+        stats["calls"] += 1
+        out = tail(routed, shared, self.shared_expert_gate(rows))
+        return out.reshape(batch, length, size)
+
+    forward.__wrapped__ = original
+    cls.forward = forward
+    try:
+        yield stats
+    finally:
+        cls.forward = original
+
+
+@contextmanager
+def compiled_ple(compile: bool = True) -> Iterator[dict[str, Any]]:
+    """Replace ``Qwen4MoeTextPLELayer.forward`` on packed calls (``ple``)."""
+    import torch
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    tail = torch.compile(ple_tail, dynamic=True) if compile else ple_tail
+    cls = module.Qwen4MoeTextPLELayer
+    original = cls.forward
+    stats = {"fused": 0, "original": 0}
+
+    def forward(self, hidden_states, input_ids, cache, conv_mask=None, **kwargs):
+        seq_idx = kwargs.get("seq_idx")
+        if cache is not None or conv_mask is not None or seq_idx is None:
+            stats["original"] += 1
+            return original(
+                self, hidden_states, input_ids, cache, conv_mask=conv_mask, **kwargs
+            )
+        stats["fused"] += 1
+        embeddings = self.ple_embedding(input_ids, cache, **kwargs)
+        out = tail(
+            hidden_states,
+            self.key_proj(embeddings),
+            self.value_proj(embeddings),
+            self.norm_key.weight,
+            self.norm_query.weight,
+            self.norm_conv.weight,
+            self.conv1d.weight.squeeze(1),
+            packed_positions(seq_idx),
+            self.hc_count,
+            self.norm_key.eps,
+            self.conv1d.dilation[0],
+        )
+        return out.to(hidden_states.dtype)
+
+    forward.__wrapped__ = original
+    cls.forward = forward
+    try:
+        yield stats
+    finally:
+        cls.forward = original
+
+
 @contextmanager
 def quack_router() -> Iterator[dict[str, Any]]:
     """Replace ``Qwen4MoeTextTopKRouter.forward`` with QuACK's fused top-k."""
@@ -841,6 +1002,8 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         "expert_gemm": expert_gemm(training),
         "gc": gc_mode(training),
         "router": router(training),
+        "ple": ple_mode(training),
+        "moe_combine": moe_combine(training),
     }
     with ExitStack() as stack:
         if receipt["hyper_connections"] == "compiled":
@@ -867,6 +1030,10 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
             receipt["gated_delta_kernel_stats"] = stack.enter_context(
                 cudnn_gated_delta()
             )
+        if receipt["moe_combine"] == "compiled":
+            receipt["moe_combine_calls"] = stack.enter_context(compiled_moe_combine())
+        if receipt["ple"] == "compiled":
+            receipt["ple_stats"] = stack.enter_context(compiled_ple())
         if receipt["router"] == "quack":
             receipt["router_stats"] = stack.enter_context(quack_router())
         if receipt["gc"] == "frozen":
