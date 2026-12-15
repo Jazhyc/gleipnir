@@ -48,7 +48,10 @@ GPU busy time per pack by 4.9% (16K pack, 672 -> 639 ms) and 5.3% (28.7K row,
 1,503 -> 1,424 ms), and three ten-update runs took 74.2, 74.0 and 76.2 s
 (steady updates 6.63-6.92 s). QuACK's top-k equals softmax, top-8 and
 renormalizing (same experts on 16,373 tokens, both logit gradients 0.17%
-from FP64). `expert_gemm: quack` (same bits, 20% less expert-GEMM time in a pack) and
+from FP64). On a B300 (288 GB) the same recipe runs the ten updates in 60.5 s warm, 19%
+faster than the B200 at 3% more per hour, mostly because nearly every layer
+keeps its activations ([experiment](../../../experiments/systems/qwen4_training_profile/README.md)).
+`expert_gemm: quack` (same bits, 20% less expert-GEMM time in a pack) and
 `gc: frozen` exist but are off: neither shortened ten-update runs beyond
 their noise.
 

@@ -384,3 +384,18 @@ eager Transformers 7.87 ms), and their RMSNorm was slower than the compiled
 one (0.86 against 0.13 ms on the query norm), so neither was adopted. GPU
 busy time per pack with both selected options: 16K 672 -> 639 ms, 28.7K row
 1,503 -> 1,424 ms; ten-update runs 74.2, 74.0, 76.2 s.
+
+**B300 (Pod `yi3tphrlsxvub8`, B300 SXM6, 268 GiB, 1,100 W limit, 2,032 MHz;
+AMD EPYC 9555 host, 13.6-CPU quota).** The same recipe (`fa4_qblock`,
+compiled query/key norms, QuACK router) ran ten updates in 60.6 and 60.5 s
+warm (steady 5.48 and 5.47 s), against 74.2, 74.0 and 76.2 s on the B200
+(steady 6.63-6.92 s): 19% faster for $9.29 against $8.99 an hour. The
+planner stores 34-40 of 40 layers per pack (B200: 15-31), and the two warm
+runs agree to 0.1 s per update (no driver-lock stalls on this host); the
+first run paid 24 s compiling FA4 for SM103 in update 5. Losses in the
+band. FA4's backward-preprocess compile key omits the architecture, so the
+B200 cache archive's FA4 objects fail on SM103 (`cudaErrorNoKernelImageForDevice`);
+start a B300 with an empty FA4 cache or the B300 archive
+`research/gleipnir/.runpod/caches/qwen4-train-b300-kernels-2026-12-15.tar.zst`
+(sha256 `7d23ef99…`). The B200 archive after this round is
+`qwen4-train-b200-kernels-2026-12-15-r4.tar.zst` (sha256 `7c86229f…`).
