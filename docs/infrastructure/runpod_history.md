@@ -832,4 +832,10 @@ recipe took 76.8 s there. `672oj5zkf0pf2y` was terminated at 09:14 UTC
 (`podTerminate`; `myself.pods` then listed only `b2h9j70ehcrazz`) after its
 receipts, logs and the QuACK configuration file were copied to the box and
 checked by checksum; about $23. `b2h9j70ehcrazz` is kept running at the
-user's instruction.
+user's instruction. To check whether its driver-lock stalls follow
+the machine, a probe B200 was requested at the user's instruction; every data
+center reported no supply for a minute, then `p36r0894x7q7dx` (US-NC-2,
+machine `ln97zod82rmk`) was created at 16:35 UTC. A control run on
+`b2h9j70ehcrazz` showed no freezes without a training process, so an idle
+check could not tell the machines apart; the probe was terminated unused at
+16:36 UTC (`podTerminate`; `myself.pods` then listed only `b2h9j70ehcrazz`).
