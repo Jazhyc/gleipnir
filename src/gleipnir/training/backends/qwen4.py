@@ -610,12 +610,16 @@ def expose_gated_delta_kernels(model: Any) -> int:
     for layer in layers:
         if getattr(layer, "_gleipnir_gdn_slot", False):
             continue
-        forward = layer.forward
+        # An instance-level forward is kept; otherwise the class's is looked up
+        # per call, so a later replacement of the class forward still applies.
+        instance = layer.__dict__.get("forward")
 
-        def scoped_forward(*args, _layer=layer, _forward=forward, **kwargs):
+        def scoped_forward(*args, _layer=layer, _instance=instance, **kwargs):
             token = _CURRENT_GDN.set(_layer)
             try:
-                return _forward(*args, **kwargs)
+                if _instance is not None:
+                    return _instance(*args, **kwargs)
+                return type(_layer).forward(_layer, *args, **kwargs)
             finally:
                 _CURRENT_GDN.reset(token)
 

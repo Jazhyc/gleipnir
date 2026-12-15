@@ -500,6 +500,32 @@ def test_gated_delta_slots_dispatch_per_layer_and_fail_closed(reference):
             qwen4._CURRENT_GDN.reset(token)
 
 
+def test_gated_delta_slots_follow_a_later_class_forward(reference):
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    model = reference.tiny_model(0)
+    with reference.reference_kernels():
+        qwen4.expose_gated_delta_kernels(model)
+    layer = next(
+        m for m in model.modules() if isinstance(m, module.Qwen4MoeTextGatedDeltaNet)
+    )
+    cls = type(layer)
+    original = cls.forward
+    seen = []
+
+    def forward(self, hidden_states, **kwargs):
+        seen.append(qwen4._CURRENT_GDN.get())
+        return hidden_states
+
+    cls.forward = forward
+    try:
+        x = torch.zeros(1, 2, layer.hidden_size)
+        assert layer(x) is x
+    finally:
+        cls.forward = original
+    assert seen == [layer]  # the replacement ran inside the layer's slot
+
+
 def test_gated_delta_override_replaces_only_fla_slots(reference):
     from transformers.models.qwen4_moe import modeling_qwen4_moe as module
 

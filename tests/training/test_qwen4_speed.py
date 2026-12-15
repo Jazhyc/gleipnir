@@ -27,6 +27,7 @@ SPEED = {
     "gated_norm": "compiled",
     "rms_norm": "compiled",
     "rotary": "compiled",
+    "gated_delta_conv": "split",
     "gated_delta_kernel": "cudnn",
 }
 
@@ -44,6 +45,7 @@ def test_recipe_accepts_the_speed_options_and_refuses_unknown_values():
         ("gated_norm", "triton"),
         ("rms_norm", "triton"),
         ("rotary", "triton"),
+        ("gated_delta_conv", "joint"),
         ("gated_delta_kernel", "flashqla"),
     ]:
         bad = copy.deepcopy(student)
@@ -91,6 +93,19 @@ def test_training_command_passes_the_speed_options():
     command = training_command({**job, **SPEED})
     for key, value in SPEED.items():
         assert f"++student.training.{key}={value}" in command
+
+
+def test_split_gated_delta_conv_keeps_transformers_forward_off_cuda(reference):
+    from gleipnir.training.packing import forward_packed_monitoring_logits
+
+    model = reference.tiny_model(0)
+    with torch.no_grad(), reference.reference_kernels():
+        with qwen4.packing_runtime(qwen4_student()):
+            want, _ = forward_packed_monitoring_logits(model, _ids(), LENGTHS)
+            with qwen4_speed.split_gated_delta_conv() as stats:
+                got, _ = forward_packed_monitoring_logits(model, _ids(), LENGTHS)
+    assert stats["split"] == 0 and stats["original"] > 0
+    assert torch.equal(got, want)
 
 
 def test_rms_norm_function_matches_the_module(reference):

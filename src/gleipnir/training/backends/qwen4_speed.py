@@ -44,6 +44,7 @@ DENSE_LORA = frozenset({"peft", "fused", "grouped"})
 GATED_NORMS = frozenset({"eager", "compiled"})
 RMS_NORMS = frozenset({"eager", "compiled"})
 ROTARY = frozenset({"eager", "compiled"})
+GATED_DELTA_CONVS = frozenset({"fused", "split"})
 GATED_DELTA_KERNELS = frozenset({"fla", "cudnn"})
 
 
@@ -75,6 +76,10 @@ def rotary(training: Mapping[str, Any]) -> str:
     return str(training.get("rotary", "eager"))
 
 
+def gated_delta_conv(training: Mapping[str, Any]) -> str:
+    return str(training.get("gated_delta_conv", "fused"))
+
+
 def gated_delta_kernel(training: Mapping[str, Any]) -> str:
     return str(training.get("gated_delta_kernel", "fla"))
 
@@ -93,6 +98,7 @@ def failures(training: Mapping[str, Any]) -> list[str]:
         ("gated_norm", gated_norm(training), GATED_NORMS),
         ("rms_norm", rms_norm(training), RMS_NORMS),
         ("rotary", rotary(training), ROTARY),
+        ("gated_delta_conv", gated_delta_conv(training), GATED_DELTA_CONVS),
         ("gated_delta_kernel", gated_delta_kernel(training), GATED_DELTA_KERNELS),
     ):
         if value not in allowed:
@@ -451,6 +457,165 @@ def compiled_rotary(compile: bool = True) -> Iterator[dict[str, Any]]:
         module.apply_rotary_pos_emb = original
 
 
+def _split_conv_function():
+    import torch
+    from causal_conv1d.cpp_functions import (
+        _causal_conv1d_fwd_cpp,
+        causal_conv1d_bwd_function,
+    )
+
+    class SplitCausalConv(torch.autograd.Function):
+        """Dao's causal convolution run per channel slice of a channel-last
+        ``[B, C, T]`` input. Each output comes back as a contiguous
+        ``[B, T, C_i]`` tensor (the layout the GDN kernels take, which a split
+        of one output would have to copy), and backward writes each slice's
+        input gradient into one channel-last buffer (no concatenation)."""
+
+        @staticmethod
+        def forward(ctx, x, weight, bias, seq_idx, sizes, silu):
+            batch, _, length = x.shape
+            outs, start = [], 0
+            for size in sizes:
+                part = slice(start, start + size)
+                out = x.new_empty(batch, length, size)
+                _causal_conv1d_fwd_cpp(
+                    x=x[:, part],
+                    weight=weight[part],
+                    bias=None if bias is None else bias[part],
+                    seq_idx=seq_idx,
+                    initial_states=None,
+                    out=out.transpose(1, 2),
+                    final_states_out=None,
+                    silu_activation=silu,
+                )
+                outs.append(out)
+                start += size
+            ctx.save_for_backward(x, weight, bias, seq_idx)
+            ctx.sizes, ctx.silu = sizes, silu
+            return tuple(outs)
+
+        @staticmethod
+        def backward(ctx, *grads):
+            x, weight, bias, seq_idx = ctx.saved_tensors
+            batch, channels, length = x.shape
+            dx = x.new_empty(batch, length, channels).transpose(1, 2)
+            dweight = torch.zeros_like(weight) if ctx.needs_input_grad[1] else None
+            dbias = (
+                torch.zeros_like(bias)
+                if bias is not None and ctx.needs_input_grad[2]
+                else None
+            )
+            start = 0
+            for size, grad in zip(ctx.sizes, grads, strict=True):
+                part = slice(start, start + size)
+                if grad is None:
+                    dx[:, part].zero_()
+                else:
+                    _, dw, db, _ = causal_conv1d_bwd_function(
+                        x[:, part],
+                        weight[part],
+                        None if bias is None else bias[part],
+                        grad.contiguous().transpose(1, 2),
+                        seq_idx,
+                        None,
+                        None,
+                        dx[:, part],
+                        False,
+                        ctx.silu,
+                    )
+                    if dweight is not None:
+                        dweight[part] = dw
+                    if dbias is not None:
+                        dbias[part] = db
+                start += size
+            return dx, dweight, dbias, None, None, None
+
+    return SplitCausalConv
+
+
+@contextmanager
+def split_gated_delta_conv() -> Iterator[dict[str, int]]:
+    """Training forward of ``Qwen4MoeTextGatedDeltaNet`` (no cache) with the
+    convolution split per query, key and value (:func:`_split_conv_function`):
+    Transformers convolves the joint projection and splits the output, so the
+    GDN kernel copies each part to contiguous memory, its gradients are
+    concatenated again in backward, and a one-element ``cat`` copies the
+    output. Everything else is Transformers' code; calls with a cache, a
+    dilated convolution or off CUDA run Transformers' forward."""
+    import torch.nn.functional as F
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    cls = module.Qwen4MoeTextGatedDeltaNet
+    original = cls.forward
+    functions: list = []  # built on first use: needs causal-conv1d (GPU hosts)
+    stats = {"split": 0, "original": 0}
+
+    def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
+        if (
+            cache is not None
+            or not hidden_states.is_cuda
+            or self.conv1d.dilation[0] != 1
+            or self.activation not in ("silu", "swish", None)
+        ):
+            stats["original"] += 1
+            return original(
+                self,
+                hidden_states,
+                cache=cache,
+                attention_mask=attention_mask,
+                **kwargs,
+            )
+        stats["split"] += 1
+        if not functions:
+            functions.append(_split_conv_function())
+        hidden_states = module.apply_mask_to_padding_states(
+            hidden_states, attention_mask
+        )
+        batch_size, seq_len, _ = hidden_states.shape
+        mixed_qkv = self.in_proj_qkv(hidden_states).transpose(1, 2)
+        z = self.in_proj_z(hidden_states).reshape(
+            batch_size, seq_len, -1, self.head_v_dim
+        )
+        b = self.in_proj_b(hidden_states)
+        a = self.in_proj_a(hidden_states)
+        query, key, value = functions[0].apply(
+            mixed_qkv,
+            self.conv1d.weight.squeeze(1),
+            self.conv1d.bias,
+            kwargs.pop("seq_idx", None),
+            (self.key_dim, self.key_dim, self.value_dim),
+            self.activation is not None,
+        )
+        query = query.view(batch_size, seq_len, -1, self.head_k_dim)
+        key = key.view(batch_size, seq_len, -1, self.head_k_dim)
+        value = value.view(batch_size, seq_len, -1, self.head_v_dim)
+        beta = b.sigmoid()
+        g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
+        core_attn_out, _ = module.torch_chunk_gated_delta_rule(
+            query,
+            key,
+            value,
+            g=g,
+            beta=beta,
+            initial_state=None,
+            output_final_state=False,
+            use_qk_l2norm_in_kernel=True,
+            cu_seqlens=kwargs.pop("cu_seq_lens_q", None),
+            **kwargs,
+        )
+        core_attn_out = core_attn_out.reshape(-1, self.head_v_dim)
+        z = z.reshape(-1, self.head_v_dim)
+        core_attn_out = self.norm(core_attn_out, z)
+        core_attn_out = core_attn_out.reshape(batch_size, seq_len, -1)
+        return self.out_proj(core_attn_out)
+
+    cls.forward = forward
+    try:
+        yield stats
+    finally:
+        cls.forward = original
+
+
 @contextmanager
 def compiled_gated_norm(compile: bool = True) -> Iterator[dict[str, Any]]:
     import torch
@@ -544,6 +709,7 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         "gated_norm": gated_norm(training),
         "rms_norm": rms_norm(training),
         "rotary": rotary(training),
+        "gated_delta_conv": gated_delta_conv(training),
         "gated_delta_kernel": gated_delta_kernel(training),
     }
     with ExitStack() as stack:
@@ -563,6 +729,10 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
             stack.enter_context(compiled_rms_norm())
         if receipt["rotary"] == "compiled":
             stack.enter_context(compiled_rotary())
+        if receipt["gated_delta_conv"] == "split":
+            receipt["gated_delta_conv_calls"] = stack.enter_context(
+                split_gated_delta_conv()
+            )
         if receipt["gated_delta_kernel"] == "cudnn":
             receipt["gated_delta_kernel_stats"] = stack.enter_context(
                 cudnn_gated_delta()
