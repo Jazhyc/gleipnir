@@ -29,6 +29,10 @@ bring-up recipe unchanged. Measurements and checks:
   QuACK from SonicMoE's pinned build (:mod:`gleipnir.kernels.quack_gemm`)
   instead of torch's CUTLASS kernel: the same bits, less time on skewed
   routing. Each GEMM shape is tuned once per process.
+- ``gc: frozen`` collects and freezes Python's garbage collector once, at
+  the first optimizer step, so its full collections no longer scan the
+  model's million long-lived objects (0.4-0.7 s per collection, about every
+  third update of the benchmark). Newer objects are collected as before.
 - ``residual_stream_dtype: model_dtype`` keeps the residual stream in the
   model's dtype. Under autocast the per-layer embedding's gate returns FP32,
   which made the stream FP32 from layer 2 on (``autocast``, the bring-up
@@ -52,6 +56,7 @@ ROTARY = frozenset({"eager", "compiled"})
 GATED_DELTA_CONVS = frozenset({"fused", "split"})
 GATED_DELTA_KERNELS = frozenset({"fla", "cudnn"})
 EXPERT_GEMMS = frozenset({"torch", "quack"})
+GC_MODES = frozenset({"default", "frozen"})
 QUACK_EXPERT_LORA = frozenset({"fused_activations", "fused_concat"})
 
 
@@ -91,6 +96,10 @@ def gated_delta_kernel(training: Mapping[str, Any]) -> str:
     return str(training.get("gated_delta_kernel", "fla"))
 
 
+def gc_mode(training: Mapping[str, Any]) -> str:
+    return str(training.get("gc", "default"))
+
+
 def expert_gemm(training: Mapping[str, Any]) -> str:
     return str(training.get("expert_gemm", "torch"))
 
@@ -112,6 +121,7 @@ def failures(training: Mapping[str, Any]) -> list[str]:
         ("gated_delta_conv", gated_delta_conv(training), GATED_DELTA_CONVS),
         ("gated_delta_kernel", gated_delta_kernel(training), GATED_DELTA_KERNELS),
         ("expert_gemm", expert_gemm(training), EXPERT_GEMMS),
+        ("gc", gc_mode(training), GC_MODES),
     ):
         if value not in allowed:
             found.append(f"training.{name}={value!r}")
@@ -716,6 +726,30 @@ def fused_dense_lora() -> Iterator[dict[str, int]]:
 
 
 @contextmanager
+def frozen_gc() -> Iterator[dict[str, Any]]:
+    """Freeze the garbage collector at the first optimizer step (once)."""
+    import gc
+
+    from torch.optim.optimizer import register_optimizer_step_pre_hook
+
+    stats: dict[str, Any] = {"frozen_objects": None, "collected": None}
+
+    def freeze(optimizer: Any, args: Any, kwargs: Any) -> None:
+        if stats["frozen_objects"] is None:
+            stats["collected"] = gc.collect()
+            gc.freeze()
+            stats["frozen_objects"] = gc.get_freeze_count()
+
+    handle = register_optimizer_step_pre_hook(freeze)
+    try:
+        yield stats
+    finally:
+        handle.remove()
+        if stats["frozen_objects"] is not None:
+            gc.unfreeze()
+
+
+@contextmanager
 def quack_expert_gemm() -> Iterator[dict[str, Any]]:
     """Route :mod:`gleipnir.kernels.qwen4_experts`' grouped GEMMs to QuACK.
 
@@ -762,6 +796,7 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         "gated_delta_conv": gated_delta_conv(training),
         "gated_delta_kernel": gated_delta_kernel(training),
         "expert_gemm": expert_gemm(training),
+        "gc": gc_mode(training),
     }
     with ExitStack() as stack:
         if receipt["hyper_connections"] == "compiled":
@@ -788,6 +823,8 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
             receipt["gated_delta_kernel_stats"] = stack.enter_context(
                 cudnn_gated_delta()
             )
+        if receipt["gc"] == "frozen":
+            receipt["gc_stats"] = stack.enter_context(frozen_gc())
         if receipt["expert_gemm"] == "quack":
             receipt["expert_gemm_stats"] = stack.enter_context(quack_expert_gemm())
         if receipt["dense_lora"] in ("fused", "grouped"):

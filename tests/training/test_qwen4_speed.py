@@ -30,6 +30,7 @@ SPEED = {
     "gated_delta_conv": "split",
     "gated_delta_kernel": "cudnn",
     "expert_gemm": "quack",
+    "gc": "frozen",
 }
 
 
@@ -49,6 +50,7 @@ def test_recipe_accepts_the_speed_options_and_refuses_unknown_values():
         ("gated_delta_conv", "joint"),
         ("gated_delta_kernel", "flashqla"),
         ("expert_gemm", "cutlass"),
+        ("gc", "off"),
     ]:
         bad = copy.deepcopy(student)
         bad["training"][key] = value
@@ -112,6 +114,25 @@ def test_split_gated_delta_conv_keeps_transformers_forward_off_cuda(reference):
                 got, _ = forward_packed_monitoring_logits(model, _ids(), LENGTHS)
     assert stats["split"] == 0 and stats["original"] > 0
     assert torch.equal(got, want)
+
+
+def test_frozen_gc_freezes_once_at_the_first_optimizer_step():
+    import gc
+
+    weight = torch.nn.Parameter(torch.ones(2))
+    optimizer = torch.optim.SGD([weight], lr=0.1)
+    try:
+        with qwen4_speed.frozen_gc() as stats:
+            assert stats["frozen_objects"] is None
+            weight.grad = torch.ones(2)
+            optimizer.step()
+            frozen = stats["frozen_objects"]
+            assert frozen > 0 and gc.get_freeze_count() > 0
+            optimizer.step()
+            assert stats["frozen_objects"] == frozen
+        assert gc.get_freeze_count() == 0
+    finally:
+        gc.unfreeze()
 
 
 def test_rms_norm_function_matches_the_module(reference):
