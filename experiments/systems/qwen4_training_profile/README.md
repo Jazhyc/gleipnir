@@ -264,3 +264,48 @@ stored layer for long rows. Comparisons of 1–2% effects need three or more
 repeats per arm. Arm launchers and the comparison helpers are with the
 logs on the box (`logs/runpod/qwen4_training_profile/arm_scripts/`); compiler
 caches for this stack are `.runpod/caches/qwen4-train-b200-kernels-2026-12-15.tar.zst`.
+
+## Round 4 (2026-12-15): SonicMoE, host and stalls
+
+User instruction 2026-12-15 (morning): optimize again, SonicMoE first; keep
+the Pod for further work. Receipts in `results/qwen4_training_profile/round4/`.
+
+**SonicMoE.** Its kernels (frozen weights, no LoRA) are 2.5× faster on the GPU
+than our expert path (16K pack 1.85 against 4.7 ms per layer; captured
+routing, `sonic_captured.json`), but our per-expert LoRA cannot enter its
+fused gather and SwiGLU epilogues without new kernels. Its QuACK grouped
+GEMMs, used as a drop-in for `torch._grouped_mm` in the concatenated expert
+LoRA (`expert_gemm: quack`), give the same bits and cut the expert GEMMs by
+20% inside a pack (16K: 143 → 112 ms; 28.7K row: 244 → 195 ms;
+`r4_*_{torch,quack}.kernels.json`), which is 2-5% of a pack. QuACK's
+autotuner tunes for every new shape (2.7-5 s each), so each GEMM shape is
+tuned once per power-of-two size bucket and the choice kept in the kernel
+cache (3.5 min once per machine). Ten-update runs cannot resolve the gain:
+paired over the same 20 batches on the worker, 143.8 s (torch) against
+143.3 s (QuACK). Not selected.
+
+**Host.** The first Pod (`672oj5zkf0pf2y`, Xeon 8568Y+, 20.4-CPU quota,
+shared) ran the round-3 recipe in 85.9-91.2 s with packs host-bound (16K pack
+0.82 s, 0.65 s of it GPU busy). On round 2's machine (`b2h9j70ehcrazz`, Xeon
+6960P, 34.85-CPU quota) the same recipe ran 75.3-77.7 s (four runs, mean
+76.7 s). Binding the process to the GPU's NUMA node did not help.
+
+**Stalls.** No allocator retries. Python's full garbage collections scan
+about a million long-lived objects, 0.4-0.7 s each, about every third update
+(`stalls.json`); freezing them (`gc: frozen`, once at the first optimizer
+step) took the paired 20 batches from 155.5 to 147.0 s. In ten-update runs
+it leaves steady updates unchanged alone (7.36 against 7.38 s, two runs) and
+its first pack stalled for 9 s in both runs (unexplained); with
+`OMP_NUM_THREADS=8` (torch otherwise uses 144 threads on a 34.85-CPU quota)
+the steady update is 7.21 s and the runtime 75.1/75.9 s. Changing the thread
+count inside a process invalidates `torch.compile`'s guards and sends the
+hyper-connections to eager code (out of memory), so it must be set at start.
+
+**CUDA graphs.** Not worth it here: inside a 16K pack the GPU is idle 10.7 ms
+of 0.704 s (1.5%, 103 gaps, mostly copies outside the decoder layers;
+`gaps_16k.json`). The step is GPU-bound on this host; the levers left reduce
+GPU work (FP8 GEMM inputs, recompute for long rows, hyper-connection fusion).
+
+Comparisons of options now run paired on the resident worker (each logical
+batch timed under every arm, interleaved; about 3 minutes per comparison
+against about 6 minutes of fixed startup per ten-update run).
