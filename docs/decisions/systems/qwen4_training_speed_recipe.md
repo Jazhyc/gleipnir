@@ -7,7 +7,7 @@ New Qwen4-35B-A3B training runs set, in `student.training`:
 
 ```yaml
 residual_stream_dtype: model_dtype     # BF16 stream (user decision)
-hyper_connections: compiled
+hyper_connections: fused               # Triton HC read/write (round 4)
 qsa_indexer: fused
 qsa_attention_backend: fa4_qblock     # FA4, query-blocked kernel on long rows
 gated_delta_kernel: cudnn
@@ -50,7 +50,13 @@ GPU busy time per pack by 4.9% (16K pack, 672 -> 639 ms) and 5.3% (28.7K row,
 1,503 -> 1,424 ms), and three ten-update runs took 74.2, 74.0 and 76.2 s
 (steady updates 6.63-6.92 s). QuACK's top-k equals softmax, top-8 and
 renormalizing (same experts on 16,373 tokens, both logit gradients 0.17%
-from FP64). `ple: compiled` and `moe_combine: compiled` cut GPU busy time per pack by a
+from FP64). `hyper_connections: fused` (Triton kernels around the cuBLAS projections,
+[`qwen4_hc.py`](../../../src/gleipnir/kernels/qwen4_hc.py)) cut GPU busy time per
+pack by a further 3.6% / 2.8% at unchanged peak memory and the ten updates to
+57.4, 57.4 and 58.0 s on a B300 (steady 5.16-5.20 s); one read and write is
+1.29 -> 1.12 ms at 16K tokens and its stream gradient closer to FP32 than the
+compiled path's (0.193 against 0.203%).
+`ple: compiled` and `moe_combine: compiled` cut GPU busy time per pack by a
 further 2.3% on a B300 and the ten updates to 59.3-60.3 s.
 On a B300 (288 GB) the same recipe runs the ten updates in 60.5 s warm, 19%
 faster than the B200 at 3% more per hour, mostly because nearly every layer

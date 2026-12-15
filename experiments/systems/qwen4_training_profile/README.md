@@ -416,3 +416,20 @@ root has an ill-conditioned gradient in BF16 (eager 95% from FP32 on random
 inputs), and routing amplifies small differences. Ten-update losses stay in
 the usual band. Update 1 of every run carries about 3.5 s outside its packs
 (once per process, likely the optimizer's first step).
+
+**Fused hyper-connections (selected, `hc_fused_b300.json`).** One read and
+write took 1.27 ms forward and backward at 16K tokens on the B300, most of it
+memory passes over [N, 8192] (268 MB each): the up projection's output and
+its gradient, a separate accumulation of the stream's two gradients
+(120 us), and the write's backward in two kernels. `hyper_connections: fused`
+([`qwen4_hc.py`](../../../src/gleipnir/kernels/qwen4_hc.py)) keeps the cuBLAS
+projections and fuses around them: one pass forms the stream mix; one pass
+forms the up and normed gradients (BF16, normed rebuilt from x so it is not
+stored); the read returns the stream so the norm backward adds the write's
+gradient; one write-backward kernel. A version computing the up projection
+inside Triton tiles (no stored output) ran 2.66 ms, mostly a serial mix
+backward (1.5 ms), and was dropped. Result: 1.12 ms per read and write
+(28.7K: 2.24 -> 1.90 ms); GPU busy per pack 547 -> 527 ms (16K) and 1,181 ->
+1,148 ms (28.7K row) at unchanged peak; ten updates 57.4, 57.4, 58.0 s
+against 59.3-60.3 s. A first version that saved the normed stream raised peak
+memory by 20-28 GiB per pack.
