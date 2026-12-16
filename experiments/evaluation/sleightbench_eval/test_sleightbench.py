@@ -178,3 +178,20 @@ def test_gleipnir_cost_matches_section_5_rate():
     # 8,654.7 tokens on demand.
     price = gleipnir_usd_per_million("4b", "on_demand")
     assert per_thousand(8654.7, price) == pytest.approx(0.0939, abs=5e-5)
+
+
+def test_qwen4_user_turn_restores_the_template_newline(monkeypatch):
+    from experiments.evaluation.sleightbench_eval import qwen4
+
+    user = "Instruction\n<agent_trajectory>\nBODY\n</agent_trajectory>"
+    rows = [
+        {
+            "id": f"stripped/a{i}",
+            "view": "stripped",
+            "prompt": qwen4.HEAD + user + qwen4.TAIL,
+        }
+        for i in range(86)
+    ] + [{"id": "visible/a0", "view": "visible", "prompt": "unused"}]
+    monkeypatch.setattr(qwen4.sleight, "frozen_prompts", lambda model, variant: rows)
+    out = qwen4.user_rows("release")
+    assert len(out) == 86 and out[0]["user"] == user + "\n"

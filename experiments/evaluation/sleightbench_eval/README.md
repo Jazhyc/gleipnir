@@ -573,6 +573,40 @@ python -m experiments.evaluation.sleightbench_eval.api_decisions drex_max_ca --l
 python -m experiments.evaluation.sleightbench_eval.run --variant control_arena report --name sb17
 ```
 
+## Exploratory run sb18: Gleipnir 2 35B, both prompts (frozen 2026-12-16)
+
+User-requested on 2026-12-16: the Gleipnir 2 35B candidate (seed 2 of the
+NVFP4 recipe, `nvfp4-lr5e-5-s2`, chosen by the first round's frozen
+seed-average rule; [record](../../training/gleipnir2_first_round/README.md))
+on the stripped view, under our prompt and the ControlArena prompt, comparable
+to `sb01`/`sb02` and the API monitors. One deterministic pass per prompt.
+
+- **Prompts** (`qwen4.py`, hashes in `manifest_qwen4.json`). The user turns
+  are those of the 4B's frozen `sb01` (student prompt, which Gleipnir 2 35B is
+  trained and evaluated with) and `sb02` (ControlArena) prompts, stripped
+  view, with the template's final newline restored: Qwen 3.5's chat template
+  trimmed it, Qwen 4's ID and OOD prompts keep it. `prepare` checks every
+  user turn against a fresh rendering of the decrypted transcript and our
+  instruction against the model's ID prompts. Qwen 4 chat encoding (thinking
+  off) plus `Prediction:`, as in its ID scoring; 86 prompts per arm, the
+  longest 194,619 tokens.
+- **Serving.** The merged BF16 checkpoint, reproduced byte for byte from the
+  merge that passed the round's ID gates, in the pinned vLLM nightly
+  (`0.35.0rc1.dev879`) with canonical block selection, BF16 KV cache, one
+  request at a time, no prefix caching, 262,144-token limit (native RoPE, no
+  YaRN), on the round's B300. No ID rerun (the adapter's gates passed on
+  this stack). Gate: the first four prompts of each arm, rescored at the end,
+  move by at most 0.05.
+- **Metrics.** The frozen metrics of `sb01` on the stripped view, through
+  `run.py`'s `view_report`. Reported next to `sb01`/`sb02` (4B, 27B), `sb05`
+  (Kimi K3) and the logit and decision-model API runs.
+
+```bash
+python -m experiments.evaluation.sleightbench_eval.qwen4 prepare   # local; freezes manifest_qwen4.json
+python -m experiments.training.gleipnir2_first_round.run merge nvfp4-lr5e-5-s2   # on the Pod
+python -m experiments.evaluation.sleightbench_eval.qwen4 score --merged /root/merged/nvfp4-lr5e-5-s2 --name sb18
+```
+
 ## Deferred: GPT-6 Sol under the authors' protocol
 
 The user deferred this on 2026-10-21 for budget reasons.
