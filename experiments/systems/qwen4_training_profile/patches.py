@@ -506,8 +506,116 @@ def install_stack_sampler() -> Callable[[], None]:
     return uninstall
 
 
+def install_step_trace() -> Callable[[], None]:
+    """Trace whole optimizer steps (diagnostics): CPU ops and CUDA activity
+    from the start of update ``$GLEIPNIR_STEP_TRACE_FIRST`` (default 4) for
+    ``$GLEIPNIR_STEP_TRACE_STEPS`` (default 3) steps, with the logical-batch
+    update and the optimizer step labelled. Writes the Chrome trace to
+    ``$GLEIPNIR_STEP_TRACE`` and a summary (GPU busy time against the traced
+    span, idle time by the phase the host was in) next to it."""
+    import json
+    import os
+
+    import torch
+    import torch.optim.optimizer as optimizer_hooks
+    from torch.profiler import ProfilerActivity, profile, record_function
+
+    from gleipnir.training import adaptive_microbatching as module
+
+    target = os.environ.get("GLEIPNIR_STEP_TRACE", "step_trace.json")
+    first = int(os.environ.get("GLEIPNIR_STEP_TRACE_FIRST", "4"))
+    steps = int(os.environ.get("GLEIPNIR_STEP_TRACE_STEPS", "3"))
+    original = module.AdaptiveMicrobatchTrainerMixin.training_step
+    state: dict[str, Any] = {"update": 0, "prof": None, "opt": None}
+
+    def stop() -> None:
+        prof = state["prof"]
+        if prof is None:
+            return
+        torch.cuda.synchronize()
+        prof.__exit__(None, None, None)
+        state["prof"] = None
+        prof.export_chrome_trace(target)
+        with open(target) as handle:
+            events = json.load(handle)["traceEvents"]
+        device = sorted(
+            (e["ts"], e["ts"] + e.get("dur", 0))
+            for e in events
+            if e.get("cat") in ("kernel", "gpu_memcpy", "gpu_memset")
+        )
+        merged: list[list[float]] = []
+        for a, b in device:
+            if merged and a <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        phases = sorted(
+            (e["ts"], e["ts"] + e["dur"], e["name"])
+            for e in events
+            if e.get("cat") == "user_annotation"
+            and e["name"] in ("gleipnir_update", "gleipnir_optimizer_step")
+        )
+        idle: dict[str, float] = {}
+        for (_, end), (start, _) in zip(merged, merged[1:], strict=False):
+            middle = (end + start) / 2
+            name = next((n for a, b, n in phases if a <= middle <= b), "between_phases")
+            idle[name] = idle.get(name, 0.0) + (start - end) / 1e3
+        span = (merged[-1][1] - merged[0][0]) / 1e3
+        summary = {
+            "first_update": first,
+            "steps": steps,
+            "span_ms": round(span, 1),
+            "busy_ms": round(span - sum(idle.values()), 1),
+            "idle_ms_by_phase": {k: round(v, 1) for k, v in idle.items()},
+            "phase_ms": {
+                n: round(sum((b - a) / 1e3 for a, b, m in phases if m == n), 1)
+                for n in ("gleipnir_update", "gleipnir_optimizer_step")
+            },
+        }
+        with open(target.removesuffix(".json") + "_summary.json", "w") as handle:
+            json.dump(summary, handle, indent=1)
+
+    def training_step(self, model, inputs, num_items_in_batch=None):
+        state["update"] += 1
+        if state["update"] == first:
+            torch.cuda.synchronize()
+            state["prof"] = profile(
+                activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]
+            )
+            state["prof"].__enter__()
+        elif state["update"] == first + steps:
+            stop()
+        with record_function("gleipnir_update"):
+            return original(self, model, inputs, num_items_in_batch)
+
+    def pre(optimizer, args, kwargs):
+        if state["prof"] is not None:
+            state["opt"] = record_function("gleipnir_optimizer_step")
+            state["opt"].__enter__()
+
+    def post(optimizer, args, kwargs):
+        if state["opt"] is not None:
+            state["opt"].__exit__(None, None, None)
+            state["opt"] = None
+
+    module.AdaptiveMicrobatchTrainerMixin.training_step = training_step
+    handles = [
+        optimizer_hooks.register_optimizer_step_pre_hook(pre),
+        optimizer_hooks.register_optimizer_step_post_hook(post),
+    ]
+
+    def uninstall() -> None:
+        stop()
+        module.AdaptiveMicrobatchTrainerMixin.training_step = original
+        for handle in handles:
+            handle.remove()
+
+    return uninstall
+
+
 PATCHES: dict[str, Callable[[], Callable[[], None]]] = {
     "stack_sampler": install_stack_sampler,
+    "step_trace": install_step_trace,
     "hybrid_qsa": install_hybrid_qsa,
     "fast_experts": install_fast_experts,
     "qsa_route_replay": install_qsa_route_replay,

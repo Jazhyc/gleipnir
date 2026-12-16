@@ -565,3 +565,55 @@ planner turns the headroom into less recompute (106 of 119 packs store all 40
 layers, against 84). Training losses run 0.01-0.02 higher, as the quantized
 forward changes the logits. Neither precision is adopted: a trained,
 evaluated comparison with `fast-lr5e-5` (0.9098 ID) comes first.
+
+## Round 7 (2026-12-16): GPU idle time, B300 `au6np3ippwvn6q`
+
+User request: reduce the GPU's idle time (the round 6 whole-batch profile put it
+near 10%). Full NVFP4 recipe (`r1d`/`r2d`).
+
+**Most of the measured idle time was the profiler's.** With Python stacks
+recorded, a pack showed 16-26% idle; traced with CUDA activity only it shows
+0.6% (16K-token pack, 0.463 s), 1.2% (13K tokens in 22 rows, 0.376 s) and none
+on the 28.7K-token row: within a pack the host stays ahead of the GPU. Over a
+whole logical batch (7 packs, 117K tokens) the GPU idled 8.2% of 4.23 s
+(9 packs: 5.3%), 10-13 ms at each pack boundary plus the update's end.
+
+**The adaptive microbatcher's profile drained the queue at every pack.** With
+`adaptive_microbatching.profile` (on in the default config) it synchronized
+before and after each pack to time it, so the GPU waited while the host ran
+`model.train()` over every module, read memory statistics (1-4 ms each through
+`torch.cuda.memory_stats`) and collated the next pack. Packs are now timed
+with CUDA events, read after the update's loss check synchronizes; peak
+memory is read as before (the caching allocator counts allocations on the
+host). Same batches, alternating old and new loops three times each: 4.16 ->
+4.02 s (7 packs) and 5.33 -> 5.17 s (9 packs), 3.4% and 2.9%, losses
+identical. Records now say `"profiling": "cuda_events"`; their `seconds` are
+GPU time per pack. Ten-update runs: 50.49 and 50.64 s (`e1d`, `e2d`) against
+51.58 and 50.06 s (`r1d`, `r2d`), within run-to-run spread.
+
+**Between updates the GPU barely idles.** A trace of updates 4-6 of a real run
+(`step_trace` patch) puts about 10 ms per update in the optimizer step and
+33 ms of idle time per update outside the logical-batch step; the rest of the idle
+time is inside updates, in runs of small kernels the host launches no faster
+than the GPU runs them.
+
+**cuDNN's C++ launcher never ran.** Every Gated DeltaNet call fell back to
+Python (`'tvm_ffi.core.Tensor' object has no attribute 'data_ptr'`, about
+8,000 warnings per training log, Gleipnir 2 runs included): the launcher needs
+tvm-ffi 0.1.13 or later, the lock holds 0.1.11, and the FlashQLA target (on
+`PYTHONPATH` for TileLang) carries its own 0.1.11 ahead of the environment's.
+With tvm-ffi 0.1.16 and the target left off the path, the launcher replays its
+recordings bit for bit (440 of 440 in verify mode) and cuts a GDN call's host
+time from 472 to 315 µs, but the ten-update time did not move (50.44 s,
+`c2d`; the first run after the upgrade recompiled the CuTe DSL kernels,
+76.06 s): the GPU, not the host, sets the pace. Not adopted; the lock and
+the Pod stay on 0.1.11.
+
+**QSA key-gradient kernel** (`_key_grad_tma_kernel`, 212 ms per 7-pack
+batch): on the 28.7K-token row it takes 9.16 ms at 64-key blocks with 31% of
+the computed score pairs selected; 128-key blocks would cut gather traffic by
+37% but their two FP32 gradient accumulators at head dimension 256 fill
+Blackwell's tensor memory, and splitting them recomputes the scores. Larger
+query tiles overflow shared memory when pipelined (17-23 ms unpipelined). A
+2-CTA CuTe DSL rewrite is the remaining option, worth about 2% of a step; not
+pursued.
