@@ -159,3 +159,16 @@ def test_seed_arms_differ_from_seed_0_only_in_seed():
     assert spec["sources"] == ["nvfp4-lr5e-5", "nvfp4-lr5e-5-s1", "nvfp4-lr5e-5-s2"]
     with pytest.raises(ValueError):
         jobs.job("nvfp4-avg012")
+
+
+def test_seed_average_rule():
+    seeds = {
+        "nvfp4-lr5e-5": _summary(0.91, 0.95, 0.87),
+        "nvfp4-lr5e-5-s1": _summary(0.90, 0.95, 0.85),
+        "nvfp4-lr5e-5-s2": _summary(0.92, 0.96, 0.88),
+    }
+    above = compare.stage_4(seeds, _summary(0.91, 0.95, 0.87))
+    assert above["release_candidate"] == "nvfp4-avg012"  # ties favour the average
+    below = compare.stage_4(seeds, _summary(0.905, 0.95, 0.86))
+    assert below["release_candidate"] == "nvfp4-lr5e-5-s2"
+    assert abs(below["seed_spread"] - 0.02) < 1e-12

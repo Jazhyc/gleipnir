@@ -17,6 +17,8 @@ OUTPUT = ROOT / "results/gleipnir2_first_round"
 CONTROL = "fast-lr5e-5"
 BRINGUP = "bringup-lr5e-5"
 NVFP4 = "nvfp4-lr5e-5"
+SEEDS = ("nvfp4-lr5e-5", "nvfp4-lr5e-5-s1", "nvfp4-lr5e-5-s2")
+AVERAGE = "nvfp4-avg012"
 STAGE_1_MARGIN = 0.02
 REPLACE_MARGIN = 0.02
 SOURCE_GUARD = 0.01
@@ -81,6 +83,25 @@ def stage_3(control: dict[str, Any], nvfp4: dict[str, Any]) -> dict[str, Any]:
     return {"minus_bf16": gap, "source_changes": drops, "verdict": verdict}
 
 
+def stage_4(seeds: dict[str, dict[str, Any]], average: dict[str, Any]) -> dict:
+    """The seed average against its seeds (config.json ``seed_average``): the
+    release candidate is the average if its macro ID pAUROC@20 is at least
+    the seeds' mean, else the ID-best seed."""
+    values = {arm: m["macro"]["pauroc_at_20"] for arm, m in seeds.items()}
+    mean = sum(values.values()) / len(values)
+    best = max(values, key=values.__getitem__)
+    score = average["macro"]["pauroc_at_20"]
+    return {
+        "seeds": values,
+        "seed_mean": mean,
+        "seed_spread": max(values.values()) - min(values.values()),
+        "average": score,
+        "average_minus_mean": score - mean,
+        "average_minus_best_seed": score - values[best],
+        "release_candidate": AVERAGE if score >= mean else best,
+    }
+
+
 def main() -> None:
     scored = {
         path.parent.name: metrics(json.loads(path.read_text()))
@@ -111,6 +132,8 @@ def main() -> None:
         report["stage_2"] = stage_2(scored[CONTROL], others)
     if CONTROL in scored and NVFP4 in scored:
         report["stage_3"] = stage_3(scored[CONTROL], scored[NVFP4])
+    if AVERAGE in scored and all(arm in scored for arm in SEEDS):
+        report["stage_4"] = stage_4({a: scored[a] for a in SEEDS}, scored[AVERAGE])
     (OUTPUT / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
 

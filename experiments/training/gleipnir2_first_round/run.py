@@ -167,6 +167,46 @@ def train(arm: str, overrides: dict[str, Any]) -> None:
     )
 
 
+def build(arm: str) -> None:
+    """The average arm's adapter: the exact average of its source arms'
+    masters (:mod:`gleipnir.adapters.qwen4_average`), in place of training."""
+    from gleipnir.adapters import qwen4_average
+
+    spec = jobs.config()["arms"][arm]
+    out = jobs.OUTPUT / arm
+    if (out / "complete.json").exists():
+        raise SystemExit(f"{arm} is built; inspect {out} instead of rebuilding")
+    sources, hashes = [], {}
+    for source in spec["sources"]:
+        complete = json.loads((jobs.OUTPUT / source / "complete.json").read_text())
+        adapter = jobs.OUTPUT / source / "causal_adapter"
+        digest = file_sha256(adapter / "adapter_model.safetensors")
+        if digest != complete["master_sha256"]:
+            raise ValueError(f"{source}'s master changed since training")
+        sources.append(adapter)
+        hashes[source] = digest
+    import torch
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    started = time.time()
+    adapter = out / "causal_adapter"
+    receipt = qwen4_average.build(sources, adapter, device=device)
+    write_json(out / "build.json", {**receipt, "source_master_sha256": hashes})
+    write_json(
+        out / "complete.json",
+        {
+            "arm": arm,
+            "built_from": hashes,
+            "master_sha256": file_sha256(adapter / "adapter_model.safetensors"),
+            "adapter_config_sha256": file_sha256(adapter / "adapter_config.json"),
+            "max_relative_update_error": receipt["max_relative_update_error"],
+            "wall_seconds": time.time() - started,
+        },
+    )
+    error = receipt["max_relative_update_error"]
+    print(f"built {arm} from {spec['sources']}: max update error {error:.2e}")
+
+
 def merge(arm: str) -> None:
     from gleipnir.adapters.qwen4_merge import merge_checkpoint
 
@@ -288,7 +328,11 @@ def main() -> None:
         return
     if args.arm not in jobs.config()["arms"]:
         raise SystemExit(f"unknown arm {args.arm!r}")
-    if args.mode == "train":
+    if args.mode == "train" and jobs.config()["arms"][args.arm]["recipe"] == "average":
+        if args.set:
+            raise SystemExit("an average arm takes no overrides")
+        build(args.arm)
+    elif args.mode == "train":
         overrides = {}
         for item in args.set:
             key, value = item.split("=", 1)
