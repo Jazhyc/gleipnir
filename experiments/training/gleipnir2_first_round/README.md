@@ -95,5 +95,26 @@ against the FP32 masters in Transformers, mean absolute difference 0.0117
 1,123 rows share a score (BF16 logits). For context only: the three soft 4B
 seeds scored 0.896, 0.898 and 0.914 on the same set.
 
-**`bringup-lr5e-5`** started 01:18; its first three losses match the fast
-arm's (0.220/0.522/0.300 against 0.220/0.545/0.286).
+**`bringup-lr5e-5`** (01:18 to 06:12): its first three losses match the fast
+arm's (0.220/0.522/0.300 against 0.220/0.545/0.286). 245 updates in 16,253 s
+(66 s per update, 5.3 times the fast arm), mean of the last 20 losses 0.12–0.16
+throughout like the fast arm's; merge 2 minutes on the GPU. Gates: repeatable;
+parity mean absolute difference 0.0110 (max 0.049), correlation 0.9990, adapter
+effect 0.162.
+
+**Stage 1 passes** (`comparison.json`):
+
+| Arm | Macro pAUROC@20 | STRIDE | Gloom | Macro AUROC | Macro Brier | Tied rows |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bringup-lr5e-5` | 0.9107 | 0.9543 | 0.8671 | 0.9792 | 0.0670 | 1,104 |
+| `fast-lr5e-5` | 0.9098 | 0.9522 | 0.8673 | 0.9787 | 0.0665 | 1,123 |
+
+Fast minus bring-up is −0.0009 macro (the rule allows −0.02). Row by row the
+two adapters agree closely: score correlation 0.996 (Spearman 0.995), mean
+absolute score difference 0.020, the same decision at 0.5 on 98.1% of rows.
+This is the trained-and-evaluated comparison the
+[recipe decision](../../../docs/decisions/systems/qwen4_training_speed_recipe.md)
+asks for before release training: on the same rows and seed the optimized
+kernels (FA4 and query-blocked QSA, cuDNN GDN, fused hyper-connections, fused
+expert LoRA, QuACK GEMMs) and the BF16 stream match the bring-up path on held-out
+ID. Stage 2 started automatically at 06:12 (`chain.status`).
