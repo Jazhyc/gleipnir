@@ -851,4 +851,19 @@ sha256 `7c86229f…`) were copied to the box and checked by checksum; about $90.
 (`podTerminate`; `myself.pods` then empty) after its results, logs, compiler
 caches (`research/gleipnir/.runpod/caches/qwen4-train-b300-kernels-2026-12-15-r4.tar.zst`,
 sha256 `dbf9bdc2…`, with the QuACK B300 tuning file) were copied to the box and
-checked by checksum; about $38. No Pod remains.
+checked by checksum; about $38.
+
+## B300 for the first Gleipnir 2 training round, 2026-12-15/16
+
+At the user's instruction (begin training the monitors on a B300),
+`au6np3ippwvn6q` (`gleipnir2-first-round`, `NVIDIA B300 SXM6 AC`, machine
+`vpn1jt8ezycn`, AMD EPYC 9555 host with a 13.6-CPU quota, 16 vCPU, 377 GB RAM,
+image `1.3`, 400 GB container disk, no volume, $9.29/hour, snapshot
+`.runpod/gleipnir2-b300.json`) was created at 23:43 UTC on 2026-12-15 for
+[`gleipnir2_first_round`](../../experiments/training/gleipnir2_first_round/README.md).
+The round finished at 09:13 UTC on 2026-12-16; its adapters, scores, logs and
+compiler and vLLM caches
+(`research/gleipnir/.runpod/caches/gleipnir2-b300-caches-2026-12-16.tar.zst`,
+sha256 `ed2ed4bd…`, including the FlashQLA/TileLang target) were copied to the
+box and checked by checksum. The user asked to keep the Pod running (2026-12-16
+08:45 UTC); it is idle.

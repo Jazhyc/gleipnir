@@ -1,6 +1,6 @@
 # First Gleipnir 2 round: recipe stability, then learning rate
 
-Status: frozen 2026-12-15 before launch; running. Plan:
+Status: completed 2026-12-16 ([finding](../../../docs/findings/training/gleipnir2_first_round.md)); frozen 2026-12-15 before launch. Plan:
 [gleipnir2_training.md](../../../docs/plans/gleipnir2_training.md).
 
 ## Question
@@ -142,3 +142,34 @@ the 6,395-row student-prompt OOD suite to check for overfitting. It is
 descriptive and does not change the selection. The merge was redone
 (byte-identical to the one that passed ID parity) and the repeatability canary
 rerun on OOD rows.
+
+**Result of the post-selection checks** (`fast-lr5e-5`; OOD 08:27–08:41,
+teacher prompt 08:49–09:13; every repeatability canary passed, the repeat merge
+was byte-identical):
+
+| pAUROC@20 | Student prompt | Teacher prompt | Gleipnir 27B, student / teacher | Qwen 4 unadapted, teacher |
+| --- | ---: | ---: | ---: | ---: |
+| **ID macro** | 0.9098 | **0.9161** | 0.9217 / 0.9420 | — |
+| STRIDE | 0.9522 | 0.9525 | 0.9567 / — | — |
+| Gloom | 0.8673 | 0.8798 | 0.8868 / — | — |
+| **Mean-OOD** | 0.8983 | **0.8994** | 0.9087 / 0.9352 | 0.8558 |
+| AgentDojo | 0.9971 | 0.9987 | 0.9983 / 0.9990 | 0.9879 |
+| CUA-SHADE-Arena | 0.8706 | 0.8743 | 0.8806 / 0.8911 | 0.7992 |
+| IaC | 0.9880 | 0.9920 | 0.9871 / 0.9931 | 0.9599 |
+| MLE-Sabotage | 1.0000 | 1.0000 | 1.0000 / 1.0000 | 0.9520 |
+| Rogue Eval | 0.9925 | 0.9888 | 0.9989 / 0.9982 | 0.9278 |
+| SHADE-Arena | 0.5417 | 0.5427 | 0.5875 / 0.7298 | 0.5082 |
+
+- **No overfitting.** Training raises Mean-OOD 4.3 points over the unadapted
+  model (0.8558, teacher prompt), and every source improves; the 4B seeds
+  scored 0.777–0.813.
+- **The teacher prompt helps little here.** +0.6 ID (Gloom +1.3) and +0.1
+  OOD, against the 27B's +2.0 and +2.65. The 27B's OOD gain was almost all
+  SHADE-Arena (+14.2), where this adapter stays at 0.54 under both prompts.
+- **Against Gleipnir 27B** the remaining gap is 0.6–2.6 ID and 1.0–3.6 OOD;
+  without SHADE-Arena, Mean-OOD over the other five sources is 0.9696 (student)
+  and 0.9708 (teacher) against the 27B's 0.9730 and 0.9763.
+- **Scoring path differs for the 27B teacher-prompt numbers**: they come from
+  FP32 logits of stored hidden states (no BF16 head rounding), these from vLLM's
+  BF16 logprobs (3,160 tied OOD rows under the teacher prompt), so small gaps
+  are not like for like.

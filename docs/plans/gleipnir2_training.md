@@ -1,8 +1,9 @@
 # Gleipnir 2 first training round: LR screen and BF16 baseline
 
-Status: planned, not launched. Training starts in the next session (user,
-2026-12-15; funding applied for and expected, so runs go ahead now); the run's
-experiment README freezes its data, prompts and selection rule before launch.
+Status: done 2026-12-16 ([experiment](../../experiments/training/gleipnir2_first_round/README.md),
+[finding](../findings/training/gleipnir2_first_round.md)): the optimized recipe
+matched the bring-up path and 5e-5 stayed. Planned 2026-12-15 (funding applied
+for and expected, so runs went ahead).
 
 Date: 2026-12-15.
 

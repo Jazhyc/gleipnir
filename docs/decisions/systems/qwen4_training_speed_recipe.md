@@ -95,5 +95,7 @@ and still lost 4.2 ID and 3.4 OOD macro pAUROC@20
 ([decision](b200_bf16_sdpa_training_default.md)), so new attention kernels
 (FA4 and query-blocked QSA, cuDNN GDN) and a new stream precision are cleared for release
 training only by a trained and evaluated comparison against the bring-up path
-(TileLang QSA, FLA GDN, FP32 stream) on the same rows and seed. Until then
-these options serve development and pilot runs.
+(TileLang QSA, FLA GDN, FP32 stream) on the same rows and seed. **Cleared
+2026-12-16**: on the full Gleipnir 1 data at seed 0 the recipe scored 0.9098
+macro ID pAUROC@20 against the bring-up path's 0.9107, score correlation 0.996
+([finding](../../findings/training/gleipnir2_first_round.md)).

@@ -132,9 +132,11 @@ them.
   runs use a BF16 residual stream (user decision) and the speed options
   ([decision](decisions/systems/qwen4_training_speed_recipe.md)), and release
   training waits on one evaluated comparison against the bring-up path.
-  Speed work has stopped (user, 2026-12-15); next is monitor training on B300s,
-  first checking the optimized recipe against the bring-up path, then an LR
-  screen, evaluated on ID only ([plan](plans/gleipnir2_training.md)).
+  Speed work has stopped (user, 2026-12-15). The first trained Qwen 4 monitor
+  (2026-12-16, B300, 5e-5 kept after an LR screen) scores 0.910 ID / 0.898
+  Mean-OOD (teacher prompt 0.916 / 0.899) against Gleipnir 27B's 0.922 / 0.909
+  (0.942 / 0.935); the optimized recipe matched the bring-up path and is
+  cleared for release training ([finding](findings/training/gleipnir2_first_round.md)).
   Further levers: [notes](plans/qwen4_training_optimization.md).
 - **H100 serving:** the fast stack (FP8 projections, lean GDN, Gigatoken,
   graphs) serves both models 1.38–1.46× faster than stock vLLM on a Lambda
