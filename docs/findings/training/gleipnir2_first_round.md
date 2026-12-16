@@ -49,7 +49,15 @@ most of the OOD gap on SHADE-Arena (0.54 against 0.59/0.73).
   27B (0.029, 0.055), underconfident at low and high scores and worst on
   SHADE-Arena; on ID they are better calibrated than Gleipnir 27B (ECE
   0.049–0.053 against 0.070).
+- **Seed average and spread.** Three NVFP4 seeds score 0.9144, 0.9076 and
+  0.9207 ID (spread 1.3 points, mostly Gloom) and 0.8981, 0.8948 and 0.8994
+  Mean-OOD (spread 0.46). Their exact weight average scores 0.9115 ID and
+  0.8963 OOD, below the seed means, so the frozen rule names seed 2 the
+  release candidate. Averaging, which gave Gleipnir 4B +1.0 ID and +1.9 OOD,
+  does not help Qwen 4; ID differences under about a point between single
+  seeds are noise
+  ([record](../../../experiments/training/gleipnir2_first_round/README.md#three-seed-average-2026-12-16-same-b300)).
 
-Caveats: one seed per arm; selection used ID only and OOD was read after it
+Caveats: one seed per arm except the NVFP4 recipe (three); selection used ID only and OOD was read after it
 (user request); the 27B's teacher-prompt numbers come from FP32 logits, these
 from vLLM's BF16 logprobs.

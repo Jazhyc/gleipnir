@@ -40,7 +40,7 @@ Decisions:
 
 Findings:
 
-- [Gleipnir 2 first round: Qwen4-35B-A3B on the Gleipnir 1 data](findings/training/gleipnir2_first_round.md) (2026-12-16): 0.910 ID / 0.898 Mean-OOD (teacher prompt 0.916 / 0.899) against Gleipnir 27B's 0.922 / 0.909 (0.942 / 0.935); optimized recipe matches the bring-up path (0.9098 vs 0.9107) at 5.3x the speed and is cleared for release training; 5e-5 stays (1e-4 0.909, 2e-5 0.901); no overfitting.
+- [Gleipnir 2 first round: Qwen4-35B-A3B on the Gleipnir 1 data](findings/training/gleipnir2_first_round.md) (2026-12-16): 0.910 ID / 0.898 Mean-OOD (teacher prompt 0.916 / 0.899) against Gleipnir 27B's 0.922 / 0.909 (0.942 / 0.935); optimized recipe matches the bring-up path (0.9098 vs 0.9107) at 5.3x the speed and is cleared for release training; 5e-5 stays (1e-4 0.909, 2e-5 0.901); no overfitting; three NVFP4 seeds span 1.3 ID / 0.46 OOD points and their weight average falls below the seed mean (seed 2 is the candidate).
 - [First trained Qwen3.8-27B monitor](findings/training/qwen38_27b_campaign.md) (2026-10-18): 0.9217 ID and 0.9087 OOD pAUROC@20 (student prompt); 0.9352 under the teacher prompt.
 - [Qwen3.8-27B monitor training (first campaign)](findings/training/qwen38_27b_monitor_training.md) (2026-10-17): soft 27B 0.922 ID / 0.909 OOD; matched hard labels 0.967 ID / 0.904 OOD; in the release configuration soft wins OOD 0.951 vs 0.933.
 - [Distillation temperature](findings/training/distillation_temperature.md) (2026-10-16): T=2/4 KD and target sharpening all lower ID pAUROC@20; keep T = 1.

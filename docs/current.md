@@ -145,7 +145,9 @@ them.
   [finding](findings/training/gleipnir2_first_round.md)). NVFP4 routed-expert
   GEMMs (`training.expert_precision=nvfp4`) train 12% faster with the same
   quality (0.914 ID, 0.898 Mean-OOD on the same rows and seed) and are part
-  of the release recipe (user, 2026-12-16).
+  of the release recipe (user, 2026-12-16). Three seeds of that recipe span
+  1.3 ID and 0.46 OOD points; their weight average falls below the seed mean,
+  so seed 2 (0.921 ID, 0.899 Mean-OOD) is the Gleipnir 2 35B candidate.
   Further levers: [notes](plans/qwen4_training_optimization.md).
 - **H100 serving:** the fast stack (FP8 projections, lean GDN, Gigatoken,
   graphs) serves both models 1.38–1.46× faster than stock vLLM on a Lambda

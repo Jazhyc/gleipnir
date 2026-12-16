@@ -234,3 +234,43 @@ observed 0.86–0.97), and worst on SHADE-Arena (ECE 0.16–0.18 against Kimi's
 (`fast-lr5e-5`), 0.049 (NVFP4) and 0.038 (`fast-lr1e-4`) against Gleipnir
 27B's 0.070 (student) and 0.059 (teacher prompt); Brier 0.0748 / 0.0726
 against 0.0759 / 0.0665.
+
+### Three-seed average (2026-12-16, same B300)
+
+Seeds 1 and 2 of `nvfp4-lr5e-5` and their exact average with seed 0
+(`nvfp4-avg012`), under the rule frozen in `config.json` (`seed_average`)
+before the seeds trained. Both seeds trained in 2,714 and 2,648 s and passed
+both serving gates (parity 0.0187 and 0.0175). The average was built in
+[`gleipnir.adapters.qwen4_average`](../../../src/gleipnir/adapters/qwen4_average.py):
+dense rank 384 and expert rank 24 per expert, every module's update the
+explicit FP64 average within 2.4e-8; it passed both gates (parity 0.0145,
+repeats exact).
+
+| | Seed 0 | Seed 1 | Seed 2 | Seed mean | Average |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ID macro pAUROC@20 | 0.9144 | 0.9076 | **0.9207** | 0.9142 | 0.9115 |
+| ID Gloom | 0.8714 | 0.8573 | 0.8778 | | 0.8633 |
+| ID STRIDE | 0.9574 | 0.9579 | 0.9637 | | 0.9598 |
+| Mean-OOD pAUROC@20 | 0.8981 | 0.8948 | 0.8994 | 0.8974 | 0.8963 |
+| Mean-OOD without SHADE-Arena | 0.9711 | 0.9676 | 0.9700 | 0.9696 | 0.9684 |
+| SHADE-Arena | 0.5332 | 0.5306 | 0.5463 | | 0.5359 |
+| CUA-SHADE-Arena | 0.8721 | 0.8658 | 0.8734 | | 0.8647 |
+| Mean-OOD AUROC | 0.9473 | 0.9443 | 0.9524 | | 0.9472 |
+
+- **Rule: the release candidate is seed 2** (`nvfp4-lr5e-5-s2`). The average
+  scores 0.27 below the seed mean on ID, so the ID-best seed is chosen.
+  OOD, reported only, agrees: the average is 0.11 below the seed mean.
+- **Seed spread.** 1.31 points on ID (Gloom 2.05, STRIDE 0.63) and 0.46 on
+  Mean-OOD, against Gleipnir 4B's 1.8 and 3.6. Single-seed ID differences
+  under about a point in this round (the NVFP4 arm's +0.46, the LR screen)
+  are within seed noise; OOD readings of one seed are representative.
+- **Averaging does not help this model**, unlike Gleipnir 4B (+1.0 ID, +1.9
+  OOD over its seed mean). The average sits between seeds 0 and 1 on every
+  set and is lowest of the four on CUA-SHADE-Arena. The cause is untested;
+  one candidate is the BF16 merge, which already loses most of each
+  adapter's routed-expert update to rounding and would lose more of an
+  averaged, smaller update.
+
+Artifacts: `results/gleipnir2_first_round/nvfp4-lr5e-5-s{1,2}/` and
+`nvfp4-avg012/` (masters verified on the box by SHA-256), logs in
+`logs/runpod/gleipnir2_first_round/`.
