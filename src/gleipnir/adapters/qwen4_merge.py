@@ -113,12 +113,29 @@ def expert_delta(weight: Any, a: Any, b: Any, scale: float) -> Any:
     return torch.einsum("o r e, e r i -> e o i", b, a).mul_(scale)
 
 
-def merge_checkpoint(base: Path, adapter: Path, output: Path) -> dict[str, Any]:
+def merge_checkpoint(
+    base: Path, adapter: Path, output: Path, device: str = "cpu"
+) -> dict[str, Any]:
+    """``device`` runs the FP32 update arithmetic (``cuda`` is much faster than
+    the CPU; matmuls stay full FP32, never TF32)."""
+    import torch
+
+    started = time.time()
+    allow_tf32 = torch.backends.cuda.matmul.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = False
+    try:
+        return _merge(base, adapter, output, torch.device(device), started)
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = allow_tf32
+
+
+def _merge(
+    base: Path, adapter: Path, output: Path, device: Any, started: float
+) -> dict:
     import torch
     from safetensors import safe_open
     from safetensors.torch import load_file, save_file
 
-    started = time.time()
     base, adapter, output = Path(base), Path(adapter), Path(output)
     config = json.loads((adapter / "adapter_config.json").read_text())
     check_config(config)
@@ -148,9 +165,9 @@ def merge_checkpoint(base: Path, adapter: Path, output: Path) -> dict[str, Any]:
                     a, b, scale = dense[key]
                     if tuple(tensor.shape) != (b.shape[0], a.shape[1]):
                         raise ValueError(f"{key}: shape {tuple(tensor.shape)} mismatch")
-                    tensor = (tensor.float() + (b.float() @ a.float()) * scale).to(
-                        tensor.dtype
-                    )
+                    a, b = a.to(device), b.to(device)
+                    update = (b.float() @ a.float()) * scale
+                    tensor = (tensor.to(device).float() + update).to(tensor.dtype).cpu()
                     remaining_dense.discard(key)
                     changed += 1
                     touched = True
@@ -172,9 +189,14 @@ def merge_checkpoint(base: Path, adapter: Path, output: Path) -> dict[str, Any]:
                             )
                         a, b = hits[0]
                         delta = expert_delta(
-                            tensor, a, b, scales[f"mlp.experts.{name}"]
+                            tensor,
+                            a.to(device),
+                            b.to(device),
+                            scales[f"mlp.experts.{name}"],
                         )
-                        tensor = (tensor.float() + delta).to(tensor.dtype)
+                        merged = tensor.to(device).float() + delta
+                        tensor = merged.to(tensor.dtype).cpu()
+                        del merged, delta
                         experts[module] = [p for p in experts[module] if p[0] is not a]
                         if not experts[module]:
                             remaining_experts.discard(module)
@@ -204,6 +226,7 @@ def merge_checkpoint(base: Path, adapter: Path, output: Path) -> dict[str, Any]:
         "accumulation": "fp32, rounded once to the checkpoint dtype",
         "shards_sha256": shard_sha,
         "seconds": time.time() - started,
+        "device": str(device),
         "torch": torch.__version__,
     }
     (output / "gleipnir_merge.json").write_text(json.dumps(report, indent=2) + "\n")

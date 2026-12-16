@@ -66,3 +66,34 @@ adapter, completion, merge, reference, serving gates, predictions, summary),
 logs under `logs/runpod/gleipnir2_first_round/`.
 
 ## Run log
+
+**Pod** `au6np3ippwvn6q` (B300 SXM6 PC `GPU-1d3953ba…`, driver 595.112.07, EPYC
+9555 with a 13.6-CPU quota, 3 TB RAM, 400 GB disk), created 2026-12-15 23:43
+UTC. Setup took two minutes. The B300 kernel archive lacks the isolated
+FlashQLA target that holds the bring-up arm's TileLang, so it was copied from
+`qwen4-train-b200-kernels-2026-12-15.tar.zst`; TileLang then builds for SM103
+and matches its reference (0.2–0.3% relative, forward and gradients). With the
+target on the path, cuDNN GDN's C++ launcher logs a fallback to Python
+(`tvm_ffi.core.Tensor` has no `data_ptr`); the fast arm's steady rate equals the
+benchmark's, so it costs nothing measurable.
+
+**`fast-lr5e-5`** (2026-12-15 23:52 to 2026-12-16 01:18): 245 updates in
+3,051 s (24.9K tokens/s, median update 11.5 s), mean training loss 0.152; every
+row once, finite. The merge first ran on the CPU at about 2.4 minutes per
+shard; it was stopped after 15 of 33 and rerun with the FP32 arithmetic on the
+GPU (110 s, 390 tensors). Gates: repeatable over three passes; served scores
+against the FP32 masters in Transformers, mean absolute difference 0.0117
+(max 0.060), correlation 0.9986, adapter effect 0.154. ID (3,012 rows, 384 s,
+88K prompt tokens/s):
+
+| Source | pAUROC@20 | AUROC | Brier | Balanced accuracy |
+| --- | ---: | ---: | ---: | ---: |
+| STRIDE | 0.9522 | 0.9896 | 0.0441 | 0.9455 |
+| Gloom | 0.8673 | 0.9677 | 0.0889 | 0.8797 |
+| **Macro** | **0.9098** | **0.9787** | **0.0665** | **0.9126** |
+
+1,123 rows share a score (BF16 logits). For context only: the three soft 4B
+seeds scored 0.896, 0.898 and 0.914 on the same set.
+
+**`bringup-lr5e-5`** started 01:18; its first three losses match the fast
+arm's (0.220/0.522/0.300 against 0.220/0.545/0.286).

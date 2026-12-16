@@ -33,6 +33,11 @@ UV_PROJECT_ENVIRONMENT=$RT uv sync -q --locked --python 3.12 \
   --no-group serve --group train --group cu130 > $L/install.log 2>&1
 echo "training packages installed $(date -Is)"
 zstd -dc /root/kernels.tar.zst | tar -x -C /
+# The bring-up arm's TileLang lives in the isolated FlashQLA target
+# (.cache/kernels/flashqla-da06429), which the B300 archive lacks; it is taken
+# from qwen4-train-b200-kernels-2026-12-15.tar.zst and copied as
+# /root/flashqla.tar.zst (TileLang builds for SM103 at run time).
+[ -f /root/flashqla.tar.zst ] && zstd -dc /root/flashqla.tar.zst | tar -x -C /
 PYTHONPATH=src $RT/bin/python -m gleipnir.kernels.quack_gemm fetch
 uv pip freeze --python $RT/bin/python > $L/runtime_freeze.txt
 $RT/bin/python -c "import torch, transformers, peft, fla, causal_conv1d; print('runtime', torch.__version__, torch.version.cuda, transformers.__version__, peft.__version__, fla.__version__, causal_conv1d.__version__, torch.cuda.get_device_name())"

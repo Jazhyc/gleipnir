@@ -175,7 +175,10 @@ def merge(arm: str) -> None:
     adapter = out / "causal_adapter"
     if file_sha256(adapter / "adapter_model.safetensors") != complete["master_sha256"]:
         raise ValueError("master adapter changed since training")
-    report = merge_checkpoint(snapshot(), adapter, MERGED / arm)
+    import torch
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    report = merge_checkpoint(snapshot(), adapter, MERGED / arm, device=device)
     write_json(out / "merge.json", report)
     print(
         f"merged {arm}: {report['changed_tensors']} tensors in {report['seconds']:.0f}s"
