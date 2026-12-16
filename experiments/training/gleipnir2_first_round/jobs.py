@@ -63,6 +63,8 @@ def job(arm: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     the bring-up recipe) are recorded with it."""
     contract = config()
     spec = contract["arms"][arm]
+    if spec["recipe"] == "average":
+        raise ValueError(f"{arm} is built from {spec['sources']}, not trained")
     data = contract["training"]
     out = OUTPUT / arm
     result = {

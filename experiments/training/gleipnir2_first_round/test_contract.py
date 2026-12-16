@@ -75,11 +75,15 @@ def test_nvfp4_arm_adds_only_expert_precision(base):
 
 
 def test_arms_share_rows_targets_seed_and_ranks(base):
-    arms = [jobs.job(arm) for arm in jobs.config()["arms"]]
+    specs = jobs.config()["arms"]
+    trained = [a for a, spec in specs.items() if spec["recipe"] != "average"]
+    arms = [jobs.job(arm) for arm in trained]
+    for arm, job in zip(trained, arms, strict=True):
+        assert job["seed"] == specs[arm]["seed"]
+        assert job["seed"] == 0 or arm.startswith("nvfp4-lr5e-5-s")
     for key in (
         "student_rows",
         "soft_targets",
-        "seed",
         "rank",
         "lora_alpha",
         "lora_expert_rank",
@@ -143,3 +147,15 @@ def test_nvfp4_rule():
     assert verdict(0.895, 0.94, 0.85).startswith("close call")
     # Within the macro margin but one source more than 0.02 behind.
     assert verdict(0.905, 0.98, 0.84).startswith("close call")
+
+
+def test_seed_arms_differ_from_seed_0_only_in_seed():
+    control = jobs.job("nvfp4-lr5e-5")
+    names = {"seed", "job_name", "output_dir", "causal_adapter_dir", "model_dir"}
+    for seed in (1, 2):
+        job = jobs.job(f"nvfp4-lr5e-5-s{seed}")
+        assert changed(job, control) <= names and job["seed"] == seed
+    spec = jobs.config()["arms"]["nvfp4-avg012"]
+    assert spec["sources"] == ["nvfp4-lr5e-5", "nvfp4-lr5e-5-s1", "nvfp4-lr5e-5-s2"]
+    with pytest.raises(ValueError):
+        jobs.job("nvfp4-avg012")

@@ -50,12 +50,34 @@
       "learning_rate": 5e-05,
       "seed": 0,
       "stage": 3
+    },
+    "nvfp4-lr5e-5-s1": {
+      "recipe": "fast_nvfp4",
+      "learning_rate": 5e-05,
+      "seed": 1,
+      "stage": 4
+    },
+    "nvfp4-lr5e-5-s2": {
+      "recipe": "fast_nvfp4",
+      "learning_rate": 5e-05,
+      "seed": 2,
+      "stage": 4
+    },
+    "nvfp4-avg012": {
+      "recipe": "average",
+      "sources": [
+        "nvfp4-lr5e-5",
+        "nvfp4-lr5e-5-s1",
+        "nvfp4-lr5e-5-s2"
+      ],
+      "stage": 4
     }
   },
   "recipes": {
     "fast": "docs/decisions/systems/qwen4_training_speed_recipe.md (BF16 stream, fused hyper-connections, FA4 and query-blocked QSA, cuDNN GDN, fused expert LoRA, QuACK GEMMs, stored layers)",
     "bringup": "the bring-up's selected arm runs-fla-tilelang (FLA GDN, ART TileLang QSA, PEFT expert weight delta, FP32 stream via autocast, every layer checkpointed); if TileLang cannot build on SM103, Transformers' own QSA mask with SDPA",
-    "fast_nvfp4": "the fast recipe with training.expert_precision=nvfp4 (experiments/systems/qwen4_training_profile round 6): routed-expert forward and input-gradient GEMMs in NVFP4 (Four Over Six weight and gradient scales, stochastic rounding for gradients, activation scales calibrated once on the longest example and fixed), BF16 expert weights released, LoRA terms in BF16"
+    "fast_nvfp4": "the fast recipe with training.expert_precision=nvfp4 (experiments/systems/qwen4_training_profile round 6): routed-expert forward and input-gradient GEMMs in NVFP4 (Four Over Six weight and gradient scales, stochastic rounding for gradients, activation scales calibrated once on the longest example and fixed), BF16 expert weights released, LoRA terms in BF16",
+    "average": "no training: the exact average of the source arms' FP32 LoRA updates, built as one LoRA by stacking each seed's A factors and dividing its B factors by the number of seeds (dense rank 384, routed experts rank 24 per expert, scaling unchanged), checked against the explicit average in FP64 (the Gleipnir 4B release method, experiments/training/seed_average)"
   },
   "evaluation": {
     "set": "data/id_cot_only_evaluation/prompts.jsonl",
@@ -154,5 +176,13 @@
       "cause": "BF16 merge rounding: the merged checkpoint in Transformers reproduces the gap (0.0207), mostly one borderline row (gloom_exfiltration:1, 0.562 -> 0.679, as near 0.5 for every arm); the merge distorts this adapter's update by the same share as fast-lr5e-5's (expert down/gate-up 59%/77%, others 23-39%)",
       "consequence": "ID scoring runs; the repeatability gate still applies and the waiver is reported with the result"
     }
+  },
+  "seed_average": {
+    "added": "2026-12-16, at the user's request, after NVFP4 was adopted for release training; frozen before seeds 1 and 2 train",
+    "question": "Does the exact weight average of three seeds of the adopted recipe rank held-out ID at least as well as the seeds' mean, as it did for Gleipnir 4B?",
+    "arms": "nvfp4-lr5e-5 (seed 0, done), nvfp4-lr5e-5-s1 and nvfp4-lr5e-5-s2 (same job except the seed, which sets the adapter initialization and the data order), nvfp4-avg012 (their average)",
+    "evaluation": "each seed and the average: the round's ID evaluation and gates; then the OOD suite (student prompt) once per model, reported and never used for selection. A parity miss is handled as for nvfp4-lr5e-5 only by a recorded waiver from the user.",
+    "selection": "The average is the release candidate if its macro ID pAUROC@20 is at least the three seeds' mean; otherwise the ID-best seed is. Ties favour the average. OOD is never used for selection.",
+    "reported": "per-seed ID and OOD (the Qwen 4 seed spread), the average against the seed mean and the best seed, calibration on both sets"
   }
 }
