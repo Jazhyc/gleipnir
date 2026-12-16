@@ -130,9 +130,9 @@ them.
   21% MFU) with fused hyper-connections, QuACK expert GEMMs and a
   query-blocked QSA kernel ([finding](findings/systems/qwen4_training_speed_round4.md)); new
   runs use a BF16 residual stream (user decision) and the speed options
-  ([decision](decisions/systems/qwen4_training_speed_recipe.md)), and release
-  training waits on one evaluated comparison against the bring-up path.
-  Speed work has stopped (user, 2026-12-15). The first trained Qwen 4 monitor
+  ([decision](decisions/systems/qwen4_training_speed_recipe.md)), cleared for
+  release training by an evaluated comparison against the bring-up path.
+  Speed work has stopped (user, 2026-12-16). The first trained Qwen 4 monitor
   (2026-12-16, B300, 5e-5 kept after an LR screen) scores 0.910 ID / 0.898
   Mean-OOD (teacher prompt 0.916 / 0.899) against Gleipnir 27B's 0.922 / 0.909
   (0.942 / 0.935); the optimized recipe matched the bring-up path and is
@@ -140,8 +140,8 @@ them.
   student prompt (user, 2026-12-16;
   [finding](findings/training/gleipnir2_first_round.md)). NVFP4 routed-expert
   GEMMs (`training.expert_precision=nvfp4`) train 12% faster with the same
-  quality (0.914 ID, 0.898 Mean-OOD on the same rows and seed); adopting them
-  for release training is open (user).
+  quality (0.914 ID, 0.898 Mean-OOD on the same rows and seed) and are part
+  of the release recipe (user, 2026-12-16).
   Further levers: [notes](plans/qwen4_training_optimization.md).
 - **H100 serving:** the fast stack (FP8 projections, lean GDN, Gigatoken,
   graphs) serves both models 1.38–1.46× faster than stock vLLM on a Lambda

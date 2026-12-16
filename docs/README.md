@@ -199,7 +199,7 @@ Findings:
 
 Decisions:
 
-- [Qwen4-35B-A3B training: BF16 residual stream and the speed options](decisions/systems/qwen4_training_speed_recipe.md) (2026-12-15): user selection of a BF16 stream (autocast had made it FP32) plus FA4 QSA, cuDNN GDN with a split convolution, concatenated expert LoRA, fused dense LoRA, compiled hyper-connections and norms, the fused indexer, the host n-gram table and stored layers for new runs; 7.5 s per update (about 14% MFU); release training waits on an evaluated comparison.
+- [Qwen4-35B-A3B training: BF16 residual stream, the speed options and NVFP4 experts](decisions/systems/qwen4_training_speed_recipe.md) (2026-12-15, NVFP4 2026-12-16): user selection of a BF16 stream (autocast had made it FP32) plus FA4 QSA, cuDNN GDN with a split convolution, concatenated expert LoRA, fused dense LoRA, compiled hyper-connections and norms, the fused indexer, the host n-gram table, stored layers and NVFP4 routed-expert GEMMs for new runs; cleared for release training by trained comparisons (0.910 ID for the BF16 recipe, 0.914 with NVFP4).
 - [Qwen3.8-27B B200 training default](decisions/systems/qwen38_27b_b200_training_default.md) (2026-10-17): BF16/SDPA with trim and 12 stored attention layers, 25.0 s per benchmark update (−10.1%).
 - [Native FP4 MLP B200 training default](decisions/systems/b200_native_fp4_training_recipe.md) (2026-10-16) *(superseded)*: Superseded as the default on 2026-10-16 by BF16/SDPA; the profile below remains available as `qwen35_4b_b200_fp4_mlp`.
 - [BF16/SDPA B200 training default](decisions/systems/b200_bf16_sdpa_training_default.md) (2026-10-16): replaces the FP4/FA4 default after the teacher precision factorial.

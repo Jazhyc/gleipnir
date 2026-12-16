@@ -1,7 +1,7 @@
-# Qwen 4 training: BF16 residual stream and the speed options
+# Qwen 4 training: BF16 residual stream, the speed options and NVFP4 experts
 
 Status: current.
-Date: 2026-12-15
+Date: 2026-12-15 (NVFP4 experts added 2026-12-16)
 
 New Qwen4-35B-A3B training runs set, in `student.training`:
 
@@ -22,6 +22,7 @@ moe_combine: compiled                  # shared-expert gate and add (round 4)
 expert_gemm: quack                     # QuACK grouped GEMMs, same bits (round 4)
 ngram_table: host
 stored_layers: true
+expert_precision: nvfp4               # NVFP4 routed-expert GEMMs (user, 2026-12-16)
 ```
 
 Together they cut the ten-update benchmark's train runtime to 79 s on one
@@ -72,6 +73,25 @@ keeps its activations ([experiment](../../../experiments/systems/qwen4_training_
 `gc: frozen` exists but is off: neither shortened ten-update runs beyond
 their noise.
 
+- **NVFP4 routed experts: user decision, 2026-12-16.** `expert_precision:
+  nvfp4` runs the frozen routed experts' forward and input-gradient GEMMs in
+  NVFP4 (QuACK block-scaled grouped GEMMs; Four Over Six scales on weights and
+  gradients, stochastic rounding for gradients, activation scales calibrated
+  once on the longest training example and fixed) and frees the BF16 expert
+  weights from the GPU; the LoRA terms stay BF16. Blackwell only (SM100/SM103)
+  and only with `expert_lora_application: fused_concat` and `expert_gemm:
+  quack`. In the first Gleipnir 2 round, on the same rows and seed as the
+  BF16 recipe, it trained a full epoch 12% faster (2,690 against 3,051 s on a
+  B300) with the same loss curve and scored 0.9144 macro ID pAUROC@20
+  (+0.0046) and 0.8981 Mean-OOD (−0.0002)
+  ([finding](../../findings/training/gleipnir2_first_round.md),
+  [kernels](../../../experiments/systems/qwen4_training_profile/README.md#round-6-2026-12-16-nvfp4-expert-gemms-b300-au6np3ippwvn6q)).
+  Its master-to-serving parity missed the gate narrowly from BF16 merge
+  rounding (waived; the same rounding affects every adapter), so check parity
+  on each release adapter as usual. The trainer writes the calibrated scales
+  to `nvfp4_scales.json`; the B300 GEMM tunings are
+  `research/gleipnir/.runpod/caches/nvfp4-configs-v1-NVIDIA_B300_SXM6_PC.json`
+  (with `quack-configs-v2-…`, copy both to `.cache/kernels/sonic-moe-11d4576/`).
 - **BF16 residual stream: user decision, 2026-12-14.** Under autocast the
   per-layer embedding's gate returned FP32 and the residual stream stayed
   FP32 from layer 2 on. Serving, without autocast, computes a BF16 stream,
