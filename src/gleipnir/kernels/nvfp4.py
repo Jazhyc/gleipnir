@@ -77,6 +77,40 @@ if triton is not None:
         )
 
     @triton.jit
+    def _sq_error_x2(a, b):
+        """Squared round-to-nearest E2M1 error of two values already scaled
+        into [-6, 6]: a hardware round trip through E2M1 to FP16."""
+        both = tl.inline_asm_elementwise(
+            asm=(
+                "{ .reg .b8 t;"
+                " cvt.rn.satfinite.e2m1x2.f32 t, $2, $1;"
+                " cvt.rn.f16x2.e2m1x2 $0, t; }"
+            ),
+            constraints="=r,r,r",
+            args=[a, b],
+            dtype=tl.int32,
+            is_pure=True,
+            pack=1,
+        )
+        qa = (both & 0xFFFF).to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
+        qb = (
+            ((both >> 16) & 0xFFFF)
+            .to(tl.uint16)
+            .to(tl.float16, bitcast=True)
+            .to(tl.float32)
+        )
+        return (a - qa) * (a - qa) + (b - qb) * (b - qb)
+
+    @triton.jit
+    def _block_error(e0, e1, e2, e3, recip):
+        """Squared error (in units of ``1/recip``) of a block rounded to E2M1."""
+        v0 = tl.minimum(tl.maximum(e0 * recip, -6.0), 6.0)
+        v1 = tl.minimum(tl.maximum(e1 * recip, -6.0), 6.0)
+        v2 = tl.minimum(tl.maximum(e2 * recip, -6.0), 6.0)
+        v3 = tl.minimum(tl.maximum(e3 * recip, -6.0), 6.0)
+        return tl.sum(_sq_error_x2(v0, v1) + _sq_error_x2(v2, v3), axis=3)
+
+    @triton.jit
     def _hash(index, seed):
         """32 random bits per index (murmur3's finalizer)."""
         h = (index * -1640531535 + seed).to(tl.uint32)
@@ -87,17 +121,69 @@ if triton is not None:
         return h ^ (h >> 16)
 
     @triton.jit
-    def _amax_kernel(x_ptr, out_ptr, words, BLOCK: tl.constexpr):
-        """``max |x|`` of BF16 data read as 64-bit words: with the sign bits
-        cleared, BF16 magnitudes order as their integer bits."""
-        offsets = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-        w = tl.load(x_ptr + offsets, mask=offsets < words, other=0)
+    def _amax_kernel(
+        x_ptr,
+        out_ptr,
+        rows,
+        row_words,
+        stride_words,
+        BR: tl.constexpr,
+        BW: tl.constexpr,
+    ):
+        """``max |x|`` of BF16 rows read as 64-bit words (``row_words`` a row,
+        rows ``stride_words`` apart): with the sign bits cleared, BF16
+        magnitudes order as their integer bits."""
+        r = tl.program_id(0).to(tl.int64) * BR + tl.arange(0, BR)
+        c = tl.program_id(1) * BW + tl.arange(0, BW)
+        live = (r[:, None] < rows) & (c[None, :] < row_words)
+        w = tl.load(x_ptr + r[:, None] * stride_words + c[None, :], mask=live, other=0)
         w = w & 0x7FFF7FFF7FFF7FFF
         m = tl.maximum(
             tl.maximum(w & 0xFFFF, (w >> 16) & 0xFFFF),
             tl.maximum((w >> 32) & 0xFFFF, (w >> 48) & 0xFFFF),
         )
-        tl.atomic_max(out_ptr, tl.max(m, axis=0).to(tl.int32))
+        tl.atomic_max(out_ptr, tl.max(tl.max(m, axis=1), axis=0).to(tl.int32))
+
+    @triton.jit
+    def _gather_kernel(
+        q_ptr,
+        sf_ptr,
+        src_ptr,
+        out_q_ptr,
+        out_sf_ptr,
+        sf_row_ptr,
+        rows,
+        K: tl.constexpr,
+        BR: tl.constexpr,
+    ):
+        """Copies quantized rows ``src`` (scales in token tiles) to rows
+        ``r`` (scales in the padded tiles ``sf_row``)."""
+        r = tl.program_id(0) * BR + tl.arange(0, BR)
+        live = r < rows
+        src = tl.load(src_ptr + r, mask=live, other=0).to(tl.int64)
+        p = tl.load(sf_row_ptr + r, mask=live, other=0).to(tl.int64)
+        w = tl.arange(0, K // 16)  # 64-bit words of a row's K/2 bytes
+        words = tl.load(
+            q_ptr + src[:, None] * (K // 16) + w[None, :], mask=live[:, None]
+        )
+        tl.store(
+            out_q_ptr + r.to(tl.int64)[:, None] * (K // 16) + w[None, :],
+            words,
+            mask=live[:, None],
+        )
+        g = tl.arange(0, K // 64)
+        source = (
+            ((src[:, None] // 128) * (K // 64) + g[None, :]) * 128
+            + (src[:, None] % 32) * 4
+            + (src[:, None] % 128) // 32
+        )
+        target = (
+            ((p[:, None] // 128) * (K // 64) + g[None, :]) * 128
+            + (p[:, None] % 32) * 4
+            + (p[:, None] % 128) // 32
+        )
+        scales = tl.load(sf_ptr + source, mask=live[:, None])
+        tl.store(out_sf_ptr + target, scales, mask=live[:, None])
 
     @triton.jit
     def _quantize_kernel(
@@ -116,6 +202,8 @@ if triton is not None:
         HAS_SRC: tl.constexpr,
         HAS_SF_ROW: tl.constexpr,
         STOCHASTIC: tl.constexpr,
+        FOUR_OVER_SIX: tl.constexpr,
+        TENSOR_RECIP: tl.constexpr,
     ):
         """Rows ``[BR]`` x ``G`` groups of 64 elements (4 blocks of 16). Four
         bf16 load as one 64-bit word: its lowest 16 bits are the first."""
@@ -148,7 +236,7 @@ if triton is not None:
         e3 = (high & -65536).to(tl.float32, bitcast=True)
         # As torch computes QuACK's reference: dividing by a Python scalar is
         # multiplying by its rounded reciprocal; tensor divisions are exact.
-        pts = tl.load(amax_ptr) * 0.00037202380952380953
+        pts = tl.load(amax_ptr) * TENSOR_RECIP
         block_max = tl.max(
             tl.maximum(
                 tl.maximum(tl.abs(e0), tl.abs(e1)), tl.maximum(tl.abs(e2), tl.abs(e3))
@@ -161,6 +249,23 @@ if triton is not None:
         recip = tl.math.div_rn(tl.math.div_rn(1.0, pts), s8.to(tl.float32))[
             :, :, :, None
         ]
+        if FOUR_OVER_SIX:
+            # Four Over Six: also try the block maximum at 4, where E2M1's
+            # grid is finer near the top, and keep the smaller error.
+            scaled4 = tl.math.div_rn(block_max * 0.25, pts)
+            scaled4 = tl.minimum(tl.maximum(scaled4, 0.015625), 448.0)
+            s8_4 = scaled4.to(tl.float8e4nv)
+            recip4 = tl.math.div_rn(tl.math.div_rn(1.0, pts), s8_4.to(tl.float32))[
+                :, :, :, None
+            ]
+            # Errors in units of x: divide by recip squared.
+            r6 = tl.math.div_rn(tl.math.div_rn(1.0, pts), s8.to(tl.float32))
+            r4 = tl.math.div_rn(tl.math.div_rn(1.0, pts), s8_4.to(tl.float32))
+            err6 = _block_error(e0, e1, e2, e3, recip) / (r6 * r6)
+            err4 = _block_error(e0, e1, e2, e3, recip4) / (r4 * r4)
+            four = err4 < err6
+            s8 = tl.where(four, s8_4, s8)
+            recip = tl.where(four[:, :, :, None], recip4, recip)
         e0 = tl.minimum(tl.maximum(e0 * recip, -6.0), 6.0)
         e1 = tl.minimum(tl.maximum(e1 * recip, -6.0), 6.0)
         e2 = tl.minimum(tl.maximum(e2 * recip, -6.0), 6.0)
@@ -190,37 +295,63 @@ if triton is not None:
         tl.store(sf_ptr + address, packed_scales, mask=live[:, None])
 
 
+# Four Over Six scales the tensor to E4M3 256 so that a block maximum mapped to
+# 4 (scale up to 384) still fits; plain NVFP4 uses all of 448.
+TENSOR_MAX = E4M3_MAX * E2M1_MAX
+TENSOR_MAX_46 = 256.0 * E2M1_MAX
+
+
 @dataclass
 class Quantized:
     """NVFP4 rows: ``q [R, K/2]`` packed (low nibble first), ``scale`` blocked
-    ``[1, tiles, K/64, 32, 4, 4]`` E4M3, ``amax`` FP32 ``[1]``."""
+    ``[1, tiles, K/64, 32, 4, 4]`` E4M3, ``amax`` FP32 ``[1]``; the tensor
+    scale is ``amax / tensor_max``."""
 
     q: torch.Tensor
     scale: torch.Tensor
     amax: torch.Tensor
+    tensor_max: float = TENSOR_MAX
 
     @property
     def per_tensor_scale(self) -> torch.Tensor:
-        return per_tensor_scale(self.amax)
+        return per_tensor_scale(self.amax, self.tensor_max)
 
 
-def per_tensor_scale(amax: torch.Tensor) -> torch.Tensor:
-    """``amax / 2688`` as QuACK computes it (and as the kernel does)."""
-    return amax.float() / (E4M3_MAX * E2M1_MAX)
+def per_tensor_scale(
+    amax: torch.Tensor, tensor_max: float = TENSOR_MAX
+) -> torch.Tensor:
+    """``amax / tensor_max`` as QuACK computes it (and as the kernel does:
+    torch divides by a Python scalar as a multiply by its reciprocal)."""
+    return amax.float() / tensor_max
 
 
 def amax(x: torch.Tensor) -> torch.Tensor:
     """``max |x|`` as an FP32 ``[1]`` tensor, in one pass and no host sync."""
-    if not (x.is_cuda and x.dtype is torch.bfloat16 and x.is_contiguous()) or (
-        x.numel() % 4
+    rows = x.reshape(-1, x.shape[-1]) if x.is_contiguous() else x
+    if not (
+        x.is_cuda
+        and x.dtype is torch.bfloat16
+        and rows.dim() == 2
+        and rows.stride(1) == 1
+        and rows.shape[1] % 4 == 0
+        and rows.stride(0) % 4 == 0
     ):
         return torch.linalg.vector_norm(x, float("inf")).float().reshape(1)
     bits = torch.zeros(1, dtype=torch.int32, device=x.device)
-    words = x.numel() // 4
-    if words:
-        block = 4096
-        _amax_kernel[(triton.cdiv(words, block),)](
-            x.view(torch.int64), bits, words, BLOCK=block, num_warps=8
+    if rows.numel():
+        row_words = rows.shape[1] // 4
+        bw = min(triton.next_power_of_2(row_words), 512)
+        br = max(4096 // bw, 1)
+        grid = (triton.cdiv(rows.shape[0], br), triton.cdiv(row_words, bw))
+        _amax_kernel[grid](
+            rows.view(torch.int64),
+            bits,
+            rows.shape[0],
+            row_words,
+            rows.stride(0) // 4,
+            BR=br,
+            BW=bw,
+            num_warps=8,
         )
     # BF16 bits in the high half of an FP32 are the same value.
     return (bits << 16).view(torch.float32)
@@ -235,12 +366,15 @@ def quantize(
     x_amax: torch.Tensor | None = None,
     stochastic: bool = False,
     seed: int = 0,
+    four_over_six: bool = False,
 ) -> Quantized:
     """Quantize rows of ``x [*, K]`` along ``K`` (a multiple of 64).
 
     ``src_rows`` gathers: output row ``i`` quantizes ``x[src_rows[i]]``.
     ``sf_rows`` places row ``i``'s scales at blocked row ``sf_rows[i]`` of a
     buffer of ``tiles`` 128-row tiles (default: row ``i``, ``ceil(R/128)``).
+    ``four_over_six`` picks each block's scale between maxima 6 and 4 by
+    squared error (with stochastic rounding: by its round-to-nearest error).
     """
     if x.dim() != 2 or x.stride(1) != 1:
         raise ValueError("quantize takes a row-major [rows, K] tensor")
@@ -251,6 +385,7 @@ def quantize(
     tiles = -(-rows // TILE) if tiles is None else tiles
     if x_amax is None:
         x_amax = amax(x)
+    tensor_max = TENSOR_MAX_46 if four_over_six else TENSOR_MAX
     q = torch.empty(rows, k // 2, dtype=torch.uint8, device=x.device)
     scale = torch.empty(
         1, tiles, k // 64, 32, 4, 4, dtype=torch.float8_e4m3fn, device=x.device
@@ -276,9 +411,38 @@ def quantize(
             HAS_SRC=src_rows is not None,
             HAS_SF_ROW=sf_rows is not None,
             STOCHASTIC=stochastic,
+            FOUR_OVER_SIX=four_over_six,
+            TENSOR_RECIP=1.0 / tensor_max,
             num_warps=NUM_WARPS,
         )
-    return Quantized(q, scale, x_amax)
+    return Quantized(q, scale, x_amax, tensor_max)
+
+
+def gather(
+    done: Quantized, src_rows: torch.Tensor, sf_rows: torch.Tensor, tiles: int
+) -> Quantized:
+    """Rows ``src_rows`` of a quantized tensor (scales in its own row tiles)
+    with their scales in rows ``sf_rows`` of ``tiles`` 128-row tiles: the
+    same as quantizing the gathered BF16 rows, for an eighth of the reads."""
+    rows, half = src_rows.shape[0], done.q.shape[1]
+    k = half * 2
+    q = done.q.new_empty(rows, half)
+    scale = done.scale.new_zeros(1, tiles, k // 64, 32, 4, 4)
+    if rows:
+        br = 16
+        _gather_kernel[(triton.cdiv(rows, br),)](
+            done.q.view(torch.int64),
+            done.scale.view(torch.int32),
+            src_rows,
+            q.view(torch.int64),
+            scale.view(torch.int32),
+            sf_rows,
+            rows,
+            K=k,
+            BR=br,
+            num_warps=4,
+        )
+    return Quantized(q, scale, done.amax, done.tensor_max)
 
 
 def padded_rows(expert_ids: torch.Tensor, cu: torch.Tensor) -> tuple[torch.Tensor, int]:
@@ -301,26 +465,27 @@ class Weight:
     q: torch.Tensor  # [E, N, K/2]
     scale: torch.Tensor  # [E, N/128, K/64, 32, 4, 4]
     amax: torch.Tensor  # [1]
+    tensor_max: float = TENSOR_MAX
 
     @property
     def per_tensor_scale(self) -> torch.Tensor:
-        return per_tensor_scale(self.amax)
+        return per_tensor_scale(self.amax, self.tensor_max)
 
 
-def quantize_weight(w: torch.Tensor) -> Weight:
+def quantize_weight(w: torch.Tensor, *, four_over_six: bool = False) -> Weight:
     """``w [E, N, K]`` (any strides) along ``K``; ``N`` a multiple of 128."""
     experts, n, k = w.shape
     if n % TILE:
         raise ValueError(f"N={n} must be a multiple of {TILE}")
     flat = w.contiguous().view(experts * n, k)
-    done = quantize(flat)
+    done = quantize(flat, four_over_six=four_over_six)
     scale = done.scale.view(experts, n // TILE, k // 64, 32, 4, 4)
-    return Weight(done.q.view(experts, n, k // 2), scale, done.amax)
+    return Weight(done.q.view(experts, n, k // 2), scale, done.amax, done.tensor_max)
 
 
 # -- QuACK grouped GEMM ------------------------------------------------------
 
-CONFIGS: dict[tuple, Any] = {}
+CONFIGS: dict[str, Any] = {}
 STATS = {"calls": 0, "tuned": 0}
 _SEED = itertools.count(1)
 
@@ -336,7 +501,45 @@ def _interface() -> Any:
 
 
 def _bucket(rows: int) -> int:
-    return 1 << max(rows - 1, 1).bit_length()
+    """Rows rounded up to a power of two (at least 1024), as for BF16."""
+    return max(1024, 1 << max(rows - 1, 1).bit_length())
+
+
+def config_file() -> Any:
+    """Tuned configurations by role, kept across processes (per GPU type) in
+    the QuACK build's cache directory, as :mod:`quack_gemm` keeps BF16's."""
+    from gleipnir.kernels import quack_gemm
+
+    name = torch.cuda.get_device_name().replace(" ", "_")
+    return quack_gemm.cache_dir() / f"nvfp4-configs-v1-{name}.json"
+
+
+_LOADED = [False]
+
+
+def _load_configs() -> None:
+    import json
+
+    from quack.gemm_config import GemmConfig
+
+    _LOADED[0] = True
+    path = config_file()
+    if path.is_file():
+        for key, fields in json.loads(path.read_text()).items():
+            CONFIGS.setdefault(key, GemmConfig(**fields))
+
+
+def _save_configs() -> None:
+    import dataclasses
+    import json
+    import os
+
+    path = config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {key: dataclasses.asdict(config) for key, config in CONFIGS.items()}
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+    tmp.replace(path)
 
 
 def grouped_mm(
@@ -377,12 +580,16 @@ def grouped_mm(
         bs_format_a=fmt_a,
         bs_format_b=fmt_b,
     )
-    key = (
-        tuple(opa.data.shape[1:]),
-        tuple(opb.data.shape),
-        _bucket(rows),
-        add is not None,
+    key = repr(
+        (
+            tuple(opa.data.shape[1:]),
+            tuple(opb.data.shape),
+            _bucket(rows),
+            add is not None,
+        )
     )
+    if not _LOADED[0]:
+        _load_configs()
     config = CONFIGS.get(key)
     if config is None:
         # Tuning runs the kernel many times: tune on scratch, then run once.
@@ -391,6 +598,7 @@ def grouped_mm(
         config = gi.gemm_tuned(opa.data, opb.data, scratch, **tune)[0]
         CONFIGS[key] = config
         STATS["tuned"] += 1
+        _save_configs()
     STATS["calls"] += 1
     gi.gemm_tuned.fn(opa.data, opb.data, out, config=config, **kwargs)
     return out

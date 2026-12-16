@@ -4424,6 +4424,22 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
             flush=True,
         )
 
+    nvfp4_experts = qwen4_metadata is not None and student_training.get(
+        "expert_precision", "bf16"
+    ) in ("nvfp4_forward", "nvfp4")
+    if nvfp4_experts:
+        from gleipnir.training.backends import qwen4_speed
+
+        # Fixed activation scales from the longest example, before any canary.
+        longest = max(tokenized, key=lambda f: len(f["direct_input_ids"]))
+        qwen4_metadata["nvfp4_calibration"] = qwen4_speed.calibrate_nvfp4_experts(
+            model, [longest]
+        )
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "nvfp4_scales.json").write_text(
+            json.dumps(qwen4_metadata["nvfp4_calibration"], indent=2) + "\n"
+        )
+
     if packing_enabled:
         from gleipnir.packed_sequences import packed_partition
         from gleipnir.packed_training_screen import packing_isolation_canary
@@ -4812,6 +4828,25 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
             compile_function=trim_compile_function(),
         )
     train_output = trainer.train()
+    if nvfp4_experts:
+        qwen4_metadata["nvfp4_scales_after_training"] = (
+            qwen4_speed.nvfp4_activation_scales(model)
+        )
+        print(
+            "nvfp4_max_peak_ratio="
+            f"{qwen4_metadata['nvfp4_scales_after_training']['max_peak_ratio']}",
+            flush=True,
+        )
+        (output_dir / "nvfp4_scales.json").write_text(
+            json.dumps(
+                {
+                    "calibration": qwen4_metadata["nvfp4_calibration"],
+                    "after_training": qwen4_metadata["nvfp4_scales_after_training"],
+                },
+                indent=2,
+            )
+            + "\n"
+        )
     if last_layer_trim is not None:
         last_layer_trim_metadata["training"] = last_layer_trim.metadata()
     for handle in concept_ablation_handles:

@@ -86,6 +86,7 @@ ROUTERS = frozenset({"torch", "quack"})
 PLE_MODES = frozenset({"eager", "compiled"})
 MOE_COMBINES = frozenset({"eager", "compiled"})
 QUACK_EXPERT_LORA = frozenset({"fused_activations", "fused_concat"})
+EXPERT_PRECISIONS = frozenset({"bf16", "nvfp4_forward", "nvfp4"})
 
 
 def hyper_connections(training: Mapping[str, Any]) -> str:
@@ -144,6 +145,10 @@ def expert_gemm(training: Mapping[str, Any]) -> str:
     return str(training.get("expert_gemm", "torch"))
 
 
+def expert_precision(training: Mapping[str, Any]) -> str:
+    return str(training.get("expert_precision", "bf16"))
+
+
 def failures(training: Mapping[str, Any]) -> list[str]:
     found = []
     for name, value, allowed in (
@@ -165,6 +170,7 @@ def failures(training: Mapping[str, Any]) -> list[str]:
         ("router", router(training), ROUTERS),
         ("ple", ple_mode(training), PLE_MODES),
         ("moe_combine", moe_combine(training), MOE_COMBINES),
+        ("expert_precision", expert_precision(training), EXPERT_PRECISIONS),
     ):
         if value not in allowed:
             found.append(f"training.{name}={value!r}")
@@ -179,6 +185,13 @@ def failures(training: Mapping[str, Any]) -> list[str]:
     if expert_gemm(training) == "quack" and application not in QUACK_EXPERT_LORA:
         found.append(
             f"training.expert_gemm='quack' with expert_lora_application {application!r}"
+        )
+    if expert_precision(training) in ("nvfp4_forward", "nvfp4") and (
+        application != "fused_concat" or expert_gemm(training) != "quack"
+    ):
+        found.append(
+            f"training.expert_precision={expert_precision(training)!r} needs "
+            "expert_lora_application='fused_concat' and expert_gemm='quack'"
         )
     return found
 
@@ -1024,13 +1037,106 @@ def quack_expert_gemm() -> Iterator[dict[str, Any]]:
         stats["gathered_calls"] += 1
         return quack_gemm.gathered_k_mm(a, b, offsets, index)
 
-    previous = qwen4_experts.GROUPED_MM[0], qwen4_experts.GATHERED_K_MM[0]
+    def gathered_m_mm(a: Any, b: Any, offsets: Any, index: Any) -> Any:
+        stats["gathered_calls"] += 1
+        return quack_gemm.gathered_m_mm(a, b, offsets, index)
+
+    previous = (
+        qwen4_experts.GROUPED_MM[0],
+        qwen4_experts.GATHERED_K_MM[0],
+        qwen4_experts.GATHERED_M_MM[0],
+    )
     qwen4_experts.GROUPED_MM[0] = grouped_mm
     qwen4_experts.GATHERED_K_MM[0] = gathered_k_mm
+    qwen4_experts.GATHERED_M_MM[0] = gathered_m_mm
     try:
         yield stats
     finally:
-        qwen4_experts.GROUPED_MM[0], qwen4_experts.GATHERED_K_MM[0] = previous
+        (
+            qwen4_experts.GROUPED_MM[0],
+            qwen4_experts.GATHERED_K_MM[0],
+            qwen4_experts.GATHERED_M_MM[0],
+        ) = previous
+
+
+def calibrate_nvfp4_experts(
+    model: Any, features: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Fix the NVFP4 experts' activation scales from one packed forward of
+    ``features`` (as serving calibrates its static input scales); the trainer
+    runs it on the longest training example before any canary."""
+    import torch
+
+    from gleipnir.kernels import qwen4_experts
+    from gleipnir.training.packing import (
+        collate_packed_monitoring,
+        forward_packed_monitoring_logits,
+    )
+
+    device = next(model.parameters()).device
+    ids = collate_packed_monitoring(features)["direct_input_ids"].to(device)
+    lengths = tuple(len(f["direct_input_ids"]) for f in features)
+    was_training = model.training
+    model.eval()
+    qwen4_experts.FP4_CALIBRATING[0] = True
+    try:
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            forward_packed_monitoring_logits(model, ids, lengths)
+    finally:
+        qwen4_experts.FP4_CALIBRATING[0] = False
+        model.train(was_training)
+    scales = nvfp4_activation_scales(model)
+    for entry in scales["layers"]:  # calibration's own peaks are not saturation
+        entry["peak_ratio"] = [0.0, 0.0]
+    for buffers in _fp4_buffers(model):
+        buffers["peak_ratio"].zero_()
+    return {
+        "tokens": sum(lengths),
+        "headroom": qwen4_experts.FP4_HEADROOM,
+        "layers": len(scales["layers"]),
+        "amax": [entry["amax"] for entry in scales["layers"]],
+    }
+
+
+def _fp4_buffers(model: Any) -> list[dict[str, Any]]:
+    found = []
+    for module in model.modules():
+        buffers = module.__dict__.get("_gleipnir_concat")
+        scales = getattr(buffers[0], "_gleipnir_fp4_scales", None) if buffers else None
+        if scales is not None:
+            found.append(scales)
+    return found
+
+
+def nvfp4_activation_scales(model: Any) -> dict[str, Any]:
+    """Per expert layer: the fixed activation ``max |x|`` (expert inputs, down
+    inputs) and the largest observed ``max |x|`` over it since calibration
+    (above 1: values were saturated)."""
+    layers = [
+        {
+            "amax": [float(v) for v in scales["amax"].tolist()],
+            "peak_ratio": [float(v) for v in scales["peak_ratio"].tolist()],
+        }
+        for scales in _fp4_buffers(model)
+    ]
+    peak = max((max(entry["peak_ratio"]) for entry in layers), default=0.0)
+    return {"layers": layers, "max_peak_ratio": peak}
+
+
+@contextmanager
+def nvfp4_experts(*, dgrad: bool = False) -> Iterator[dict[str, Any]]:
+    """Run the concatenated expert path's frozen forward GEMMs, and with
+    ``dgrad`` its frozen input-gradient GEMMs, in NVFP4
+    (:class:`gleipnir.kernels.qwen4_experts.ExpertsLoRACatFP4`)."""
+    from gleipnir.kernels import nvfp4, qwen4_experts
+
+    previous = qwen4_experts.FP4_FORWARD[0], qwen4_experts.FP4_DGRAD[0]
+    qwen4_experts.FP4_FORWARD[0] = True
+    qwen4_experts.FP4_DGRAD[0] = dgrad
+    try:
+        yield nvfp4.STATS
+    finally:
+        qwen4_experts.FP4_FORWARD[0], qwen4_experts.FP4_DGRAD[0] = previous
 
 
 @contextmanager
@@ -1051,6 +1157,7 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         "router": router(training),
         "ple": ple_mode(training),
         "moe_combine": moe_combine(training),
+        "expert_precision": expert_precision(training),
     }
     with ExitStack() as stack:
         if receipt["hyper_connections"] in ("compiled", "fused"):
@@ -1094,6 +1201,10 @@ def speed_options(training: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
             receipt["gc_stats"] = stack.enter_context(frozen_gc())
         if receipt["expert_gemm"] == "quack":
             receipt["expert_gemm_stats"] = stack.enter_context(quack_expert_gemm())
+        if receipt["expert_precision"] in ("nvfp4_forward", "nvfp4"):
+            receipt["nvfp4_stats"] = stack.enter_context(
+                nvfp4_experts(dgrad=receipt["expert_precision"] == "nvfp4")
+            )
         if receipt["dense_lora"] in ("fused", "grouped"):
             receipt["dense_lora_calls"] = stack.enter_context(fused_dense_lora())
         yield receipt

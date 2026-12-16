@@ -163,6 +163,7 @@ def training_command(job: dict[str, Any]) -> list[str]:
         "rotary",
         "gated_delta_conv",
         "expert_gemm",
+        "expert_precision",
         "gc",
         "router",
         "ple",

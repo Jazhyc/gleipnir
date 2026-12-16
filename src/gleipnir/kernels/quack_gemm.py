@@ -264,3 +264,26 @@ if __name__ == "__main__":
     if sys.argv[1:] != ["fetch"]:
         raise SystemExit("usage: python -m gleipnir.kernels.quack_gemm fetch")
     print(fetch())
+
+
+def gathered_m_mm(
+    a: torch.Tensor, b: torch.Tensor, offsets: torch.Tensor, index: torch.Tensor
+) -> torch.Tensor:
+    """``grouped_mm(a[index], b, offsets)`` without the gathered copy:
+    ``a [T, K]``, ``index [R]`` the row of ``a`` of each grouped row,
+    ``b [E, K, N]`` ``-> [R, N]``."""
+    tuned = gemm_interface().gemm_tuned
+    cu = _padded(offsets)
+    out = a.new_empty(index.numel(), b.shape[-1])
+    index = index.to(torch.int32)
+    key = repr(
+        ("mg", bucket(index.numel()), tuple(b.shape), _pattern(a), _pattern(b), a.dtype)
+    )
+    config = CONFIGS.get(key)
+    if config is None:
+        tuned(a, b, out, cu_seqlens_m=cu, A_idx=index)
+        CONFIGS[key] = tuned.best_config.kwargs["config"]
+        _save_configs()
+    else:
+        tuned.fn(a, b, out, cu_seqlens_m=cu, A_idx=index, config=config)
+    return out

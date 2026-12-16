@@ -85,6 +85,20 @@ def test_defaults_keep_the_bringup_recipe():
     assert qwen4_speed.gated_delta_kernel({}) == "fla"
 
 
+def test_nvfp4_experts_need_the_concatenated_quack_path():
+    assert qwen4_speed.expert_precision({}) == "bf16"
+    ready = {"expert_lora_application": "fused_concat", "expert_gemm": "quack"}
+    assert qwen4_speed.failures({**ready, "expert_precision": "nvfp4_forward"}) == []
+    assert qwen4_speed.failures({**ready, "expert_precision": "nvfp4"}) == []
+    assert qwen4_speed.failures({**ready, "expert_precision": "fp4"}) == [
+        "training.expert_precision='fp4'"
+    ]
+    found = qwen4_speed.failures(
+        {**ready, "expert_gemm": "torch", "expert_precision": "nvfp4_forward"}
+    )
+    assert any("needs expert_lora_application" in item for item in found)
+
+
 def test_training_command_passes_the_speed_options():
     job = {
         "job_name": "j",
