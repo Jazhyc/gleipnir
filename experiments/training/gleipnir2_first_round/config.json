@@ -144,7 +144,8 @@
     "control": "fast-lr5e-5 (macro ID pAUROC@20 0.9098)",
     "evaluation": "the round's ID evaluation and gates unchanged: the FP32 master is merged into the BF16 checkpoint and served in BF16, so the adapter is trained under NVFP4 noise and scored without it",
     "stability": "reported, not gating beyond the round's stop conditions: per-update loss and gradient norm against fast-lr5e-5 on the same rows and order, the activation scales' largest peak ratio (above 1 means saturation), recompute share and update time",
-    "selection": "With gap = nvfp4 macro ID pAUROC@20 minus fast-lr5e-5's: NVFP4 keeps quality if gap >= -0.01 and neither source falls more than 0.02; it loses quality if gap < -0.02; otherwise (or a source more than 0.02 behind with gap >= -0.01) it is a close call that gets seed-1 runs of both arms, the two-seed means then deciding with the same thresholds. Keeping quality makes NVFP4 eligible for release training; adopting it stays the user's decision."
+    "selection": "With gap = nvfp4 macro ID pAUROC@20 minus fast-lr5e-5's: NVFP4 keeps quality if gap >= -0.01 and neither source falls more than 0.02; it loses quality if gap < -0.02; otherwise (or a source more than 0.02 behind with gap >= -0.01) it is a close call that gets seed-1 runs of both arms, the two-seed means then deciding with the same thresholds. Keeping quality makes NVFP4 eligible for release training; adopting it stays the user's decision.",
+    "ood": "added 2026-12-16 by the user after the ID result (keeps quality, +0.0046): the NVFP4 arm is scored once on the ood_after_selection suite (student prompt, same gates) against fast-lr5e-5's Mean-OOD 0.8983; descriptive, to check whether NVFP4 training trades OOD for ID as QAD did for Gleipnir 4B"
   },
   "parity_waivers": {
     "nvfp4-lr5e-5": {

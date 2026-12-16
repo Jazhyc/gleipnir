@@ -87,7 +87,7 @@ def run(arm: str, split: str = "id") -> None:
     if split != "id":
         # Post-selection checks: this adapter already passed ID parity.
         id_gates = json.loads((out / "serving_gates.json").read_text())
-        if not id_gates["parity"]["passed"]:
+        if not (id_gates["parity"]["passed"] or "waived" in id_gates["parity"]):
             raise ValueError("the adapter has not passed master-to-serving parity")
         if split == "ood":
             engine = {**engine, **contract["ood_after_selection"]}
