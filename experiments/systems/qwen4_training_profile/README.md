@@ -489,3 +489,39 @@ Not adopted for release training: like any kernel change in this MoE, the
 trim moves scores by routing noise, so it needs a trained and evaluated
 comparison against `fast-lr5e-5`
 ([round](../../training/gleipnir2_first_round/README.md)) first.
+
+## Round 6 (2026-12-16): NVFP4 expert GEMMs, B300 `au6np3ippwvn6q`
+
+User request: FP4 compute for the MLP (expert) inputs during training, to be
+compared with the BF16 baseline (`fast-lr5e-5`) for quality.
+
+**GEMMs.** QuACK's block-scaled grouped GEMM (`quack-kernels` 0.6.5 from the
+lock, not the SonicMoE build the BF16 path uses) on NVFP4 operands (E2M1 in
+1x16 blocks, E4M3 scales, FP32 per-tensor scale), 16K-token pack (131K routed
+rows, 256 experts), against the BF16 QuACK grouped GEMM: forward gate/up
+0.418 -> 0.139 ms, forward down 0.236 -> 0.126 ms, input gradient of down
+0.244 -> 0.083 ms, of gate/up 0.452 -> 0.190 ms; 0.17% relative error
+against the dequantized product. Grouped calls cannot accumulate into their
+output; the epilogue's `C` operand adds instead.
+
+**Quantizer** ([`nvfp4.py`](../../../src/gleipnir/kernels/nvfp4.py),
+`tests/kernels/test_nvfp4.py`): one Triton kernel, bit-identical to QuACK's
+reference quantizer with round-to-nearest (matching its scalar arithmetic:
+division by a Python scalar is a multiply by the rounded reciprocal), with
+stochastic rounding for gradients, gathered source rows, and scale factors
+written straight into the padded per-expert 128-row tiles of the grouped
+GEMM. It reads four BF16 as one 64-bit word and rounds with sm_100a's
+`cvt.rn.satfinite.e2m1x2` / `cvt.rs.satfinite.e2m1x4` (software rounding made
+it compute-bound at 0.29 ms). At 131K rows: 0.035 / 0.068 / 0.132 ms for
+512 / 1024 / 2048 columns (round-to-nearest; stochastic +10%), gathered
+2048-column rows 0.124 ms; the per-tensor `amax` 0.030 / 0.053 / 0.099 ms
+(Triton, read bandwidth; torch's was 0.152 ms at 2048).
+
+**Expected gain.** Per layer and 16K pack the FP4 GEMMs save about 0.92 ms
+(forward 0.39, input gradients 0.42, the lean backward's recompute 0.11), at
+most about 7% of an update over 40 layers: the expert GEMMs are about 13% of
+step time. Quantizing activations and gradients costs about 0.5 ms of that,
+and the LoRA terms, free inside today's concatenated BF16 GEMMs, need their own
+rank-8 expansions unless fused into the activation and combine kernels
+(about 0.25 ms per layer otherwise). Net about 3-4% once fused, about zero
+without fusion.
