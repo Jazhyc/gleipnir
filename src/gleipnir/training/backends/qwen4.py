@@ -142,7 +142,6 @@ def _failures(student: Mapping[str, Any]) -> list[str]:
             training.get("selective_torch_compile_canary_tokens", 0),
             0,
         ),
-        "training.last_layer_trim": (training.get("last_layer_trim", False), False),
         "training.eager_attention_interface": (
             training.get("eager_attention_interface", False),
             False,

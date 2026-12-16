@@ -63,7 +63,6 @@ def test_qwen4_recipe_accepts_its_bringup_configuration():
         ("training.selective_torch_compile_policy", "full_attention_and_linear_shell"),
         ("training.selective_torch_compile_canary_tokens", 256),
         ("training.torch_compile", True),
-        ("training.last_layer_trim", True),
         ("training.adaptive_microbatching", {"enabled": False}),
         ("training.packed_attention_backend", "fa4"),
         ("training.packed_attention_version", "4.0"),

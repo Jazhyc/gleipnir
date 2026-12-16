@@ -75,6 +75,13 @@ def main() -> None:
     parser.add_argument("mode", choices=("train", "worker"))
     parser.add_argument("name")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=JSON")
+    parser.add_argument(
+        "--override",
+        action="append",
+        default=[],
+        metavar="HYDRA",
+        help="a trainer override the job keys do not cover",
+    )
     args = parser.parse_args()
     overrides = {}
     for item in args.set:
@@ -89,6 +96,7 @@ def main() -> None:
         "-m",
         "experiments.systems.qwen4_training_profile.launch",
         *command[2:],
+        *args.override,
     ]
     queue = OUTPUT / "queue" / args.name if args.mode == "worker" else None
     Path(job["output_dir"]).mkdir(parents=True, exist_ok=True)

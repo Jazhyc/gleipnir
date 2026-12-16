@@ -776,6 +776,7 @@ def install_checked_last_layer_trim(
     compile_function: Callable[[Callable], Callable] | None = None,
 ) -> tuple[Any, dict]:
     """Trim the final layer, after a real-pack trim-off/on gradient canary."""
+    from gleipnir.training.backends import qwen4
     from gleipnir.training.last_layer_trim import LastLayerTrim, gradient_parity
     from gleipnir.training.packing import collate_packed_monitoring
 
@@ -812,7 +813,12 @@ def install_checked_last_layer_trim(
     handle = base.lm_head.register_forward_hook(
         lambda _module, _inputs, output: captured.__setitem__("logits", output)
     )
-    trim = LastLayerTrim(model, compile_function=compile_function)
+    if qwen4.is_qwen4(model):
+        from gleipnir.training.backends.qwen4_trim import Qwen4LastLayerTrim
+
+        trim = Qwen4LastLayerTrim(model)
+    else:
+        trim = LastLayerTrim(model, compile_function=compile_function)
     decision_ids = list(trainer.direct_target_ids)
     results = {}
     # Checkpointed layers recompute only in training mode; the model is still in

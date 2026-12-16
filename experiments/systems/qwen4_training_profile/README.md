@@ -449,3 +449,43 @@ At 4.93 s per update the B300 trains 26.7K tokens/s: about 21% MFU by the
 6 x 3B active-parameter convention against 2.25 PFLOP/s dense BF16 (the plan's
 B200 figure; the B300's BF16 rate is the same), or about 25% with the FLOPs per
 token implied by NeMo AutoModel's 17.5% (8,165 tokens/s per H100).
+
+## Round 5 (2026-12-16): last-layer trim, B300 `au6np3ippwvn6q`
+
+The loss reads one hidden state per sequence, at its last token, and the final
+layer (39) is a QSA layer. `last_layer_trim: true`
+([`qwen4_trim.py`](../../../src/gleipnir/training/backends/qwen4_trim.py))
+keeps that layer's stream read, keys, values and the indexer's compressed keys
+for every token, and runs the query projection, the indexer's query and top-k
+selection, attention, the output projection, both stream writes and the MoE
+block only at the decision rows (padded to 64 rows; cuBLAS refuses one-row
+GEMMs under the runtime's strict BF16 reductions). On the tiny model in FP32
+it reproduces the indexer's selection exactly and the full layer's logits and
+gradients to 1e-5 (`tests/training/test_qwen4_trim.py`).
+
+**The trainer's trim canary fails on Qwen 4 from routing noise, not error.**
+Trim against untrimmed on a real pack differed by 0.25 in decision logits and
+4.9% gradient relative L2 (tolerances 0.125 and 1%; the untrimmed repeat is
+exact, so the noise floor is zero). Against an FP32 run of the same layer
+([`trim_check.py`](trim_check.py), `trim_check.json`, base model) the trimmed
+layer is as close as the full BF16 layer: output error 0.32/0.31% (29.5K
+row), 0.47/0.42% (10 short rows), 1.9/1.0% (one 10K row); decision-margin
+error 0.003/0.005, 0.023/0.012, 0.001/0.047; router top-8 flips against FP32
+0/0, 2/1 and 1/1 rows. A one-row flip of the top-8 experts moves the output
+by about 1%, which is the gap the canary sees. Timing runs used tolerances
+0.1 and 0.5 (`last_layer_trim_gradient_tolerance`, `_logit_tolerance`).
+
+**Speed.** The first version gathered each row's 2,051 selected keys; its
+backward scatter-add (50 repeated rows from the padding into the same
+addresses) took 0.32 s per 16K pack, so ten updates ran 62.8 and 66.9 s
+against 55.1 and 52.3 s (`b9*`). Masked dense SDPA over every key fixed it
+(worker `w50`, same packs, trim switched per call): 16K pack 0.511 -> 0.500 s,
+28.7K row 1.088 -> 1.050 s, 8K pack unchanged; the ten logical batches, warm,
+47.8 s against 49.7 s (-3.8%, about 0.19 s per update). The first pass over
+new pack shapes cost about 0.7 s per update more (compilation and tuning), so
+an epoch gains about 3-4% once warm: roughly 2 minutes of 51.
+
+Not adopted for release training: like any kernel change in this MoE, the
+trim moves scores by routing noise, so it needs a trained and evaluated
+comparison against `fast-lr5e-5`
+([round](../../training/gleipnir2_first_round/README.md)) first.
