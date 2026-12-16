@@ -68,7 +68,7 @@ logs under `logs/runpod/gleipnir2_first_round/`.
 ## Run log
 
 **Pod** `au6np3ippwvn6q` (B300 SXM6 PC `GPU-1d3953ba…`, driver 595.112.07, EPYC
-9555 with a 13.6-CPU quota, 3 TB RAM, 400 GB disk), created 2026-12-15 23:43
+9555 with a 13.6-CPU quota, 377 GB RAM allocated, 400 GB disk), created 2026-12-15 23:43
 UTC. Setup took two minutes. The B300 kernel archive lacks the isolated
 FlashQLA target that holds the bring-up arm's TileLang, so it was copied from
 `qwen4-train-b200-kernels-2026-12-15.tar.zst`; TileLang then builds for SM103
