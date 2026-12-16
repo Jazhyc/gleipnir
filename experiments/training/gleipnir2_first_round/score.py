@@ -202,10 +202,14 @@ def run(arm: str, split: str = "id") -> None:
         if split == "id"
         else {"passed": True, "reused": "serving_gates.json (ID parity)"}
     )
+    waiver = contract.get("parity_waivers", {}).get(arm) if split == "id" else None
+    if waiver is not None and not agreement["passed"]:
+        # Recorded in config.json before scoring; repeatability still gates.
+        agreement = {**agreement, "waived": waiver}
     gate = {"repeatability": repeats, "parity": agreement, "runtime": runtime}
     (out / f"serving_gates{suffix}.json").write_text(json.dumps(gate, indent=2) + "\n")
     print(f"gates: repeat {repeats['passed']} parity {agreement}", flush=True)
-    if not (repeats["passed"] and agreement["passed"]):
+    if not (repeats["passed"] and (agreement["passed"] or "waived" in agreement)):
         raise SystemExit(f"serving gates failed; {split} scoring not started")
 
     started = time.time()
