@@ -136,7 +136,9 @@ them.
   (2026-12-16, B300, 5e-5 kept after an LR screen) scores 0.910 ID / 0.898
   Mean-OOD (teacher prompt 0.916 / 0.899) against Gleipnir 27B's 0.922 / 0.909
   (0.942 / 0.935); the optimized recipe matched the bring-up path and is
-  cleared for release training ([finding](findings/training/gleipnir2_first_round.md)).
+  cleared for release training, and Qwen 4 monitors are evaluated with the
+  student prompt (user, 2026-12-16;
+  [finding](findings/training/gleipnir2_first_round.md)).
   Further levers: [notes](plans/qwen4_training_optimization.md).
 - **H100 serving:** the fast stack (FP8 projections, lean GDN, Gigatoken,
   graphs) serves both models 1.38–1.46× faster than stock vLLM on a Lambda

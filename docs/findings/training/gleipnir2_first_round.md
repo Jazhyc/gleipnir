@@ -27,6 +27,9 @@ most of the OOD gap on SHADE-Arena (0.54 against 0.59/0.73).
 - **No overfitting.** Every OOD source improves over the unadapted model.
 - **The teacher prompt adds little for Qwen 4** (+0.6 ID, +0.1 OOD, against
   the 27B's +2.0 and +2.65, which came almost entirely from SHADE-Arena).
+  User decision (2026-12-16): Qwen 4 monitors are evaluated with the student
+  prompt they are trained on (unlike Gleipnir 27B, whose default is the
+  teacher prompt).
 - **Serving path.** The adapter (dense and fused-expert LoRA) is merged into a
   BF16 checkpoint ([`gleipnir.adapters.qwen4_merge`](../../../src/gleipnir/adapters/qwen4_merge.py),
   2 minutes on the GPU) and scored in the pinned vLLM nightly; served scores
