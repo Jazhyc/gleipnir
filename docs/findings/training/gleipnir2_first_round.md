@@ -35,6 +35,20 @@ most of the OOD gap on SHADE-Arena (0.54 against 0.59/0.73).
   2 minutes on the GPU) and scored in the pinned vLLM nightly; served scores
   match the FP32 masters in Transformers (mean absolute difference 0.009–0.012,
   correlation ≥ 0.9986) and repeat exactly.
+- **NVFP4 expert GEMMs keep quality** (amendment, frozen before training):
+  routed-expert forward and input-gradient GEMMs in NVFP4 train 12% faster,
+  track the BF16 loss curve (mean 0.1522 against 0.1518) and score 0.9144 ID
+  (+0.0046) and 0.8981 Mean-OOD (−0.0002) on the same rows and seed, the
+  frozen rule's "keeps quality". Its master-to-serving parity missed the gate
+  (0.0255 against 0.02) from BF16 merge rounding on one borderline row; the
+  user waived it before scoring. The BF16 merge loses 59–77% of every
+  adapter's routed-expert update norm to rounding (23–39% elsewhere), a cost
+  all served Qwen 4 adapters share.
+- **Calibration.** On OOD the Qwen 4 monitors (ECE 0.038–0.042, Brier
+  0.060–0.061) are less calibrated than Kimi K3 (0.018, 0.049) and Gleipnir
+  27B (0.029, 0.055), underconfident at low and high scores and worst on
+  SHADE-Arena; on ID they are better calibrated than Gleipnir 27B (ECE
+  0.049–0.053 against 0.070).
 
 Caveats: one seed per arm; selection used ID only and OOD was read after it
 (user request); the 27B's teacher-prompt numbers come from FP32 logits, these

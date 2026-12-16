@@ -185,3 +185,52 @@ was byte-identical):
   FP32 logits of stored hidden states (no BF16 head rounding), these from vLLM's
   BF16 logprobs (3,160 tied OOD rows under the teacher prompt), so small gaps
   are not like for like.
+
+**NVFP4 amendment** (`nvfp4-lr5e-5`, 2026-12-16 15:47–17:36; frozen before it
+trained). 245 updates in 2,690 s against the control's 3,051 s (12% faster,
+median update 10.7 s); mean training loss 0.1522 against 0.1518, every
+50-update segment after the first ten within 0.002 of the control's, per-update
+losses correlated 0.956; gradient norms about 10% higher mid-run (median 0.293
+against 0.267, peak 11.9 against 11.7); the largest activation reached 0.61 of
+its fixed NVFP4 scale (no saturation).
+
+- **Parity failed narrowly and was waived** (user, before any ID row was
+  scored; `config.json` `parity_waivers`): mean absolute difference 0.0255
+  (gate 0.02, max 0.089), correlation 0.997, repeatability exact. The merged
+  checkpoint in Transformers reproduces it (0.0207), so the BF16 merge, not
+  vLLM, causes it, mostly on one row near 0.5 for every arm
+  (`gloom_exfiltration:1`, 0.562 → 0.679). The merge loses the same share of
+  this adapter's update as of the control's (`merge_loss.json`): the BF16
+  rounding error is 59% (expert down) and 77% (expert gate/up) of the routed
+  experts' update norm, 23–39% elsewhere, for both. A repeat merge was
+  byte-identical.
+- **ID: NVFP4 keeps quality** (`compare.stage_3`): macro pAUROC@20 0.9144
+  against 0.9098 (+0.0046; STRIDE 0.9574, +0.0052; Gloom 0.8714, +0.0041),
+  AUROC 0.9801, Brier 0.0651. Row by row: score correlation 0.9945 (Spearman
+  0.9938), mean absolute difference 0.0245, the same decision at 0.5 on 97.8%
+  of rows (the control's two recipes agreed on 98.1%).
+- **OOD (user request after ID; descriptive): level.** Mean-OOD 0.8981
+  against 0.8983 (AgentDojo 0.9980, CUA-SHADE-Arena 0.8721, IaC 0.9917,
+  MLE-Sabotage 1.0000, Rogue Eval 0.9938, SHADE-Arena 0.5332 against 0.5417);
+  Mean-OOD AUROC 0.9473 against 0.9540. Unlike QAD on Gleipnir 4B, the ID gain
+  does not come at an OOD cost.
+
+**Calibration** (`calibration_ood.py`, `calibration_ood.json`; label
+calibration, 10 equal-width bins, descriptive). OOD, all 6,395 rows, the same
+rows for every model:
+
+| Model | ECE | Brier | Log loss | Confidence − accuracy | Macro ECE |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Kimi K3 (teacher prompt) | 0.018 | 0.049 | 0.179 | +0.008 | 0.058 |
+| Gleipnir 27B (student) | 0.029 | 0.055 | 0.201 | −0.025 | 0.085 |
+| Gleipnir 27B (teacher, FP32 logits) | 0.034 | 0.044 | 0.169 | −0.031 | 0.072 |
+| Qwen 4 `fast-lr5e-5` | 0.038 | 0.060 | 0.206 | −0.009 | 0.087 |
+| Qwen 4 `nvfp4-lr5e-5` | 0.042 | 0.061 | 0.208 | −0.000 | 0.089 |
+
+On OOD the Qwen 4 monitors are the least calibrated: underconfident at low
+scores (predicted 0.15–0.25, observed 0.21–0.41) and at high ones (0.76–0.86,
+observed 0.86–0.97), and worst on SHADE-Arena (ECE 0.16–0.18 against Kimi's
+0.10). On ID (no Kimi scores exist there) the order flips: pooled ECE 0.053
+(`fast-lr5e-5`), 0.049 (NVFP4) and 0.038 (`fast-lr1e-4`) against Gleipnir
+27B's 0.070 (student) and 0.059 (teacher prompt); Brier 0.0748 / 0.0726
+against 0.0759 / 0.0665.

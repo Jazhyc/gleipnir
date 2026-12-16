@@ -138,7 +138,10 @@ them.
   (0.942 / 0.935); the optimized recipe matched the bring-up path and is
   cleared for release training, and Qwen 4 monitors are evaluated with the
   student prompt (user, 2026-12-16;
-  [finding](findings/training/gleipnir2_first_round.md)).
+  [finding](findings/training/gleipnir2_first_round.md)). NVFP4 routed-expert
+  GEMMs (`training.expert_precision=nvfp4`) train 12% faster with the same
+  quality (0.914 ID, 0.898 Mean-OOD on the same rows and seed); adopting them
+  for release training is open (user).
   Further levers: [notes](plans/qwen4_training_optimization.md).
 - **H100 serving:** the fast stack (FP8 projections, lean GDN, Gigatoken,
   graphs) serves both models 1.38–1.46× faster than stock vLLM on a Lambda
