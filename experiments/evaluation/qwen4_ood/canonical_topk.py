@@ -43,10 +43,14 @@ def canonical_topk(
     columns = torch.arange(width, device=logits.device)
     keep = min(block_topk, width)
     step = max(1, CHUNK_ELEMENTS // width)
+    threshold = os.environ.get("GLEIPNIR_CANONICAL_TOPK", "sort") == "threshold"
     for start in range(0, rows, step):
         part = slice(start, start + step)
         hidden = columns >= visible_blocks[part, None]
         scores = logits[part].masked_fill(hidden, float("-inf"))
+        if threshold:
+            threshold_select(scores, hidden, keep, block_indices[part], columns)
+            continue
         order = torch.sort(scores, dim=1, descending=True, stable=True).indices
         chosen = order[:, :keep]
         # Hidden columns sort behind every block index, then become padding.
@@ -56,6 +60,32 @@ def canonical_topk(
         out.fill_(-1)
         out[:, :keep] = chosen.masked_fill(chosen == width, -1).to(out.dtype)
     record_last_row(logits, visible_blocks, block_indices, keep)
+
+
+def threshold_select(
+    scores: Any, hidden: Any, keep: int, out: Any, columns: Any
+) -> None:
+    """The stable sort's selection without sorting (``GLEIPNIR_CANONICAL_TOPK=
+    threshold``): every visible score above the k-th largest, then ties at the
+    k-th largest in index order, written ascending with ``-1`` padding.
+    ``scores`` has hidden columns at -inf; scores must not be NaN."""
+    import torch
+
+    kth = torch.topk(scores, keep, dim=1).values[:, -1:]
+    above = scores > kth
+    tied = (scores == kth) & ~hidden
+    need = keep - above.sum(1, keepdim=True, dtype=torch.int32)
+    chosen = above | (tied & (torch.cumsum(tied, 1, dtype=torch.int32) <= need))
+    slot = torch.cumsum(chosen, 1, dtype=torch.int32) - 1
+    # Unchosen columns go to a spare slot, discarded below (no host sync).
+    target = torch.where(chosen, slot, keep).long()
+    values = torch.where(chosen, columns, -1).to(out.dtype)
+    spare = torch.full(
+        (scores.shape[0], keep + 1), -1, dtype=out.dtype, device=out.device
+    )
+    spare.scatter_(1, target, values)
+    out.fill_(-1)
+    out[:, :keep] = spare[:, :keep]
 
 
 def record_last_row(

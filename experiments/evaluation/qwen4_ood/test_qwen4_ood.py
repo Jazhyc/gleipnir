@@ -333,3 +333,26 @@ def test_yarn_snapshot_scales_only_positions(tmp_path):
         "original_max_position_embeddings": 1048576,
     }
     assert (out / "model.safetensors").is_symlink()
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_threshold_topk_equals_the_stable_sort(monkeypatch, seed):
+    import torch
+
+    from experiments.evaluation.qwen4_ood import canonical_topk as canon
+
+    generator = torch.Generator().manual_seed(seed)
+    rows, width, topk = 37, 300, 64
+    # Few distinct values: ties everywhere, including at the k-th largest.
+    logits = torch.randint(0, 6, (rows, width), generator=generator).float()
+    logits[:, ::7] = torch.randn(rows, (width + 6) // 7, generator=generator)
+    visible = torch.randint(0, width + 1, (rows,), generator=generator)
+    visible[:3] = torch.tensor([0, 10, width])  # none, fewer than k, all
+    results = {}
+    for impl in ("sort", "threshold"):
+        monkeypatch.setenv("GLEIPNIR_CANONICAL_TOPK", impl)
+        monkeypatch.setattr(canon, "CHUNK_ELEMENTS", 5 * width)  # several chunks
+        out = torch.zeros(rows, topk + 3, dtype=torch.int32)
+        canon.canonical_topk(logits.clone(), visible, topk, out)
+        results[impl] = out
+    assert torch.equal(results["sort"], results["threshold"])
