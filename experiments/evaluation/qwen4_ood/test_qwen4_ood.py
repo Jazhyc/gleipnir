@@ -283,3 +283,53 @@ def test_graph_kernels_are_placed_by_layer_order():
     blocks = [name for name in found[2:] if name != "hyper-connections"]
     assert blocks[:3] == ["gated deltanet", "experts", "experts"]
     assert blocks[-3:] == ["sparse attention", "experts", "experts"]
+
+
+def test_long_retrieval_prompt_places_needles_at_depths():
+    from experiments.evaluation.qwen4_ood.long_retrieval import (
+        build_prompt,
+        find,
+        margin,
+    )
+
+    haystack = list(range(1000, 2000))
+    needles = [(0.5, [-1, -1]), (0.1, [-2])]
+    prompt = build_prompt(haystack, needles, [7, 7], [9], 100)
+    assert len(prompt) == 100 and prompt[:2] == [7, 7] and prompt[-1] == 9
+    body = 100 - 2 - 1 - 3  # head, tail, needle ids
+    assert prompt.index(-2) == 2 + int(body * 0.1)
+    assert prompt.index(-1) == 2 + int(body * 0.5) + 1  # after the first needle
+    assert [t for t in prompt if t >= 1000] == haystack[:body]
+    with pytest.raises(ValueError):
+        build_prompt(haystack[:10], needles, [7], [9], 100)
+    assert find(prompt, [-1, -1]) == prompt.index(-1) and find(prompt, [5, 5]) == -1
+    assert margin(-2.0, -0.5, 1) == 1.5 and margin(-2.0, -0.5, 0) == -1.5
+
+
+def test_yarn_snapshot_scales_only_positions(tmp_path):
+    from experiments.evaluation.qwen4_ood.long_retrieval import yarn_snapshot
+
+    source = tmp_path / "snap"
+    source.mkdir()
+    rope = {"rope_type": "default", "rope_theta": 1e7, "mrope_section": [11, 11, 10]}
+    (source / "config.json").write_text(
+        json.dumps(
+            {
+                "text_config": {
+                    "rope_parameters": rope,
+                    "max_position_embeddings": 1048576,
+                }
+            }
+        )
+    )
+    (source / "model.safetensors").write_text("weights")
+    out = yarn_snapshot(source, 4, tmp_path / "out")
+    text = json.loads((out / "config.json").read_text())["text_config"]
+    assert text["max_position_embeddings"] == 4 * 1048576
+    assert text["rope_parameters"] == {
+        **rope,
+        "rope_type": "yarn",
+        "factor": 4.0,
+        "original_max_position_embeddings": 1048576,
+    }
+    assert (out / "model.safetensors").is_symlink()

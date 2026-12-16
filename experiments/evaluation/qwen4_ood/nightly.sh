@@ -3,7 +3,8 @@
 # (official FP8 checkpoint, NVFP4 KV cache, FP8 indexer cache), stock kernels.
 #   nightly.sh setup  install the newest nightly beside the pin, fetch the checkpoint
 #   nightly.sh run    per runtime: 96-trajectory benchmark, long prompts, profile
-#                     with two passes of scores, and a profile of one 1M-token prompt
+#                     with two passes of scores, a profile of one 1M-token prompt,
+#                     then long-context retrieval (long_retrieval.py) on the nightly
 # TAG names the outputs (results/qwen4_ood/$TAG/{pin,nightly}).
 set -euo pipefail
 cd /workspace/gleipnir
@@ -38,6 +39,8 @@ setup)
   echo "SETUP_DONE $(date -Is)"
   ;;
 run)
+  # The 96 trajectories are not in the image: rsync data/b200_inference_benchmark first.
+  [ -f data/b200_inference_benchmark/full.json ] || { echo "missing data/b200_inference_benchmark"; exit 1; }
   { nvidia-smi --query-gpu=name,uuid,driver_version --format=csv,noheader; lscpu | grep 'Model name'; } > $L/host.txt
   # The pin carries canonical block selection for scoring; measure it stock,
   # as on 2026-12-12, and restore the patch afterwards.
@@ -64,6 +67,12 @@ run)
     $RT/bin/python -m $E.profile_prefill summarize --output $R/$name/profile_1m > $L/$name-profile_1m_summary.txt 2>&1
     echo "$name profile_1m done $(date -Is)"
   done
+  # Long-context retrieval on the nightly, stock kernels, one arm per process.
+  for arm in native yarn2 yarn4; do
+    $NIGHTLY/bin/python -m $E.long_retrieval --output $R/long_retrieval --arms $arm > $L/long_retrieval-$arm.log 2>&1
+    echo "long_retrieval $arm done $(date -Is)"
+  done
+  $NIGHTLY/bin/python -m $E.long_retrieval --output $R/long_retrieval --summarize > $L/long_retrieval_summary.txt 2>&1
   echo "ALL_DONE $(date -Is)"
   ;;
 *) echo "usage: nightly.sh setup|run"; exit 2 ;;

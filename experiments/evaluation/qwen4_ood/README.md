@@ -305,6 +305,22 @@ to 0.7.7.
   at the user's request) splits the time that grows with context between
   the indexer's FP8 logits and its top-k: on 2026-12-12 that part was 1% of
   a 32K prompt and 28% of a 1M one.
+- **Long-context retrieval** (`long_retrieval.py`, added 2026-12-16 at the
+  user's request, after 4M tokens became the release target and 10M the
+  aspirational one). Haystacks of the 96 trajectories joined to 131K, 1M,
+  2M and 4M tokens hold eight flag lines; seven are distractors at fixed
+  depths, and the asked flag sits at depth 0.05, 0.25, 0.5, 0.75 or 0.95
+  with value 0 or 1 (10 prompts per length). The answer is read like a
+  score, from the `0`/`1` logprobs after `Prediction:`; the margin toward
+  the right value shows weakening before answers flip. Arms: `native`
+  (131K, 1M), `yarn2` (1M, 2M) and `yarn4` (131K to 4M), YaRN over the
+  native 1,048,576 positions, base FP8 recipe on the nightly, stock kernels,
+  prefix caching on. Reading, frozen now: the test is valid only if
+  `native` gets at least 9 of 10 at 131K; a length "retrieves" with at least
+  9 of 10 and no depth wrong for both values; YaRN's cost at native lengths
+  is `yarn4` against `native` at 1M (correct count and margins). It tests
+  the base model's positions and block selection, not the monitor's
+  judgment at those lengths, which needs scored long sessions.
 - **Reading.** Descriptive; moving the pin is the user's call. A move would
   still need the full canary, retrieval and ID parity checks of the
   pre-registration on the new build.
