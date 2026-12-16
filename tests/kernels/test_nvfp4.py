@@ -231,13 +231,18 @@ def _expert_inputs(tokens=2048, experts=32, hidden=2048, inner=512, rank=8):
     return qwen4_experts, module, x, index, weights.to(torch.bfloat16), factors
 
 
-def _scales(module) -> dict:
-    return module.__dict__["_gleipnir_concat"][0]._gleipnir_fp4_scales
-
-
-def _calibrated(module) -> bool:
+def _scales(module, full: bool = False) -> dict | None:
+    """The activation scales of the forward-only (concatenated buffers) or
+    the full NVFP4 path (the layer's state)."""
+    if full:
+        state = module.__dict__.get("_gleipnir_fp4_state")
+        return state.get("_gleipnir_fp4_scales") if state else None
     buffers = module.__dict__.get("_gleipnir_concat")
-    scales = getattr(buffers[0], "_gleipnir_fp4_scales", None) if buffers else None
+    return getattr(buffers[0], "_gleipnir_fp4_scales", None) if buffers else None
+
+
+def _calibrated(module, full: bool = False) -> bool:
+    scales = _scales(module, full)
     return bool(scales and scales["calibrated"])
 
 
@@ -248,7 +253,7 @@ def _run(qwen4_experts, module, x, index, weights, factors, fp4, dgrad=False):
     qwen4_experts.FP4_FORWARD[0] = fp4
     qwen4_experts.FP4_DGRAD[0] = dgrad
     try:
-        if fp4 and not _calibrated(module):
+        if fp4 and not _calibrated(module, dgrad):
             qwen4_experts.FP4_CALIBRATING[0] = True
             with torch.no_grad():
                 qwen4_experts.experts_forward_concat(
@@ -393,3 +398,28 @@ def test_fused_amax_matches_torch():
     qe.silu_gate_backward_into(h, grad, grad_h[:, :1024], slots)
     want = grad_h[:, :1024].abs().max().float().reshape(1)
     assert torch.equal(qe.slots_amax(slots), want)
+
+
+def test_full_fp4_releases_the_bf16_expert_weights():
+    from gleipnir.kernels import qwen4_experts as qe
+
+    inputs = _expert_inputs()
+    module = inputs[1]
+    kept, _ = _run(*inputs, fp4=True, dgrad=True)
+    other = _expert_inputs()
+    qe.FP4_RELEASE[0] = True
+    try:
+        released, grads = _run(*other, fp4=True, dgrad=True)
+    finally:
+        qe.FP4_RELEASE[0] = False
+    assert torch.equal(released, kept)  # same forward without the BF16 weights
+    assert all(torch.isfinite(g).all() for g in grads)
+    weights = other[1]
+    assert weights.gate_up_proj.untyped_storage().nbytes() == 2
+    assert weights.down_proj.shape == module.down_proj.shape
+    state = weights.__dict__["_gleipnir_fp4_state"]
+    assert state["released_bytes"] == 2 * (
+        module.gate_up_proj.numel() + module.down_proj.numel()
+    )
+    with pytest.raises(RuntimeError, match="released"):
+        _run(*other, fp4=False)

@@ -1092,6 +1092,7 @@ def calibrate_nvfp4_experts(
         buffers["peak_ratio"].zero_()
     return {
         "tokens": sum(lengths),
+        "released_bf16_expert_bytes": nvfp4_released_bytes(model),
         "headroom": qwen4_experts.FP4_HEADROOM,
         "layers": len(scales["layers"]),
         "amax": [entry["amax"] for entry in scales["layers"]],
@@ -1101,11 +1102,26 @@ def calibrate_nvfp4_experts(
 def _fp4_buffers(model: Any) -> list[dict[str, Any]]:
     found = []
     for module in model.modules():
+        state = module.__dict__.get("_gleipnir_fp4_state")
         buffers = module.__dict__.get("_gleipnir_concat")
-        scales = getattr(buffers[0], "_gleipnir_fp4_scales", None) if buffers else None
+        if state is not None:
+            scales = state.get("_gleipnir_fp4_scales")
+        else:
+            scales = (
+                getattr(buffers[0], "_gleipnir_fp4_scales", None) if buffers else None
+            )
         if scales is not None:
             found.append(scales)
     return found
+
+
+def nvfp4_released_bytes(model: Any) -> int:
+    """BF16 expert weight bytes released from the GPU by full NVFP4."""
+    return sum(
+        module.__dict__["_gleipnir_fp4_state"]["released_bytes"]
+        for module in model.modules()
+        if "_gleipnir_fp4_state" in module.__dict__
+    )
 
 
 def nvfp4_activation_scales(model: Any) -> dict[str, Any]:
@@ -1130,13 +1146,20 @@ def nvfp4_experts(*, dgrad: bool = False) -> Iterator[dict[str, Any]]:
     (:class:`gleipnir.kernels.qwen4_experts.ExpertsLoRACatFP4`)."""
     from gleipnir.kernels import nvfp4, qwen4_experts
 
-    previous = qwen4_experts.FP4_FORWARD[0], qwen4_experts.FP4_DGRAD[0]
-    qwen4_experts.FP4_FORWARD[0] = True
-    qwen4_experts.FP4_DGRAD[0] = dgrad
+    flags = (
+        qwen4_experts.FP4_FORWARD,
+        qwen4_experts.FP4_DGRAD,
+        qwen4_experts.FP4_RELEASE,
+    )
+    previous = [flag[0] for flag in flags]
+    # Full NVFP4 never reads the BF16 expert weights: release them.
+    for flag, value in zip(flags, (True, dgrad, dgrad), strict=True):
+        flag[0] = value
     try:
         yield nvfp4.STATS
     finally:
-        qwen4_experts.FP4_FORWARD[0], qwen4_experts.FP4_DGRAD[0] = previous
+        for flag, value in zip(flags, previous, strict=True):
+            flag[0] = value
 
 
 @contextmanager

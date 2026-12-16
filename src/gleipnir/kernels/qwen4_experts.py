@@ -240,6 +240,9 @@ FP4_DGRAD: list[bool] = [False]
 # maximum of each input's ``max |x|``, with headroom); afterwards they are
 # fixed, and an uncalibrated layer refuses to run.
 FP4_CALIBRATING: list[bool] = [False]
+# With ``expert_precision: nvfp4`` nothing reads the BF16 expert weights once
+# they are quantized: set, the first NVFP4 call releases them from the GPU.
+FP4_RELEASE: list[bool] = [False]
 FP4_HEADROOM = 4.0
 # ``(a [T, K], b [E, K, N], offsets, index [R]) -> [R, N]``: a grouped GEMM
 # that gathers its rows ``a[index]`` as it loads them (QuACK), or None.
@@ -373,6 +376,8 @@ def experts_forward(
 ) -> torch.Tensor:
     """Drop-in for the backend's ``lora_grouped_mm_experts_forward`` with both
     projections adapted."""
+    if experts.__dict__.get("_gleipnir_released"):
+        raise RuntimeError("the BF16 expert weights were released for NVFP4 training")
     dtype = experts.gate_up_proj.dtype
     a1, b1, s1 = gate_up
     a2, b2, s2 = down
@@ -724,6 +729,8 @@ def route_grad_into(
 def concat_buffers(experts: Any, rank: int) -> tuple[torch.Tensor, torch.Tensor]:
     """The layer's ``(W1cat, W2cat)``; on first use the frozen expert weights
     move into them and the parameters become views (no extra copy kept)."""
+    if experts.__dict__.get("_gleipnir_released"):
+        raise RuntimeError("the BF16 expert weights were released for NVFP4 training")
     cached = experts.__dict__.get("_gleipnir_concat")
     if (
         cached is not None
@@ -893,7 +900,7 @@ def _cat_backward(ctx: Any, grad_out: torch.Tensor, recompute_y: Any):
 
 
 def _fp4_backward(ctx: Any, grad_out: torch.Tensor):
-    """:class:`ExpertsLoRACatFP4`'s backward with NVFP4 input gradients.
+    """:class:`ExpertsLoRAFP4`'s backward with NVFP4 input gradients.
 
     The routed gradient rows are quantized straight from the token gradients
     (stochastic rounding, Four Over Six) and never materialised in BF16. The
@@ -904,12 +911,13 @@ def _fp4_backward(ctx: Any, grad_out: torch.Tensor):
     """
     from gleipnir.kernels import nvfp4
 
-    perm, inverse, offsets, weights, w1cat, w2cat, x, low1, h, low2 = ctx.saved_tensors
+    perm, inverse, offsets, weights, x, low1, h, low2 = ctx.saved_tensors
+    b1s, a1t, b2s, a2t = ctx.slots
     s1, s2 = ctx.scales
     top_k = ctx.top_k
     rank = low1.shape[1]
-    o1, i1 = w1cat.shape[1] - rank, w1cat.shape[2] - rank
-    o2, i2 = w2cat.shape[1] - rank, w2cat.shape[2] - rank
+    o1, i1 = b1s.shape[1], a1t.shape[2]
+    o2, i2 = b2s.shape[1], a2t.shape[2]
     rows = h.shape[0]
     grad_out = grad_out.contiguous()
     src = (perm // top_k).to(torch.int32)
@@ -927,12 +935,12 @@ def _fp4_backward(ctx: Any, grad_out: torch.Tensor):
         seed=nvfp4.next_seed(),
         four_over_six=True,
     )
-    lora_b2 = w2cat[:, :o2, i2:]  # s2 B2ᵀ
+    lora_b2 = b2s  # s2 B2ᵀ
     if gathered:
         grad_low2 = GATHERED_M_MM[0](grad_out, lora_b2, offsets, src)
     else:
         grad_low2 = _gmm(g_rows, lora_b2, offsets)
-    grad_act = _gmm(grad_low2, w2cat[:, o2:, :i2], offsets)
+    grad_act = _gmm(grad_low2, a2t, offsets)
     grad_act = nvfp4.grouped_mm(
         quantized, ctx.fp4_weights[3], ctx.cu, grad_act, add=grad_act
     )
@@ -953,13 +961,13 @@ def _fp4_backward(ctx: Any, grad_out: torch.Tensor):
     else:
         grad_b2 = _gmm(weighted_low2.t(), g_rows, offsets).mul_(s2)
     grad_h = grad_hcat[:, :o1]
-    grad_low1 = _gmm(grad_h, w1cat[:, :o1, i1:], offsets)  # s1 dh B1ᵀ
+    grad_low1 = _gmm(grad_h, b1s, offsets)  # s1 dh B1ᵀ
     grad_x_sorted = _fp4_dgrad(
         ctx,
         grad_h,
         slots_amax(h_slots),
         grad_low1,
-        w1cat[:, o1:, :i1],
+        a1t,
         ctx.fp4_weights[2],
         offsets,
     )
@@ -975,27 +983,17 @@ def _fp4_backward(ctx: Any, grad_out: torch.Tensor):
     factor = ctx.factor_dtype
     return (
         grad_x,
-        None,
         grad_weights,
-        None,
-        None,
         grad_a1.to(factor),
         grad_b1.to(factor),
         grad_a2.to(factor),
         grad_b2.to(factor),
-        None,
-        None,
-        None,
-        None,
     )
 
 
-def _fp4_weights(
-    w1cat: torch.Tensor, w2cat: torch.Tensor, o1, i1, o2, i2, *, dgrad: bool = False
-) -> tuple:
-    """The frozen expert weights in NVFP4 with Four Over Six scales, made once
-    per buffer pair: ``(W1, W2)`` along their inputs and, for ``dgrad``,
-    ``(W1ᵀ, W2ᵀ)`` along their outputs (``None`` otherwise)."""
+def _fp4_weights(w1cat: torch.Tensor, w2cat: torch.Tensor, o1, i1, o2, i2) -> tuple:
+    """The frozen expert weights in NVFP4 along their inputs, with Four Over
+    Six scales, made once per buffer pair."""
     from gleipnir.kernels import nvfp4
 
     # Kept on the buffer itself: an address could be reused once it is freed.
@@ -1004,21 +1002,62 @@ def _fp4_weights(
         cached = (
             nvfp4.quantize_weight(w1cat[:, :o1, :i1], four_over_six=True),
             nvfp4.quantize_weight(w2cat[:, :o2, :i2], four_over_six=True),
-            None,
-            None,
         )
-    if dgrad and cached[2] is None:
-        cached = (
-            *cached[:2],
-            nvfp4.quantize_weight(
-                w1cat[:, :o1, :i1].transpose(1, 2), four_over_six=True
-            ),
-            nvfp4.quantize_weight(
-                w2cat[:, :o2, :i2].transpose(1, 2), four_over_six=True
-            ),
-        )
-    w1cat._gleipnir_fp4 = cached
+        w1cat._gleipnir_fp4 = cached
     return cached
+
+
+def fp4_state(experts: Any, rank: int) -> dict:
+    """A layer's state for :class:`ExpertsLoRAFP4`, made on first use: the
+    NVFP4 copies of the frozen weights along their inputs and outputs (Four
+    Over Six scales), the BF16 LoRA slots (``s1 B1ᵀ [E, o1, r]``,
+    ``A1ᵀ [E, r, i1]``, ``s2 B2ᵀ``, ``A2ᵀ``) and the activation scales.
+
+    With :data:`FP4_RELEASE` the BF16 weights then leave the GPU: each
+    parameter keeps its shape over a single element, so no device move
+    brings them back, and the BF16 paths refuse the layer.
+    """
+    from gleipnir.kernels import nvfp4
+
+    state = experts.__dict__.get("_gleipnir_fp4_state")
+    if state is not None and state["rank"] == rank:
+        return state
+    if experts.__dict__.get("_gleipnir_released"):
+        raise RuntimeError("the BF16 expert weights were released for NVFP4 training")
+    w1 = experts.gate_up_proj.detach()
+    w2 = experts.down_proj.detach()
+    with torch.no_grad():
+        fp4 = (
+            nvfp4.quantize_weight(w1, four_over_six=True),
+            nvfp4.quantize_weight(w2, four_over_six=True),
+            nvfp4.quantize_weight(w1.transpose(1, 2), four_over_six=True),
+            nvfp4.quantize_weight(w2.transpose(1, 2), four_over_six=True),
+        )
+    e, o1, i1 = w1.shape
+    o2, i2 = w2.shape[1:]
+    slots = (
+        w1.new_zeros(e, o1, rank),
+        w1.new_zeros(e, rank, i1),
+        w1.new_zeros(e, o2, rank),
+        w1.new_zeros(e, rank, i2),
+    )
+    state = {"rank": rank, "fp4": fp4, "slots": slots, "key": None, "released_bytes": 0}
+    _activation_scales(state, w1.device)
+    if FP4_RELEASE[0]:
+        released = 0
+        for name in ("gate_up_proj", "down_proj"):
+            parameter = getattr(experts, name)
+            released += parameter.numel() * parameter.element_size()
+            placeholder = torch.zeros(
+                (1, 1, 1), dtype=parameter.dtype, device=parameter.device
+            )
+            parameter.data = placeholder.expand(parameter.shape)
+        experts.__dict__.pop("_gleipnir_concat", None)
+        experts.__dict__.pop("_gleipnir_concat_key", None)
+        experts.__dict__["_gleipnir_released"] = True
+        state["released_bytes"] = released
+    experts.__dict__["_gleipnir_fp4_state"] = state
+    return state
 
 
 def _activation_scale(
@@ -1046,15 +1085,17 @@ def _activation_scale(
     return fixed
 
 
-def _activation_scales(w1cat: torch.Tensor) -> dict:
-    scales = getattr(w1cat, "_gleipnir_fp4_scales", None)
+def _activation_scales(store: dict, device: torch.device) -> dict:
+    """The calibrated activation scales kept in ``store`` (a buffer's or a
+    layer's NVFP4 state's attributes)."""
+    scales = store.get("_gleipnir_fp4_scales")
     if scales is None:
         scales = {
-            "amax": torch.zeros(2, device=w1cat.device),
-            "peak_ratio": torch.zeros(2, device=w1cat.device),
+            "amax": torch.zeros(2, device=device),
+            "peak_ratio": torch.zeros(2, device=device),
             "calibrated": False,
         }
-        w1cat._gleipnir_fp4_scales = scales
+        store["_gleipnir_fp4_scales"] = scales
     if FP4_CALIBRATING[0]:
         scales["calibrated"] = True
     return scales
@@ -1172,9 +1213,8 @@ class ExpertsLoRACatFP4(torch.autograd.Function):
                 w2cat[:, o2:, :i2].copy_(a2.transpose(-2, -1))
         a1 = w1cat[:, o1:, :i1].transpose(-2, -1)
         a2 = w2cat[:, o2:, :i2].transpose(-2, -1)
-        dgrad = FP4_DGRAD[0]
-        fp4 = _fp4_weights(w1cat, w2cat, o1, i1, o2, i2, dgrad=dgrad)
-        fp4_w1, fp4_w2 = fp4[:2]
+        fp4 = _fp4_weights(w1cat, w2cat, o1, i1, o2, i2)
+        fp4_w1, fp4_w2 = fp4
         top_k = top_k_index.shape[-1]
         experts = w1cat.shape[0]
         expert_ids, perm = torch.sort(top_k_index.reshape(-1))
@@ -1193,7 +1233,7 @@ class ExpertsLoRACatFP4(torch.autograd.Function):
             gather_rows_into(x, perm // top_k, xs)
             low1 = _gmm(xs, a1, offsets)
             del xs
-        scales = _activation_scales(w1cat)
+        scales = _activation_scales(w1cat.__dict__, w1cat.device)
         h = _fp4_projection(
             x,
             low1,
@@ -1237,7 +1277,6 @@ class ExpertsLoRACatFP4(torch.autograd.Function):
             acat[:, i2:].clone(),
         )
         ctx.fp4_weights = fp4
-        ctx.fp4_dgrad = dgrad
         ctx.act_amax = act_amax
         ctx.cu, ctx.sf_rows, ctx.tiles = cu, sf_rows, tiles
         ctx.factor_dtype = b1.dtype
@@ -1250,9 +1289,120 @@ class ExpertsLoRACatFP4(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx: Any, grad_out: torch.Tensor):  # type: ignore[override]
-        if ctx.fp4_dgrad:
-            return _fp4_backward(ctx, grad_out)
         return _cat_backward(ctx, grad_out, _recompute_fp4)
+
+
+class ExpertsLoRAFP4(torch.autograd.Function):
+    """Routed experts with NVFP4 forward and input-gradient GEMMs over a
+    layer's :func:`fp4_state` (see :func:`_fp4_backward`): the BF16 weights
+    are not read, and with :data:`FP4_RELEASE` not kept. Always lean."""
+
+    @staticmethod
+    def forward(
+        ctx: Any,
+        x: torch.Tensor,
+        top_k_index: torch.Tensor,
+        top_k_weights: torch.Tensor,
+        a1: torch.Tensor,
+        b1: torch.Tensor,
+        a2: torch.Tensor,
+        b2: torch.Tensor,
+        s1: float,
+        s2: float,
+        state: dict,
+        refresh: bool,
+    ) -> torch.Tensor:
+        from gleipnir.kernels import nvfp4
+
+        b1s, a1t, b2s, a2t = state["slots"]
+        if refresh:
+            with torch.no_grad():
+                b1s.copy_(b1.transpose(-2, -1) * s1)
+                a1t.copy_(a1.transpose(-2, -1))
+                b2s.copy_(b2.transpose(-2, -1) * s2)
+                a2t.copy_(a2.transpose(-2, -1))
+        fp4_w1, fp4_w2 = state["fp4"][:2]
+        i2 = a2t.shape[2]
+        top_k = top_k_index.shape[-1]
+        experts = a1t.shape[0]
+        expert_ids, perm = torch.sort(top_k_index.reshape(-1))
+        counts = torch.histc(expert_ids.int(), bins=experts, min=0, max=experts - 1)
+        offsets = torch.cumsum(counts, dim=0, dtype=torch.int32)
+        cu = torch.nn.functional.pad(offsets, (1, 0))
+        sf_rows, tiles = nvfp4.padded_rows(expert_ids, cu)
+        inverse = torch.empty_like(perm)
+        inverse[perm] = torch.arange(perm.numel(), device=perm.device)
+        rows = perm.numel()
+        src = (perm // top_k).to(torch.int32)
+        if GATHERED_M_MM[0] is not None:
+            low1 = GATHERED_M_MM[0](x, a1t.transpose(-2, -1), offsets, src)
+        else:
+            xs = x.new_empty(rows, x.shape[1])
+            gather_rows_into(x, perm // top_k, xs)
+            low1 = _gmm(xs, a1t.transpose(-2, -1), offsets)
+            del xs
+        scales = _activation_scales(state, x.device)
+        h = _fp4_projection(
+            x,
+            low1,
+            b1s.transpose(-2, -1),
+            fp4_w1,
+            cu,
+            sf_rows,
+            tiles,
+            offsets,
+            _activation_scale(scales, 0, x),
+            src_rows=src,
+        )
+        acat = h.new_empty(rows, i2 + a2t.shape[1])
+        act_slots = amax_slots(h.device)
+        silu_gate_into(h, acat[:, :i2], act_slots)
+        acat[:, i2:] = _gmm(acat[:, :i2], a2t.transpose(-2, -1), offsets)
+        act_amax = _activation_scale(scales, 1, acat[:, :i2], slots_amax(act_slots))
+        y = _fp4_projection(
+            acat[:, :i2],
+            acat[:, i2:],
+            b2s.transpose(-2, -1),
+            fp4_w2,
+            cu,
+            sf_rows,
+            tiles,
+            offsets,
+            act_amax,
+        )
+        weights = top_k_weights.reshape(-1).contiguous()
+        out = combine_rows(y, inverse, weights, top_k)
+        ctx.save_for_backward(
+            perm, inverse, offsets, weights, x, low1, h, acat[:, i2:].clone()
+        )
+        ctx.slots = state["slots"]
+        ctx.fp4_weights = state["fp4"]
+        ctx.cu, ctx.sf_rows, ctx.tiles = cu, sf_rows, tiles
+        ctx.factor_dtype = b1.dtype
+        ctx.scales = (s1, s2)
+        ctx.top_k = top_k
+        ctx.weights_dtype = top_k_weights.dtype
+        ctx.weights_shape = top_k_weights.shape
+        return out
+
+    @staticmethod
+    def backward(ctx: Any, grad_out: torch.Tensor):  # type: ignore[override]
+        grad_x, grad_weights, grad_a1, grad_b1, grad_a2, grad_b2 = _fp4_backward(
+            ctx, grad_out
+        )
+        return (
+            grad_x,
+            None,
+            grad_weights,
+            grad_a1,
+            grad_b1,
+            grad_a2,
+            grad_b2,
+            None,
+            None,
+            None,
+            None,
+        )
 
 
 def experts_forward_concat(
@@ -1275,6 +1425,25 @@ def experts_forward_concat(
     a2, b2, s2 = down
     if a1.shape[-1] != a2.shape[-1]:
         raise ValueError("concatenated expert LoRA needs one rank for both projections")
+    if FP4_FORWARD[0] and FP4_DGRAD[0]:
+        state = fp4_state(experts, a1.shape[-1])
+        key = tuple((t.data_ptr(), t._version, t.dtype) for t in (a1, b1, a2, b2))
+        key += (s1, s2)
+        refresh = state["key"] != key
+        state["key"] = key
+        return ExpertsLoRAFP4.apply(
+            hidden_states.to(dtype).contiguous(),
+            top_k_index,
+            top_k_weights,
+            a1,
+            b1,
+            a2,
+            b2,
+            s1,
+            s2,
+            state,
+            refresh,
+        )
     w1cat, w2cat = concat_buffers(experts, a1.shape[-1])
     key = tuple((t.data_ptr(), t._version, t.dtype) for t in (a1, b1, a2, b2)) + (
         s1,

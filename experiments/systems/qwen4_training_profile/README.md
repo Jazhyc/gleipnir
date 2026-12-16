@@ -517,11 +517,51 @@ it compute-bound at 0.29 ms). At 131K rows: 0.035 / 0.068 / 0.132 ms for
 2048-column rows 0.124 ms; the per-tensor `amax` 0.030 / 0.053 / 0.099 ms
 (Triton, read bandwidth; torch's was 0.152 ms at 2048).
 
-**Expected gain.** Per layer and 16K pack the FP4 GEMMs save about 0.92 ms
-(forward 0.39, input gradients 0.42, the lean backward's recompute 0.11), at
-most about 7% of an update over 40 layers: the expert GEMMs are about 13% of
-step time. Quantizing activations and gradients costs about 0.5 ms of that,
-and the LoRA terms, free inside today's concatenated BF16 GEMMs, need their own
-rank-8 expansions unless fused into the activation and combine kernels
-(about 0.25 ms per layer otherwise). Net about 3-4% once fused, about zero
-without fusion.
+**Training path** (`training.expert_precision`, in
+[`qwen4_experts.py`](../../../src/gleipnir/kernels/qwen4_experts.py)):
+`nvfp4_forward` runs the frozen forward GEMMs in NVFP4 with a BF16 backward;
+`nvfp4` also runs the input gradients in NVFP4 and releases the BF16 expert
+weights from the GPU (64 GB; each parameter keeps its shape over one element,
+and the BF16 paths refuse a released layer). Weights and gradients use Four
+Over Six scales (each block's maximum mapped to 6 or 4, whichever errs less;
+tensor scale `amax / 1536`), gradients round stochastically, activations round
+to nearest. The LoRA terms stay BF16 and are added in the GEMM epilogue.
+
+- **Activation scales are fixed per layer.** A tensor scale taken from each
+  pack failed the packing canary (one sequence's change moved another's
+  decision logit by 2.35): it lets packed sequences change each other's
+  rounding. The trainer now calibrates each expert layer's two activation
+  scales on the longest training example before any canary (`max |x|` times 4,
+  rounded up to a power of two) and fixes them, as NVFP4 serving does with
+  its static input scales; the largest later activation reached 0.61 of its
+  scale (no saturation). Gradient scales stay per tensor: the canary's
+  cross-sequence gradients are exactly zero, which FP4 keeps.
+- **The `nvfp4` backward never recomputes the expert outputs.** A row's
+  routing-weight gradient `<g, y>` equals `<act, g W2 + (g s2 B2ᵀ) A2ᵀ>`, the
+  unweighted activation gradient the input-gradient GEMM makes anyway; a
+  fused SiLU backward takes it there. The routed gradient rows are quantized
+  straight from the token gradients and never written in BF16, and the
+  gradient tensor scales are gathered in the kernels that produce the
+  gradients. Tuned FP4 GEMM configurations persist across processes (the
+  first ten-update FP4 runs spent about 100 s tuning).
+
+Per expert layer and 16K pack (forward + backward): BF16 3.75 ms,
+`nvfp4_forward` 3.80 ms, `nvfp4` 3.15 ms. Against fake-quantized FP32 the
+NVFP4 forward differs by 0.9%; against BF16 (random weights) outputs differ
+by 22% and gradients by 18-26%, the expected W4A4 error.
+
+Ten-update benchmark (warm tunings; `fast-lr5e-5` recipe otherwise):
+
+| Runs | Expert precision | Seconds | Train loss | Peak allocated (preflight) | Layer recompute |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `f1n`, `f2n`, `h1n`, `h2n` | BF16 | 56.05, 55.14, 54.72, 53.20 | 0.291, 0.285, 0.290, 0.280 | 192.0 GB | 4.5% |
+| `g2f` | `nvfp4_forward` | 51.75 | 0.307 | 210.1 GB | |
+| `h1d`, `h2d` | `nvfp4`, BF16 experts kept | 50.77, 53.57 | 0.305, 0.311 | 227.3 GB | 11.1% |
+| `r1d`, `r2d` | `nvfp4` | 51.58, 50.06 | 0.295, 0.305 | 162.9 GB | 1.5% |
+
+Full NVFP4 takes 50.8 s against 54.8 s (7% faster) and 29 GB less peak
+memory; between packs 43 GiB is allocated against 69 GiB. The stored-layer
+planner turns the headroom into less recompute (106 of 119 packs store all 40
+layers, against 84). Training losses run 0.01-0.02 higher, as the quantized
+forward changes the logits. Neither precision is adopted: a trained,
+evaluated comparison with `fast-lr5e-5` (0.9098 ID) comes first.
