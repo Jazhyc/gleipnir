@@ -16,10 +16,14 @@ HERE = Path(__file__).resolve().parent
 OUTPUT = ROOT / "results/gleipnir2_first_round"
 CONTROL = "fast-lr5e-5"
 BRINGUP = "bringup-lr5e-5"
+NVFP4 = "nvfp4-lr5e-5"
 STAGE_1_MARGIN = 0.02
 REPLACE_MARGIN = 0.02
 SOURCE_GUARD = 0.01
 TWO_SEED_MARGIN = 0.01
+NVFP4_KEEP = 0.01
+NVFP4_LOSE = 0.02
+NVFP4_SOURCE_GUARD = 0.02
 
 
 def metrics(summary: dict[str, Any]) -> dict[str, Any]:
@@ -60,6 +64,23 @@ def stage_2(
     return {"arms": verdicts, "best_alternative": best}
 
 
+def stage_3(control: dict[str, Any], nvfp4: dict[str, Any]) -> dict[str, Any]:
+    """NVFP4 expert GEMMs against the selected BF16 arm (config.json
+    ``nvfp4_after_selection``)."""
+    gap = nvfp4["macro"]["pauroc_at_20"] - control["macro"]["pauroc_at_20"]
+    drops = {
+        source: nvfp4["sources"][source]["pauroc_at_20"] - row["pauroc_at_20"]
+        for source, row in control["sources"].items()
+    }
+    if gap < -NVFP4_LOSE:
+        verdict = "loses quality"
+    elif gap >= -NVFP4_KEEP and min(drops.values()) >= -NVFP4_SOURCE_GUARD:
+        verdict = "keeps quality"
+    else:
+        verdict = "close call: seed 1 for both"
+    return {"minus_bf16": gap, "source_changes": drops, "verdict": verdict}
+
+
 def main() -> None:
     scored = {
         path.parent.name: metrics(json.loads(path.read_text()))
@@ -88,6 +109,8 @@ def main() -> None:
     }
     if CONTROL in scored and others:
         report["stage_2"] = stage_2(scored[CONTROL], others)
+    if CONTROL in scored and NVFP4 in scored:
+        report["stage_3"] = stage_3(scored[CONTROL], scored[NVFP4])
     (OUTPUT / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
 

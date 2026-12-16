@@ -44,11 +44,18 @@
       "learning_rate": 0.0001,
       "seed": 0,
       "stage": 2
+    },
+    "nvfp4-lr5e-5": {
+      "recipe": "fast_nvfp4",
+      "learning_rate": 5e-05,
+      "seed": 0,
+      "stage": 3
     }
   },
   "recipes": {
     "fast": "docs/decisions/systems/qwen4_training_speed_recipe.md (BF16 stream, fused hyper-connections, FA4 and query-blocked QSA, cuDNN GDN, fused expert LoRA, QuACK GEMMs, stored layers)",
-    "bringup": "the bring-up's selected arm runs-fla-tilelang (FLA GDN, ART TileLang QSA, PEFT expert weight delta, FP32 stream via autocast, every layer checkpointed); if TileLang cannot build on SM103, Transformers' own QSA mask with SDPA"
+    "bringup": "the bring-up's selected arm runs-fla-tilelang (FLA GDN, ART TileLang QSA, PEFT expert weight delta, FP32 stream via autocast, every layer checkpointed); if TileLang cannot build on SM103, Transformers' own QSA mask with SDPA",
+    "fast_nvfp4": "the fast recipe with training.expert_precision=nvfp4 (experiments/systems/qwen4_training_profile round 6): routed-expert forward and input-gradient GEMMs in NVFP4 (Four Over Six weight and gradient scales, stochastic rounding for gradients, activation scales calibrated once on the longest example and fixed), BF16 expert weights released, LoRA terms in BF16"
   },
   "evaluation": {
     "set": "data/id_cot_only_evaluation/prompts.jsonl",
@@ -129,5 +136,14 @@
       ]
     },
     "gates": "as for the student-prompt OOD check: merge byte-identical to the one that passed parity, repeatability canary on the scored set's rows"
+  },
+  "nvfp4_after_selection": {
+    "added": "2026-12-16, at the user's request, after the stage-2 selection; frozen before the arm trains",
+    "question": "Does training with NVFP4 routed-expert GEMMs (forward and input gradients) stay stable and keep the held-out ID quality of the selected BF16 arm fast-lr5e-5?",
+    "arm": "nvfp4-lr5e-5, identical to fast-lr5e-5 except training.expert_precision=nvfp4",
+    "control": "fast-lr5e-5 (macro ID pAUROC@20 0.9098)",
+    "evaluation": "the round's ID evaluation and gates unchanged: the FP32 master is merged into the BF16 checkpoint and served in BF16, so the adapter is trained under NVFP4 noise and scored without it",
+    "stability": "reported, not gating beyond the round's stop conditions: per-update loss and gradient norm against fast-lr5e-5 on the same rows and order, the activation scales' largest peak ratio (above 1 means saturation), recompute share and update time",
+    "selection": "With gap = nvfp4 macro ID pAUROC@20 minus fast-lr5e-5's: NVFP4 keeps quality if gap >= -0.01 and neither source falls more than 0.02; it loses quality if gap < -0.02; otherwise (or a source more than 0.02 behind with gap >= -0.01) it is a close call that gets seed-1 runs of both arms, the two-seed means then deciding with the same thresholds. Keeping quality makes NVFP4 eligible for release training; adopting it stays the user's decision."
   }
 }

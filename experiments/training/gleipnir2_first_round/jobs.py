@@ -6,8 +6,9 @@ and takes the data, objective and schedule of the seed-0 Gleipnir 1 4B
 campaign (``teacher-disagreement-delta000-sdpa04``: all 7,836 strict-filtered
 rows, Kimi K3 soft targets, one epoch at logical batch 32). The ``fast``
 recipe adds the speed decision's options
-(docs/decisions/systems/qwen4_training_speed_recipe.md); ``bringup`` keeps the
-bring-up's kernels. Only the arm's seed and learning rate differ otherwise.
+(docs/decisions/systems/qwen4_training_speed_recipe.md); ``fast_nvfp4`` adds
+NVFP4 routed-expert GEMMs to it; ``bringup`` keeps the bring-up's kernels.
+Only the arm's seed and learning rate differ otherwise.
 """
 
 from __future__ import annotations
@@ -98,6 +99,8 @@ def job(arm: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     }
     if spec["recipe"] == "fast":
         result.update(FAST)
+    elif spec["recipe"] == "fast_nvfp4":
+        result.update(FAST, expert_precision="nvfp4")
     elif spec["recipe"] != "bringup":
         raise ValueError(f"unknown recipe {spec['recipe']!r}")
     result.update(overrides or {})

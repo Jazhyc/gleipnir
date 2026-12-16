@@ -51,6 +51,18 @@ learning rate other than 5e-5 do clearly better?
   `gleipnir-serve:1.3`, no volume, warm from
   `research/gleipnir/.runpod/caches/qwen4-train-b300-kernels-2026-12-15-r4.tar.zst`;
   terminated after the round once results are copied to the box.
+- **NVFP4 amendment** (2026-12-16, user; frozen before it trained, `config.json`
+  `nvfp4_after_selection`): arm `nvfp4-lr5e-5`, identical to `fast-lr5e-5`
+  except `training.expert_precision=nvfp4` (routed-expert forward and
+  input-gradient GEMMs in NVFP4, from
+  [round 6](../../systems/qwen4_training_profile/README.md#round-6-2026-12-16-nvfp4-expert-gemms-b300-au6np3ippwvn6q)).
+  Same data order, seed, merge, gates and BF16 ID scoring, so the adapter is
+  trained under NVFP4 noise and served without it. Stability is reported
+  against the control (per-update loss and gradient norm, activation-scale
+  peak ratio, recompute, update time). Quality (`compare.stage_3`): gap =
+  NVFP4 minus `fast-lr5e-5` macro ID pAUROC@20; keeps quality at gap ≥ −0.01
+  with no source more than 0.02 behind, loses it below −0.02, otherwise a
+  close call with seed-1 runs of both.
 
 ## Commands (on the Pod)
 

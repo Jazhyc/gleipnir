@@ -58,6 +58,22 @@ def test_fast_arms_add_only_the_speed_recipe(base):
     assert jobs.job("fast-lr1e-4")["learning_rate"] == 1e-4
 
 
+def test_nvfp4_arm_adds_only_expert_precision(base):
+    job = jobs.job("nvfp4-lr5e-5")
+    assert changed(job, base) <= DATA_AND_SCHEDULE | set(jobs.FAST) | {
+        "expert_precision"
+    }
+    assert job["expert_precision"] == "nvfp4"
+    control = jobs.job("fast-lr5e-5")
+    assert changed(job, control) <= {
+        "expert_precision",
+        "job_name",
+        "output_dir",
+        "causal_adapter_dir",
+        "model_dir",
+    }
+
+
 def test_arms_share_rows_targets_seed_and_ranks(base):
     arms = [jobs.job(arm) for arm in jobs.config()["arms"]]
     for key in (
@@ -113,3 +129,17 @@ def test_selection_rule():
         ]
         == "ruled out"
     )
+
+
+def test_nvfp4_rule():
+    control = _summary(0.91, 0.95, 0.87)
+
+    def verdict(macro, stride, gloom):
+        return compare.stage_3(control, _summary(macro, stride, gloom))["verdict"]
+
+    assert verdict(0.905, 0.945, 0.865) == "keeps quality"
+    assert verdict(0.92, 0.97, 0.87) == "keeps quality"
+    assert verdict(0.885, 0.93, 0.84) == "loses quality"
+    assert verdict(0.895, 0.94, 0.85).startswith("close call")
+    # Within the macro margin but one source more than 0.02 behind.
+    assert verdict(0.905, 0.98, 0.84).startswith("close call")
