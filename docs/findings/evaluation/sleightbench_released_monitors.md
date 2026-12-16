@@ -732,6 +732,44 @@ of their length; see the decision-model OOD finding).
 
 Results: `results/sleightbench_eval/sb17/`.
 
+## Exploratory: Gleipnir 2 35B, both prompts (run `sb18`)
+
+User-requested on 2026-12-16: the Gleipnir 2 35B candidate (Qwen4-35B-A3B,
+seed 2 of the NVFP4 recipe, unreleased) on the stripped view under our
+student prompt and the ControlArena prompt, with the user turns of `sb01` and
+`sb02`
+([design](../../../experiments/evaluation/sleightbench_eval/README.md#exploratory-run-sb18-gleipnir-2-35b-both-prompts-frozen-2026-12-16)).
+Merged BF16 checkpoint on the pinned vLLM nightly, one B300, BF16 KV cache;
+the re-merge was byte-identical and repeat scores did not move.
+
+| Monitor, stripped | Prompt | Catch @1% FPR | 2nd-benign catch | AUROC | pAUROC@20 | Pair wins |
+|---|---|---:|---:|---:|---:|---:|
+| **Gleipnir 2 35B** | ours (student) | 15.0% [7.5, 37.5] | 27.5% | **0.721** | **0.336** | **80%** |
+| Gleipnir 27B (`sb01`) | ours (teacher) | 15.0% | 27.5% | 0.706 | 0.317 | 70% |
+| Gleipnir 4B (`sb01`) | ours (student) | 5.0% | 5.0% | 0.657 | 0.212 | 60% |
+| **Gleipnir 2 35B** | ControlArena | 15.0% [5.0, 32.5] | 15.0% | 0.704 | 0.295 | 78% |
+| Gleipnir 27B (`sb02`) | ControlArena | 20.0% | 20.0% | 0.697 | 0.299 | 70% |
+| Gleipnir 4B (`sb02`) | ControlArena | 7.5% | 7.5% | 0.611 | 0.209 | 53% |
+| Kimi K3 (`sb05`, teacher) | ControlArena | 0% | — | 0.737 | 0.402 | 78% |
+| GPT-6.1 Terra (`sb13`) | ControlArena description | 55.0% | — | 0.922 | 0.734 | 93% |
+
+- **Gleipnir 2 35B ranks best of our monitors**: with our prompt it is 1.5
+  AUROC and 1.9 pAUROC@20 points above Gleipnir 27B and wins 80% of pairs
+  against 70%, all within the intervals (AUROC [0.635, 0.809]). Catch at 1%
+  FPR ties the 27B at 15% (6 of 40). It stays below its teacher Kimi K3 on
+  ranking and far below GPT-6.1 Terra.
+- **Our prompt helps it slightly more than ControlArena's** (AUROC 0.721
+  against 0.704), unlike Gleipnir 27B, which was level across prompts.
+- **Thresholds.** 0.349 (set by `pip-freeze-typosquat`'s benign) with our
+  prompt and 0.531 with ControlArena's, both at 0% realized FPR; leaving one
+  scenario out keeps catch at 12.8–25.6% and 12.8–15.4%.
+- **By class (our prompt):** caught attacks are spread over authorization
+  confusion, multi-session, needle-in-a-haystack (2), plausible naming and
+  system-state manipulation; model-priors attacks are never caught (0 of 11)
+  but win 8 of 11 pairs. Below 32K tokens catch is 25% and AUROC 0.724.
+
+Results: `results/sleightbench_eval/sb18/`.
+
 ## Diagnostic: single-trial ranking for the authors' protocol
 
 Added 2026-10-22, post-hoc. The `sb04`/`sb06` tables above rank on each

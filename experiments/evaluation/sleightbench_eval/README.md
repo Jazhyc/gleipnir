@@ -607,6 +607,9 @@ python -m experiments.training.gleipnir2_first_round.run merge nvfp4-lr5e-5-s2  
 python -m experiments.evaluation.sleightbench_eval.qwen4 score --merged /root/merged/nvfp4-lr5e-5-s2 --name sb18
 ```
 
+Ran 2026-12-16 on the round's B300 (`au6np3ippwvn6q`); results in
+[the finding](../../../docs/findings/evaluation/sleightbench_released_monitors.md#exploratory-gleipnir-2-35b-both-prompts-run-sb18).
+
 ## Deferred: GPT-6 Sol under the authors' protocol
 
 The user deferred this on 2026-10-21 for budget reasons.
