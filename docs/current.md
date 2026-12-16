@@ -180,6 +180,12 @@ them.
 
 ## Open items
 
+- **Queued for the next B300 session** (no Pod is running): the
+  [token-slack diagnostic](../experiments/serving/qwen4_token_slack/README.md)
+  on the Gleipnir 2 35B candidate (training-free lower bound, ahead of a
+  possible TokenGate-style trained gate), then the
+  [nightly re-profile](../experiments/evaluation/qwen4_ood/README.md#nightly-re-profile-designed-2026-12-16-before-running)
+  with its 1M-token profile and the 1M–4M YaRN retrieval check.
 - The 27B on H100 drifted run to run when it started with warm compile
   caches: vLLM's CUTLASS FP8 GEMM races on the MLP gate_up projection
   ([finding](findings/serving/h100_fp8_warm_start_race.md)). The server now

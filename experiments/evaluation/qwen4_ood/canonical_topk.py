@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -53,6 +55,30 @@ def canonical_topk(
         out = block_indices[part]
         out.fill_(-1)
         out[:, :keep] = chosen.masked_fill(chosen == width, -1).to(out.dtype)
+    record_last_row(logits, visible_blocks, block_indices, keep)
+
+
+def record_last_row(
+    logits: Any, visible_blocks: Any, block_indices: Any, keep: int
+) -> None:
+    """Append the last row's selected blocks and their indexer scores to the
+    file named by ``GLEIPNIR_QSA_RECORD`` while ``<file>.on`` exists (the
+    token-slack diagnostic, experiments/serving/qwen4_token_slack). The last
+    row of a request's final chunk is its decision token. No effect otherwise."""
+    path = os.environ.get("GLEIPNIR_QSA_RECORD")
+    if not path or not os.path.exists(path + ".on"):
+        return
+    last = logits.shape[0] - 1
+    blocks = block_indices[last, :keep]
+    blocks = blocks[blocks >= 0].long()
+    row = {
+        "rows": logits.shape[0],
+        "visible": int(visible_blocks[last]),
+        "blocks": blocks.tolist(),
+        "scores": logits[last, blocks].float().tolist(),
+    }
+    with open(path, "a") as handle:
+        handle.write(json.dumps(row) + "\n")
 
 
 def patched_source(source: str) -> str:

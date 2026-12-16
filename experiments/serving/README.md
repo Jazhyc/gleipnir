@@ -34,6 +34,7 @@ directly under `experiments/`; see
 | [`prefix_caching_replay`](prefix_caching_replay/) | Per-action monitoring with prefix caching on the released stack |
 | [`prefix_caching_tokens`](prefix_caching_tokens/) | Prompt work of monitoring every action |
 | [`qwen38_27b_serving`](qwen38_27b_serving/) | Arithmetic-preserving serving optimizations for Qwen3.8-27B |
+| [`qwen4_token_slack`](qwen4_token_slack/) | Training-free token slack of Gleipnir 2 35B |
 | [`runpod_gleipnir4b_id`](runpod_gleipnir4b_id/) | Runpod B200 setup and Gleipnir 4B ID inference |
 | [`serving_concurrency`](serving_concurrency/) | Serving throughput and latency by step and concurrency |
 | [`serving_stack_promotion`](serving_stack_promotion/) | Serving stack promotion check |
