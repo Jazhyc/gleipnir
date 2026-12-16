@@ -3,7 +3,7 @@
 # (official FP8 checkpoint, NVFP4 KV cache, FP8 indexer cache), stock kernels.
 #   nightly.sh setup  install the newest nightly beside the pin, fetch the checkpoint
 #   nightly.sh run    per runtime: 96-trajectory benchmark, long prompts, profile
-#                     with two passes of scores
+#                     with two passes of scores, and a profile of one 1M-token prompt
 # TAG names the outputs (results/qwen4_ood/$TAG/{pin,nightly}).
 set -euo pipefail
 cd /workspace/gleipnir
@@ -58,6 +58,11 @@ run)
     $RT/bin/python -m $E.profile_prefill run --scores --config $E/qwen4_35b_a3b_fp8.json --output $R/$name/profile > $L/$name-profile.log 2>&1
     $RT/bin/python -m $E.profile_prefill summarize --output $R/$name/profile > $L/$name-profile_summary.txt 2>&1
     echo "$name profile done $(date -Is)"
+    # One 1,048,000-token prompt: how the indexer's logits and top-k split
+    # the time that grows with context.
+    $RT/bin/python -m $E.profile_prefill run --long 1048000 --config $E/qwen4_35b_a3b_fp8.json --output $R/$name/profile_1m > $L/$name-profile_1m.log 2>&1
+    $RT/bin/python -m $E.profile_prefill summarize --output $R/$name/profile_1m > $L/$name-profile_1m_summary.txt 2>&1
+    echo "$name profile_1m done $(date -Is)"
   done
   echo "ALL_DONE $(date -Is)"
   ;;

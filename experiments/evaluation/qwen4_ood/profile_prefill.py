@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import itertools
 import json
 import math
 import statistics
@@ -238,11 +239,16 @@ def summarize(directory: Path) -> None:
     (directory / "summary.json").write_text(json.dumps(report, indent=1) + "\n")
 
 
-def run(config_path: Path, output: Path, scores: bool = False) -> None:
+def run(config_path: Path, output: Path, scores: bool = False, long: int = 0) -> None:
+    """``long``: profile one prompt of that many tokens, joined from the
+    trajectories as in ``agent_bench.py --long``, instead of the 96."""
     from huggingface_hub import snapshot_download
     from vllm import LLM, SamplingParams
 
-    from experiments.evaluation.qwen4_ood.agent_bench import agent_rows
+    from experiments.evaluation.qwen4_ood.agent_bench import (
+        LONG_MAX_MODEL_LEN,
+        agent_rows,
+    )
     from experiments.evaluation.qwen4_ood.interface import load_reference_tokenizer
 
     config = json.loads(config_path.read_text())
@@ -251,6 +257,15 @@ def run(config_path: Path, output: Path, scores: bool = False) -> None:
     snapshot = snapshot_download(model["id"], revision=model["revision"])
     tokenizer = load_reference_tokenizer(Path(snapshot))
     rows = agent_rows(tokenizer)
+    max_model_len = int(engine["max_model_len"])
+    if long:
+        ids: list[int] = []
+        for row in itertools.cycle(rows):
+            ids += row["prompt"]
+            if len(ids) >= long:
+                break
+        rows = [{"id": f"long{long}", "prompt": ids[:long], "prompt_tokens": long}]
+        max_model_len = LONG_MAX_MODEL_LEN
     llm = LLM(
         model=snapshot,
         tokenizer=snapshot,
@@ -258,7 +273,7 @@ def run(config_path: Path, output: Path, scores: bool = False) -> None:
         dtype=model["dtype"],
         language_model_only=True,
         gpu_memory_utilization=float(engine["gpu_memory_utilization"]),
-        max_model_len=int(engine["max_model_len"]),
+        max_model_len=max_model_len,
         max_num_seqs=1,
         max_num_batched_tokens=int(engine["max_num_batched_tokens"]),
         enable_prefix_caching=False,
@@ -328,9 +343,10 @@ def main() -> None:
     parser.add_argument(
         "--scores", action="store_true", help="also save two passes of 0/1 scores"
     )
+    parser.add_argument("--long", type=int, default=0, help="one prompt of N tokens")
     args = parser.parse_args()
     if args.mode == "run":
-        run(args.config, args.output, args.scores)
+        run(args.config, args.output, args.scores, args.long)
     else:
         summarize(args.output)
 

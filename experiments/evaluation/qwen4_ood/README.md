@@ -300,7 +300,11 @@ to 0.7.7.
   concurrent requests and the 32K–1M single prompts (`agent_bench.py`), and
   the prefill profile by component (`profile_prefill.py`). The profile run
   also scores the 96 trajectories twice (`--scores`), so score changes
-  between builds can be read against each build's own repeat noise.
+  between builds can be read against each build's own repeat noise. A
+  second profile of one 1,048,000-token prompt (`--long`, added 2026-12-16
+  at the user's request) splits the time that grows with context between
+  the indexer's FP8 logits and its top-k: on 2026-12-12 that part was 1% of
+  a 32K prompt and 28% of a 1M one.
 - **Reading.** Descriptive; moving the pin is the user's call. A move would
   still need the full canary, retrieval and ID parity checks of the
   pre-registration on the new build.
