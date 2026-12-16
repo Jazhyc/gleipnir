@@ -150,8 +150,7 @@ def check(
 
         def moved(t: dict[str, Any], m: str = module) -> dict[str, Any]:
             return {
-                k: t[k].to(device)
-                for k in (f"{m}.lora_A.weight", f"{m}.lora_B.weight")
+                k: t[k].to(device) for k in (f"{m}.lora_A.weight", f"{m}.lora_B.weight")
             }
 
         expected = sum(_update(moved(t), module, rank, scale) for t in sources) / len(
