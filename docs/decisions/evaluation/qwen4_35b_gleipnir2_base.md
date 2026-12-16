@@ -1,7 +1,7 @@
 # Qwen4-35B-A3B as the base of Gleipnir 2
 
 Status: current.
-Date: 2026-12-12
+Date: 2026-12-12 (name added 2026-12-16)
 
 User selection, 2026-12-12: `Qwen/Qwen4-35B-A3B` (revision `c93e56b8…`, Apache
 2.0) is the base model of Gleipnir 2, replacing
@@ -9,6 +9,11 @@ User selection, 2026-12-12: `Qwen/Qwen4-35B-A3B` (revision `c93e56b8…`, Apache
 gave the upgrade path and long-context processing as reasons. The larger base is
 a future open Qwen 4 Flash; the user ruled out Qwen3.8-Flash-Next, the earlier
 preview of the architecture.
+
+**Name: user decision, 2026-12-16.** The monitor trained from Qwen4-35B-A3B
+is **Gleipnir 2 35B**, so far the only model of the Gleipnir 2 family. It is
+not released on Hugging Face yet: improvements come first, starting with the
+[three-seed average](../../../experiments/training/gleipnir2_first_round/README.md).
 
 **Evidence** ([experiment](../../../experiments/evaluation/qwen4_ood/README.md)), all on
 the unadapted checkpoint:

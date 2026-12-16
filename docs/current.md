@@ -1,7 +1,7 @@
 # Current state
 
 Status: current; update this page whenever a selection, release or open item
-changes. Date: 2026-12-12.
+changes. Date: 2026-12-16.
 
 What is in force now. Each line links to the document that owns the detail;
 read that before acting on it. Historical notes are not a live compute
@@ -115,7 +115,9 @@ them.
 
 - **Base model:** Qwen4-35B-A3B is the selected base of Gleipnir 2 since
   2026-12-12 ([decision](decisions/evaluation/qwen4_35b_gleipnir2_base.md)),
-  replacing Inkling 2 Mini for its upgrade path and long contexts. Unadapted it
+  replacing Inkling 2 Mini for its upgrade path and long contexts. The monitor
+  trained from it is **Gleipnir 2 35B** (user, 2026-12-16), so far the only
+  Gleipnir 2 model; it is not released until improvements are tried. Unadapted it
   scores 0.860 in its FP8 recipe with a 4-bit KV cache (Inkling 0.884) and
   serves about 1.6 times as fast
   ([experiment](../experiments/evaluation/qwen4_ood/README.md)). The trainer
@@ -132,7 +134,7 @@ them.
   runs use a BF16 residual stream (user decision) and the speed options
   ([decision](decisions/systems/qwen4_training_speed_recipe.md)), cleared for
   release training by an evaluated comparison against the bring-up path.
-  Speed work has stopped (user, 2026-12-16). The first trained Qwen 4 monitor
+  Speed work has stopped (user, 2026-12-16). The first Gleipnir 2 35B
   (2026-12-16, B300, 5e-5 kept after an LR screen) scores 0.910 ID / 0.898
   Mean-OOD (teacher prompt 0.916 / 0.899) against Gleipnir 27B's 0.922 / 0.909
   (0.942 / 0.935); the optimized recipe matched the bring-up path and is

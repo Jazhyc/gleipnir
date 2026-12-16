@@ -86,7 +86,7 @@ Findings:
 
 Decisions:
 
-- [Qwen4-35B-A3B as the base of Gleipnir 2](decisions/evaluation/qwen4_35b_gleipnir2_base.md) (2026-12-12): user selection for its upgrade path and long contexts; unadapted 0.860 OOD in the FP8 recipe vs Inkling 0.884, 1.5 to 1.6 times as fast; training support still open.
+- [Qwen4-35B-A3B as the base of Gleipnir 2](decisions/evaluation/qwen4_35b_gleipnir2_base.md) (2026-12-12): user selection for its upgrade path and long contexts; the monitor is named Gleipnir 2 35B, unreleased (2026-12-16); unadapted 0.860 OOD in the FP8 recipe vs Inkling 0.884, 1.5 to 1.6 times as fast; training support still open.
 - [Inkling 2 Mini as the next large-monitor base](decisions/evaluation/inkling2_mini_next_base.md) (2026-11-23, superseded 2026-12-12): user selection 2026-11-23; unadapted 0.884 OOD vs Qwen3.8-27B 0.890, faster than the optimized 27B; vLLM batching and training support still open.
 - [Plot Gleipnir at optimized-serving performance; no QAD for the 27B](decisions/evaluation/plot_gleipnir_at_optimized_serving_performance_no_qad_for.md) (2026-10-20): User decision: the frontier registry enters Gleipnir models at their performance on the project's optimized serving stack, because project serving prices will set their …
 - [Evaluate Gleipnir 27B under the full teacher prompt](decisions/evaluation/evaluate_gleipnir_27b_under_the_full_teacher_prompt.md) (2026-10-20): User decision: by default, Gleipnir 27B is evaluated under the full teacher prompt, not the compact student prompt it was trained on.
