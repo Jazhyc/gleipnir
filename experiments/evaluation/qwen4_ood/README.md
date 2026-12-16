@@ -280,3 +280,29 @@ Artifacts: `results/qwen4_ood/{qwen4_35b_a3b_fp8,agent_bench_fp8_*,long_bench_fp
 and `logs/runpod/qwen4_ood_fp8/` (234 files verified by SHA-256,
 `collect.sha256`; the profile's `summary.json` was rebuilt afterwards with the
 order-based assignment).
+
+## Nightly re-profile (designed 2026-12-16, before running)
+
+At the user's request, after the first Gleipnir 2 35B round: has the latest
+vLLM nightly changed Qwen 4's speed or scores enough to move the pin, and
+where does GPU time go now? Upstream had 329 commits past the pin by
+2026-12-16 (v0.36.0rc0 cut 2026-12-15), 16 of them on Qwen 4. None fixed
+#67044, #73173, #73240 or #73791, and the NVIDIA serving kernels changed
+only in tunings for other GPUs (SM121, small shared memory). FlashInfer moved
+to 0.7.7.
+
+- **Arms.** The pin (`0.35.0rc1.dev879+g926d5b192`) and the newest nightly
+  on the day (version and commit in `runtimes.txt`), in separate
+  environments on the same B300, the FP8 recipe arm's setup, stock block
+  selection (the pin's canonical patch is reverted for the run and restored
+  after).
+- **Measures** (`nightly.sh run`). The 96 agent trajectories at 1 and 8
+  concurrent requests and the 32K–1M single prompts (`agent_bench.py`), and
+  the prefill profile by component (`profile_prefill.py`). The profile run
+  also scores the 96 trajectories twice (`--scores`), so score changes
+  between builds can be read against each build's own repeat noise.
+- **Reading.** Descriptive; moving the pin is the user's call. A move would
+  still need the full canary, retrieval and ID parity checks of the
+  pre-registration on the new build.
+
+Earlier numbers in this README are on a B200; only the two arms here compare.

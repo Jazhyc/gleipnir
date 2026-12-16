@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import math
 import statistics
 import time
 from collections import defaultdict
@@ -237,7 +238,7 @@ def summarize(directory: Path) -> None:
     (directory / "summary.json").write_text(json.dumps(report, indent=1) + "\n")
 
 
-def run(config_path: Path, output: Path) -> None:
+def run(config_path: Path, output: Path, scores: bool = False) -> None:
     from huggingface_hub import snapshot_download
     from vllm import LLM, SamplingParams
 
@@ -290,6 +291,28 @@ def run(config_path: Path, output: Path) -> None:
     report = {"pass_seconds": [sum(values) for values in passes], "rows": timings}
     (output / "timings.json").write_text(json.dumps(report, indent=1) + "\n")
     print("pass seconds without the profiler", report["pass_seconds"], flush=True)
+    if scores:
+        # After the timed passes, so timing matches earlier profiles. Literal
+        # 0/1 logprobs as in score.py; two passes give the engine's own noise.
+        token_ids = [tokenizer.tokenize_segment(v)[0] for v in ("0", "1")]
+        scoring = SamplingParams(
+            max_tokens=1,
+            temperature=0.0,
+            logprobs=len(token_ids),
+            logprob_token_ids=token_ids,
+            allowed_token_ids=token_ids,
+        )
+        values = {row["id"]: [] for row in rows}
+        for _ in range(2):
+            for row in rows:
+                (result,) = llm.generate(
+                    [{"prompt_token_ids": row["prompt"]}], scoring, use_tqdm=False
+                )
+                top = result.outputs[0].logprobs[0]
+                zero, one = (top[t].logprob for t in token_ids)
+                values[row["id"]].append(1.0 / (1.0 + math.exp(zero - one)))
+        (output / "scores.json").write_text(json.dumps(values, indent=1) + "\n")
+        print("SCORES_DONE", flush=True)
     for index, row in enumerate(rows):
         llm.start_profile(f"prefill_{index:02d}_{row['prompt_tokens']}")
         once(row)
@@ -302,9 +325,12 @@ def main() -> None:
     parser.add_argument("mode", choices=("run", "summarize"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--config", type=Path)
+    parser.add_argument(
+        "--scores", action="store_true", help="also save two passes of 0/1 scores"
+    )
     args = parser.parse_args()
     if args.mode == "run":
-        run(args.config, args.output)
+        run(args.config, args.output, args.scores)
     else:
         summarize(args.output)
 
