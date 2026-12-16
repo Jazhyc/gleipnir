@@ -866,4 +866,18 @@ compiler and vLLM caches
 (`research/gleipnir/.runpod/caches/gleipnir2-b300-caches-2026-12-16.tar.zst`,
 sha256 `ed2ed4bd…`, including the FlashQLA/TileLang target) were copied to the
 box and checked by checksum. The user asked to keep the Pod running (2026-12-16
-08:45 UTC); it is idle.
+08:45 UTC). It then ran round 7 of the training-speed work, the NVFP4 arm, the
+three-seed average and SleightBench run `sb18`, and the nightly re-profile's
+setup (deferred to a new Pod). At the user's instruction it was terminated at
+21:45 UTC on 2026-12-16 (`podTerminate`; `myself.pods` then empty), about 22 h
+and $205 in all, after its results and logs were copied to the box (a dry-run
+comparison found nothing missing; the only differing file,
+`results/b200_attention_gdn_serving/compile_identity.json`, is the image's
+2026-10-21 copy) and the masters checked by SHA-256. Its newer compiler, NVFP4
+and vLLM caches are in
+`research/gleipnir/.runpod/caches/gleipnir2-b300-caches-2026-12-16-r2.tar.zst`
+(sha256 `3c4f9945…`), the NVFP4 and QuACK B300 tunings in
+`nvfp4-configs-v1-NVIDIA_B300_SXM6_PC.json` and
+`quack-configs-v2-NVIDIA_B300_SXM6_PC.json` beside it. The nightly
+environment and FP8 checkpoint were not kept: `nightly.sh setup` rebuilds them,
+after `data/b200_inference_benchmark` is copied to the new Pod.
