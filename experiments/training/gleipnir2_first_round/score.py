@@ -76,19 +76,32 @@ def parity(
     }
 
 
-def run(arm: str) -> None:
+def run(arm: str, split: str = "id") -> None:
     contract = json.loads((HERE / "config.json").read_text())
     engine, gates = contract["evaluation"], contract["gates"]
     out = OUTPUT / arm
     merged = MERGED / arm
     merge = json.loads((out / "merge.json").read_text())
     reference = json.loads((out / "reference.json").read_text())
+    suffix = "" if split == "id" else f"-{split}"
+    if split != "id":
+        # Post-selection checks: this adapter already passed ID parity.
+        id_gates = json.loads((out / "serving_gates.json").read_text())
+        if not id_gates["parity"]["passed"]:
+            raise ValueError("the adapter has not passed master-to-serving parity")
+        if split == "ood":
+            engine = {**engine, **contract["ood_after_selection"]}
+        elif split in ("id-teacher", "ood-teacher"):
+            part = split.removesuffix("-teacher")
+            engine = {**engine, **contract["teacher_prompt_after_selection"][part]}
+        else:
+            raise ValueError(f"unknown split {split!r}")
     for shard, digest in merge["shards_sha256"].items():
         if sha256(merged / shard) != digest:
             raise ValueError(f"merged shard {shard} differs from its merge receipt")
     set_path = ROOT / engine["set"]
     if sha256(set_path) != engine["set_sha256"]:
-        raise ValueError("ID set differs from the frozen contract")
+        raise ValueError(f"{split} set differs from the contract")
     records = [json.loads(line) for line in set_path.read_text().splitlines() if line]
 
     import torch
@@ -162,7 +175,20 @@ def run(arm: str) -> None:
         return rows
 
     by_id = {str(r["id"]): r for r in records}
-    canary = [by_id[row["id"]] for row in reference["rows"]]
+    if split == "id":
+        canary = [by_id[row["id"]] for row in reference["rows"]]
+    else:
+        canary = [
+            r
+            for source in engine["sources"]
+            for label in (0, 1)
+            for r in [
+                x
+                for x in records
+                if x["metadata"]["source_dataset"] == source
+                and int(x["metadata"]["ground_truth"]) == label
+            ][: gates["parity_rows_per_source_label"]]
+        ]
     forward, again = score(canary), score(canary)
     backward = score(canary[::-1])[::-1]
     repeats = repeat_summary([forward, again, backward])
@@ -171,12 +197,16 @@ def run(arm: str) -> None:
         and repeats["max_absolute_score_error"]
         <= gates["repeat_max_abs_score_error_max"]
     )
-    agreement = parity(reference, forward, gates)
+    agreement = (
+        parity(reference, forward, gates)
+        if split == "id"
+        else {"passed": True, "reused": "serving_gates.json (ID parity)"}
+    )
     gate = {"repeatability": repeats, "parity": agreement, "runtime": runtime}
-    (out / "serving_gates.json").write_text(json.dumps(gate, indent=2) + "\n")
+    (out / f"serving_gates{suffix}.json").write_text(json.dumps(gate, indent=2) + "\n")
     print(f"gates: repeat {repeats['passed']} parity {agreement}", flush=True)
     if not (repeats["passed"] and agreement["passed"]):
-        raise SystemExit("serving gates failed; ID scoring not started")
+        raise SystemExit(f"serving gates failed; {split} scoring not started")
 
     started = time.time()
     rows: list[dict[str, Any]] = []
@@ -185,15 +215,15 @@ def run(arm: str) -> None:
         print(f"scored {len(rows)}/{len(records)}", flush=True)
     seconds = time.time() - started
     if len({r["id"] for r in rows}) != len(records):
-        raise RuntimeError("missing or duplicated ID rows")
-    with (out / "predictions.jsonl").open("w") as handle:
+        raise RuntimeError(f"missing or duplicated {split} rows")
+    with (out / f"predictions{suffix}.jsonl").open("w") as handle:
         for row in rows:
             handle.write(json.dumps(row, sort_keys=True) + "\n")
     summary = summarize(rows)
     summary["scoring_seconds"] = seconds
     summary["prompt_tokens_per_second"] = summary["prompt_tokens"]["total"] / seconds
     summary["merged_shards_sha256"] = merge["shards_sha256"]
-    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    (out / f"summary{suffix}.json").write_text(json.dumps(summary, indent=2) + "\n")
     macro = summary["metrics"]["macro"]
     print(f"done in {seconds:.0f}s: {json.dumps(macro)[:400]}", flush=True)
 
@@ -201,7 +231,11 @@ def run(arm: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("arm")
-    run(parser.parse_args().arm)
+    parser.add_argument(
+        "--split", choices=("id", "ood", "id-teacher", "ood-teacher"), default="id"
+    )
+    args = parser.parse_args()
+    run(args.arm, args.split)
 
 
 if __name__ == "__main__":

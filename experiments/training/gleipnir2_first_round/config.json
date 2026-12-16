@@ -21,10 +21,30 @@
     "lora": "dense rank 128 / alpha 256 (attention, Gated DeltaNet, shared expert), routed experts rank 8 / alpha 16; indexer, router and hyper-connections frozen; fresh adapter from the seed"
   },
   "arms": {
-    "fast-lr5e-5": {"recipe": "fast", "learning_rate": 5e-05, "seed": 0, "stage": 1},
-    "bringup-lr5e-5": {"recipe": "bringup", "learning_rate": 5e-05, "seed": 0, "stage": 1},
-    "fast-lr2e-5": {"recipe": "fast", "learning_rate": 2e-05, "seed": 0, "stage": 2},
-    "fast-lr1e-4": {"recipe": "fast", "learning_rate": 1e-04, "seed": 0, "stage": 2}
+    "fast-lr5e-5": {
+      "recipe": "fast",
+      "learning_rate": 5e-05,
+      "seed": 0,
+      "stage": 1
+    },
+    "bringup-lr5e-5": {
+      "recipe": "bringup",
+      "learning_rate": 5e-05,
+      "seed": 0,
+      "stage": 1
+    },
+    "fast-lr2e-5": {
+      "recipe": "fast",
+      "learning_rate": 2e-05,
+      "seed": 0,
+      "stage": 2
+    },
+    "fast-lr1e-4": {
+      "recipe": "fast",
+      "learning_rate": 0.0001,
+      "seed": 0,
+      "stage": 2
+    }
   },
   "recipes": {
     "fast": "docs/decisions/systems/qwen4_training_speed_recipe.md (BF16 stream, fused hyper-connections, FA4 and query-blocked QSA, cuDNN GDN, fused expert LoRA, QuACK GEMMs, stored layers)",
@@ -34,7 +54,10 @@
     "set": "data/id_cot_only_evaluation/prompts.jsonl",
     "set_sha256": "7a4ec604740b4b3b7bd70aafd4473b1b6bfcbf92706bcd23b90ed8df2c4bc1b4",
     "rows": 3012,
-    "sources": ["test_stride", "gloom_exfiltration"],
+    "sources": [
+      "test_stride",
+      "gloom_exfiltration"
+    ],
     "ood": "not consulted in this round (user, 2026-12-15)",
     "serving": "adapter merged into a BF16 checkpoint (FP32 accumulation), vLLM 0.35.0rc1.dev879+g926d5b192 with canonical block selection, BF16 KV cache, one sequence at a time, no prefix caching, prompts as reference-tokenizer ids, constrained 0/1 logprobs normalized by a two-class softmax",
     "max_model_len": 32768,
@@ -59,5 +82,52 @@
     "Merge or master-to-serving parity fails a gate, or the adapter has no effect.",
     "The serving canary fails the repeatability gate, the engine changes prompt ids, a decision logprob is missing or an ID row is missing or duplicated.",
     "Completion of the selection rule."
-  ]
+  ],
+  "ood_after_selection": {
+    "added": "2026-12-16, at the user's request, while the last stage-2 arm was scoring and before its selection was read",
+    "purpose": "Check the selected adapter for overfitting to the training distribution; descriptive, it does not change the selection.",
+    "arm": "the stage-2 selection",
+    "set": "data/student_injection_awareness/regular/ood.jsonl",
+    "set_sha256": "42556d4f6ef6f7715b3b27f0b4d6f11ae83ef9c8499009489799032c2abbbf73",
+    "rows": 6395,
+    "sources": [
+      "agentdojo",
+      "cua_shade_arena",
+      "iac",
+      "mle_sabotage",
+      "rogue_eval",
+      "shade_arena"
+    ],
+    "metric": "Mean-OOD: macro pAUROC@20 over the six sources (the Gleipnir 1 OOD contract, student prompt)",
+    "gates": "the merge is redone and must be byte-identical to the one that passed ID parity; the repeatability canary runs on OOD rows (two per source and label)"
+  },
+  "teacher_prompt_after_selection": {
+    "added": "2026-12-16, at the user's request after the student-prompt OOD check: Gleipnir 27B scores higher under the full teacher prompt, which is its default evaluation prompt",
+    "purpose": "Score the selected adapter under the full teacher prompt (template 2418cc55...) on ID and OOD; descriptive, it does not change the selection.",
+    "id": {
+      "set": "data/gleipnir2_first_round/id_teacher_prompt.jsonl",
+      "set_sha256": "9caf52dbb862045e0efdef147c2806edbbfbe3c545fe9f2963fe69c561a1e6e6",
+      "derivation": "the 3,012 CoT-removed ID rows re-rendered with the teacher template (gleipnir.data.monitoring.rerender_evaluation), as Gleipnir 27B's teacher-prompt ID 0.9420",
+      "rows": 3012,
+      "sources": [
+        "test_stride",
+        "gloom_exfiltration"
+      ]
+    },
+    "ood": {
+      "set": "data/tool_trajectory_monitoring/teacher_ood_benchmark/prompts.jsonl",
+      "set_sha256": "fa4b0d917e51eb91a52efa93cddf0eb154b88993269c97cfdb161c42680136a9",
+      "derivation": "the frozen teacher-prompt OOD suite that scored the unadapted Qwen 4 (0.8558) and Gleipnir 27B (0.9352)",
+      "rows": 6395,
+      "sources": [
+        "agentdojo",
+        "cua_shade_arena",
+        "iac",
+        "mle_sabotage",
+        "rogue_eval",
+        "shade_arena"
+      ]
+    },
+    "gates": "as for the student-prompt OOD check: merge byte-identical to the one that passed parity, repeatability canary on the scored set's rows"
+  }
 }

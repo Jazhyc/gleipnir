@@ -118,3 +118,27 @@ asks for before release training: on the same rows and seed the optimized
 kernels (FA4 and query-blocked QSA, cuDNN GDN, fused hyper-connections, fused
 expert LoRA, QuACK GEMMs) and the BF16 stream match the bring-up path on held-out
 ID. Stage 2 started automatically at 06:12 (`chain.status`).
+
+**Stage 2** (06:12 to 08:24, started by `chain_stage2.sh` once stage 1 passed):
+`fast-lr2e-5` trained in 2,824 s and `fast-lr1e-4` in 2,819 s; both passed
+their gates (parity mean absolute difference 0.0093 and 0.0101, correlation
+0.9993 and 0.9995). ID:
+
+| Arm | Macro pAUROC@20 | STRIDE | Gloom | Macro AUROC | Macro Brier | Minus 5e-5 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `fast-lr2e-5` | 0.9011 | 0.9475 | 0.8548 | 0.9773 | 0.0675 | −0.0086 |
+| `fast-lr5e-5` | 0.9098 | 0.9522 | 0.8673 | 0.9787 | 0.0665 | — |
+| `fast-lr1e-4` | 0.9092 | 0.9571 | 0.8613 | 0.9778 | 0.0626 | −0.0006 |
+
+**Selection: 5e-5 stays.** Neither alternative is ahead of 5e-5, so neither
+replaces it nor makes a close call (`comparison.json`); 2e-5 trails on both
+sources, 1e-4 trades Gloom for STRIDE and has the lowest Brier. The rate
+matters little between 5e-5 and 1e-4 on this data.
+
+**OOD after selection** (amendment, 2026-12-16, at the user's request while the
+1e-4 arm was scoring and before its selection was read; `config.json`
+`ood_after_selection`): the selected `fast-lr5e-5` adapter is scored once on
+the 6,395-row student-prompt OOD suite to check for overfitting. It is
+descriptive and does not change the selection. The merge was redone
+(byte-identical to the one that passed ID parity) and the repeatability canary
+rerun on OOD rows.

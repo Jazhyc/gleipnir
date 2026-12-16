@@ -179,6 +179,15 @@ def merge(arm: str) -> None:
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     report = merge_checkpoint(snapshot(), adapter, MERGED / arm, device=device)
+    if (out / "merge.json").exists():
+        # A repeat merge (the merge is deleted after scoring) must reproduce
+        # the bytes that passed parity.
+        first = json.loads((out / "merge.json").read_text())
+        write_json(out / "merge-repeat.json", report)
+        if report["shards_sha256"] != first["shards_sha256"]:
+            raise ValueError("repeat merge differs from the merge that passed parity")
+        print(f"repeat merge of {arm} is byte-identical")
+        return
     write_json(out / "merge.json", report)
     print(
         f"merged {arm}: {report['changed_tensors']} tensors in {report['seconds']:.0f}s"
