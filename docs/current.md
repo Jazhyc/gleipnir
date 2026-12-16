@@ -117,7 +117,9 @@ them.
   2026-12-12 ([decision](decisions/evaluation/qwen4_35b_gleipnir2_base.md)),
   replacing Inkling 2 Mini for its upgrade path and long contexts. The monitor
   trained from it is **Gleipnir 2 35B** (user, 2026-12-16), so far the only
-  Gleipnir 2 model; it is not released until improvements are tried. Unadapted it
+  Gleipnir 2 model; it is not released until improvements are tried. Its
+  release targets 4M-token sessions, with 10M aspirational (user, 2026-12-16);
+  both need YaRN past the native 1M, unvalidated for this model. Unadapted it
   scores 0.860 in its FP8 recipe with a 4-bit KV cache (Inkling 0.884) and
   serves about 1.6 times as fast
   ([experiment](../experiments/evaluation/qwen4_ood/README.md)). The trainer
