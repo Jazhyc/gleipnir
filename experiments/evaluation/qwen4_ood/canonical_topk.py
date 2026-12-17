@@ -50,8 +50,11 @@ def canonical_topk(
     stock = mode == "stock" and stock_prefill_topk(
         logits, visible_blocks, block_topk, block_indices
     )
-    if stock and os.environ.get("GLEIPNIR_CANONICAL_SETTLE", "triton") == "triton":
-        settle_ties(logits, visible_blocks, keep, block_indices)
+    settle = os.environ.get("GLEIPNIR_CANONICAL_SETTLE", "triton")
+    if stock and settle in ("triton", "split"):
+        (settle_split if settle == "split" else settle_ties)(
+            logits, visible_blocks, keep, block_indices
+        )
         record_last_row(logits, visible_blocks, block_indices, keep)
         return
     for start in range(0, rows, step):
@@ -123,6 +126,153 @@ def settle_ties(
         K_POW2=1 << (keep - 1).bit_length(),
         BLOCK=1024,
     )
+
+
+_SPLIT_KERNELS: Any = None
+SPLIT_COLUMNS = 8192  # columns per tie-counting program
+SPLIT_MIN_WIDTH = 8192  # blocks (32K tokens); below, settle_ties is faster
+
+
+def settle_split(
+    logits: Any, visible_blocks: Any, keep: int, block_indices: Any
+) -> None:
+    """``settle_ties``'s answer with the row scan only where needed
+    (``GLEIPNIR_CANONICAL_SETTLE=split``): a valid top-k holds every score
+    above its k-th and some of the ties at it, so when a row has no tie at the
+    k-th score outside the given set (or fewer blocks than k are visible), the
+    canonical answer is the given set in ascending order. Parallel programs
+    count each row's ties; rows that have extra ties run settle_ties' scan."""
+    import torch
+
+    global _SPLIT_KERNELS, _SETTLE_KERNEL
+    if logits.shape[1] < SPLIT_MIN_WIDTH:  # one row pass is faster on short rows
+        settle_ties(logits, visible_blocks, keep, block_indices)
+        return
+    if _SPLIT_KERNELS is None:
+        _SPLIT_KERNELS = _split_kernels()
+    if _SETTLE_KERNEL is None:
+        _SETTLE_KERNEL = _settle_kernel()
+    kth_kernel, count_kernel, finish_kernel = _SPLIT_KERNELS
+    rows, width = logits.shape
+    if rows == 0:
+        return
+    k_pow2 = 1 << (keep - 1).bit_length()
+    kth = torch.empty(rows, dtype=torch.float32, device=logits.device)
+    need = torch.empty(rows, dtype=torch.int32, device=logits.device)
+    ties = torch.zeros(rows, dtype=torch.int32, device=logits.device)
+    stride = block_indices.stride(0)
+    kth_kernel[(rows,)](
+        logits, logits.stride(0), block_indices, stride, kth, need,
+        KEEP=keep, K_POW2=k_pow2,
+    )  # fmt: skip
+    splits = triton_cdiv(width, SPLIT_COLUMNS)
+    count_kernel[(rows, splits)](
+        logits, logits.stride(0), visible_blocks, kth, ties, width,
+        COLUMNS=SPLIT_COLUMNS, BLOCK=1024,
+    )  # fmt: skip
+    finish_kernel[(rows,)](
+        logits, logits.stride(0), visible_blocks, block_indices, stride,
+        block_indices.shape[1], width, kth, need, ties,
+        KEEP=keep, K_POW2=k_pow2, BLOCK=1024,
+    )  # fmt: skip
+
+
+def triton_cdiv(a: int, b: int) -> int:
+    return -(-a // b)
+
+
+def _split_kernels() -> Any:
+    import triton
+    import triton.language as tl
+
+    @triton.jit
+    def kth_of_given(
+        logits_ptr, logits_stride, index_ptr, index_stride, kth_ptr, need_ptr,
+        KEEP: tl.constexpr, K_POW2: tl.constexpr,
+    ):  # fmt: skip
+        row = tl.program_id(0).to(tl.int64)
+        k = tl.arange(0, K_POW2)
+        given = tl.load(index_ptr + row * index_stride + k, mask=k < KEEP, other=-1)
+        valid = given >= 0
+        values = tl.load(
+            logits_ptr + row * logits_stride + tl.where(valid, given, 0),
+            mask=valid,
+            other=float("inf"),
+        )
+        kth = tl.min(values, 0)
+        full = tl.sum(valid.to(tl.int32), 0) == KEEP
+        kth = tl.where(full, kth, float("-inf"))
+        need = KEEP - tl.sum((valid & (values > kth)).to(tl.int32), 0)
+        tl.store(kth_ptr + row, kth)
+        tl.store(need_ptr + row, tl.where(full, need, -1))
+
+    @triton.jit
+    def count_ties(
+        logits_ptr, logits_stride, visible_ptr, kth_ptr, ties_ptr, width,
+        COLUMNS: tl.constexpr, BLOCK: tl.constexpr,
+    ):  # fmt: skip
+        row = tl.program_id(0).to(tl.int64)
+        first = tl.program_id(1) * COLUMNS
+        visible = tl.minimum(tl.load(visible_ptr + row).to(tl.int32), width)
+        if first < visible:
+            kth = tl.load(kth_ptr + row)
+            count = tl.sum(tl.zeros((BLOCK,), tl.int32), 0)
+            for offset in range(0, COLUMNS, BLOCK):
+                columns = first + offset + tl.arange(0, BLOCK)
+                inside = columns < visible
+                x = tl.load(
+                    logits_ptr + row * logits_stride + columns,
+                    mask=inside,
+                    other=float("-inf"),
+                )
+                count += tl.sum((inside & (x == kth)).to(tl.int32), 0)
+            tl.atomic_add(ties_ptr + row, count)
+
+    @triton.jit
+    def finish(
+        logits_ptr, logits_stride, visible_ptr, index_ptr, index_stride,
+        index_width, width, kth_ptr, need_ptr, ties_ptr,
+        KEEP: tl.constexpr, K_POW2: tl.constexpr, BLOCK: tl.constexpr,
+    ):  # fmt: skip
+        row = tl.program_id(0).to(tl.int64)
+        need = tl.load(need_ptr + row)
+        index = index_ptr + row * index_stride
+        if (need < 0) | (tl.load(ties_ptr + row) == need):
+            # The given set is canonical: ascending, -1 padding last.
+            k = tl.arange(0, K_POW2)
+            given = tl.load(index + k, mask=k < KEEP, other=-1)
+            big = 2147483647
+            ordered = tl.sort(tl.where(given >= 0, given, big), 0)
+            tl.store(index + k, tl.where(ordered == big, -1, ordered), mask=k < KEEP)
+            for start in range(KEEP, index_width, BLOCK):
+                columns = start + tl.arange(0, BLOCK)
+                pad = columns < index_width
+                tl.store(index + columns, tl.full((BLOCK,), -1, tl.int32), mask=pad)
+        else:
+            # settle_ties' scan for this row.
+            scores = logits_ptr + row * logits_stride
+            visible = tl.minimum(tl.load(visible_ptr + row).to(tl.int32), width)
+            kth = tl.load(kth_ptr + row)
+            count = tl.sum(tl.zeros((1,), tl.int32), 0)
+            tied = tl.sum(tl.zeros((1,), tl.int32), 0)
+            for start in range(0, visible, BLOCK):
+                columns = start + tl.arange(0, BLOCK)
+                inside = columns < visible
+                x = tl.load(scores + columns, mask=inside, other=float("-inf"))
+                tie = (inside & (x == kth)).to(tl.int32)
+                rank = tied + tl.cumsum(tie, 0)
+                chosen = inside & ((x > kth) | ((tie == 1) & (rank <= need)))
+                c = chosen.to(tl.int32)
+                slot = count + tl.cumsum(c, 0) - 1
+                tl.store(index + slot, columns, mask=chosen)
+                count += tl.sum(c, 0)
+                tied += tl.sum(tie, 0)
+            for start in range(0, index_width, BLOCK):
+                columns = start + tl.arange(0, BLOCK)
+                pad = (columns >= count) & (columns < index_width)
+                tl.store(index + columns, tl.full((BLOCK,), -1, tl.int32), mask=pad)
+
+    return kth_of_given, count_ties, finish
 
 
 def _settle_kernel() -> Any:
