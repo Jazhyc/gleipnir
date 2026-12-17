@@ -107,54 +107,47 @@ def main() -> None:
             shutil.copytree(item, target)
 
     receipt = {"groups": {}, "source": str(args.source), "scales": str(args.scales)}
+    # A fused group may span shards: load every touched shard first.
+    shards, metadata = {}, {}
     for shard in sorted(touched):
-        tensors = {}
         with safe_open(str(args.source / shard), framework="pt") as source:
-            metadata = source.metadata() or {"format": "pt"}
-            for key in source.keys():
-                tensors[key] = source.get_tensor(key)
-        for (layer, module), _ in sorted(jobs.items()):
-            order = [f"{PREFIX}.{layer}.{p}.weight" for p in GROUPS[module]]
-            if not all(weight_map[k] == shard for k in order):
-                if any(weight_map[k] == shard for k in order):
-                    raise ValueError(f"layer {layer} {module} spans shards")
-                continue
-            weights = [tensors.pop(k).to("cuda") for k in order]
-            fused = torch.cat(weights, dim=0)
-            done = quantize_projection(fused.unsqueeze(0))
-            check = dequantize(done["packed"][0], done["scale"][0], done["global"])
-            error = (check - fused.float()).norm() / fused.float().norm()
-            scale_key = f"{PREFIX}.{layer}.{module}"
-            act = torch.tensor(
-                [input_global_scale(amax[_find(amax, layer, module)])],
-                dtype=torch.float32,
-            )
-            start = 0
-            for key, weight in zip(order, weights, strict=True):
-                rows = slice(start, start + weight.shape[0])
-                start += weight.shape[0]
-                base = key.removesuffix(".weight")
-                tensors[f"{base}.weight_packed"] = (
-                    done["packed"][0, rows].cpu().contiguous()
-                )
-                tensors[f"{base}.weight_scale"] = (
-                    done["scale"][0, rows].cpu().contiguous()
-                )
-                tensors[f"{base}.weight_global_scale"] = done["global"].cpu().clone()
-                tensors[f"{base}.input_global_scale"] = act.clone()
-                del weight_map[key]
-                for suffix in (
-                    "weight_packed",
-                    "weight_scale",
-                    "weight_global_scale",
-                    "input_global_scale",
-                ):
-                    weight_map[f"{base}.{suffix}"] = shard
-            receipt["groups"][scale_key] = {
-                "relative_error": float(error),
-                "input_global_scale": float(act),
+            metadata[shard] = source.metadata() or {"format": "pt"}
+            shards[shard] = {key: source.get_tensor(key) for key in source.keys()}
+    for (layer, module), _ in sorted(jobs.items()):
+        order = [f"{PREFIX}.{layer}.{p}.weight" for p in GROUPS[module]]
+        homes = [weight_map[k] for k in order]
+        weights = [
+            shards[h].pop(k).to("cuda") for k, h in zip(order, homes, strict=True)
+        ]
+        fused = torch.cat(weights, dim=0)
+        done = quantize_projection(fused.unsqueeze(0))
+        check = dequantize(done["packed"][0], done["scale"][0], done["global"])
+        error = (check - fused.float()).norm() / fused.float().norm()
+        act = torch.tensor(
+            [input_global_scale(amax[_find(amax, layer, module)])],
+            dtype=torch.float32,
+        )
+        start = 0
+        for key, home, weight in zip(order, homes, weights, strict=True):
+            rows = slice(start, start + weight.shape[0])
+            start += weight.shape[0]
+            base = key.removesuffix(".weight")
+            parts = {
+                "weight_packed": done["packed"][0, rows],
+                "weight_scale": done["scale"][0, rows],
+                "weight_global_scale": done["global"],
+                "input_global_scale": act,
             }
-        save_file(tensors, str(args.output / shard), metadata=metadata)
+            del weight_map[key]
+            for suffix, value in parts.items():
+                shards[home][f"{base}.{suffix}"] = value.cpu().contiguous().clone()
+                weight_map[f"{base}.{suffix}"] = home
+        receipt["groups"][f"{PREFIX}.{layer}.{module}"] = {
+            "relative_error": float(error),
+            "input_global_scale": float(act),
+        }
+    for shard, tensors in shards.items():
+        save_file(tensors, str(args.output / shard), metadata=metadata[shard])
 
     index["weight_map"] = dict(sorted(weight_map.items()))
     (args.output / "model.safetensors.index.json").write_text(
