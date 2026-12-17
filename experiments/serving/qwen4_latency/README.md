@@ -44,6 +44,7 @@ Each row adds to the adopted rows above it.
 | `graphs_fine`: prefill graph sizes every 64 tokens up to 8,192 (no gain) | 7.49 s | 159.5K | bitwise equal |
 | `graphs_16k`: prefill graphs up to 16,384 tokens (no gain) | 7.70 s (repeats 7.45–7.70; offline 7.25 vs 7.29) | 155.2K | max diff 0.12; repeats equal |
 | `graphs_32k`: prefill graphs up to 32,768 tokens (no gain) | 7.49 s (offline 7.29) | 159.5K | max diff 0.15; repeats equal |
+| `qsa_g16`: QSA query groups of 16 instead of FlashInfer's 8, on the adopted stack | 7.37 s (offline 7.25 vs 7.29) | 162.1K | mean diff 0.017, median 0.005, max 0.17, 1 flip; repeats equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
@@ -172,6 +173,22 @@ Each row adds to the adopted rows above it.
   in-loop GEMM another 160+. Saving the normalized streams' round trip needs
   the stream tile staged in shared memory feeding tcgen05 directly, a
   CuTe DSL kernel, for at most about 0.4 s on the 96 trajectories.
+- **Sparse-attention utilization and query groups (user: the QSA kernel
+  runs far below BF16 peak).** FlashInfer's NVFP4 kernel reaches 310–430
+  TFLOPS (12–17% of dense BF16) on the profiled prompts, falling with length
+  (1.7K: 416; 7.1K: 431; 16.3K: 351; 28.7K: 308). Each query token gathers
+  its own 2,048 selected keys (1.2 MB per token per layer in NVFP4), shared
+  only by the 8 query heads of a KV head, about 28 FLOPs per byte; the 28.7K
+  prompt reads about 11 TB/s from L2. The kernel attends a group of G query
+  tokens over the union of their selections; FlashInfer's policy (fitted on
+  GB300 with base Qwen 4 selections) picks G8. Forcing G16 (`qsa_nvfp4_g16`;
+  G32 would exceed 128 query rows) cut the kernel 45.2 → 38.5 ms over the
+  profiled prompts (−15%) and the benchmark 7.50 → 7.37 s, deterministic;
+  scores move as for other reorderings (mean 0.017, max 0.17, 1 flip), the
+  selected keys being unchanged. Training instead runs QSA on FA4 with a
+  per-query selection bitmask over 128-query tiles (rows up to 16K keys) and
+  a query-blocked kernel above
+  ([recipe](../../../docs/decisions/systems/qwen4_training_speed_recipe.md)).
 - **Lower-precision dense projections, microbenchmark**
   ([`bench_projections.py`](bench_projections.py), activation quantization
   included, unfused). Per request at 12,000 / 3,000 tokens, all dense
