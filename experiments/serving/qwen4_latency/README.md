@@ -100,6 +100,16 @@ Each row adds to the adopted rows above it.
   trajectories. Training kept these projections in BF16 (only the routed
   experts were NVFP4), so serving them quantized is a quality question for
   the user.
+- **Profile of the adopted stack** (`profile_adopted`: gated norm, PLE in
+  HBM, deterministic CuTe DSL MoE, NVFP4 KV and FP8 indexer cache; 24
+  length-stratified prompts, 8.84 s on the 96). GPU busy 2,055 ms; kernel
+  time 2,183 ms counts the MoE finalize's dependent-launch wait twice.
+  Gated DeltaNet 30% (input projection GEMM 14%, near BF16 peak; recurrence
+  9%; conv 3%; norm 2%), experts 21% net (NVFP4 GEMMs 11%), sparse
+  attention 20% (attention kernel 13%, at about a quarter of BF16 peak;
+  projections 4%), hyper-connections 19% (combine-norm 9%, near HBM
+  bandwidth; up/gate mix 5%; down 4%), block selection 3%. The BF16 dense
+  projections together are 19%.
 - **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
   busy time, roughly constant with length: request intake, scheduling and
   per-request state setup before the first kernel, and on short prompts
