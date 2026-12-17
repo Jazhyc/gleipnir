@@ -30,7 +30,8 @@ fast canonical block selection (`GLEIPNIR_CANONICAL_TOPK=stock`), one B300.
 `--moe-backend flashinfer_cutedsl`, `--engram-config '{"cpu_offload": false}'`,
 prefill CUDA graphs up to 16,384 tokens
 (`--compilation-config` from [`graphs_16k.json`](graphs_16k.json)), FlashInfer autotuning of the NVFP4 GEMMs
-(`VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS=trtllm_batch_decode_mla`), and the patches `gated_norm_strided_gate
+(`VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS=trtllm_batch_decode_mla`), split tie
+settling in block selection (`GLEIPNIR_CANONICAL_SETTLE=split`), and the patches `gated_norm_strided_gate
 cutedsl_deterministic_finalize trim_last_layer_attn trim_qsa_rows
 qsa_nvfp4_g16 qsa_fp8_query qwen4_fast_tokenize`, with Gigatoken 0.11.0
 tokenizing prompts (`GLEIPNIR_GIGATOKEN_JSON`, the checked `tokenizer.json`
@@ -469,7 +470,7 @@ Each row adds to the adopted rows above it.
   tie lies outside it, and rescans only the other rows: 1,062 → 376 µs at 1M,
   291 → 128 µs at 256K with fp32 scores (no worse with heavy bf16 ties at
   long rows; slower below 32K tokens, where it falls back to the old pass).
-  `settle_split` trial: all 96 scores bitwise equal, 7.08 s (offline 6.85).
+  Adopted (user). `settle_split` trial: all 96 scores bitwise equal, 7.08 s (offline 6.85).
   Length sweep (`length_sweep/split`): 262,144 tokens 1.81 → 1.73 s (−4%),
   524,288 4.51 → 4.10 s (−9%), 1,048,575 13.14 → **11.08 s** (−16%; 3.3×
   the Gleipnir 1 4B's 36.3 s); below 32K unchanged within noise.
