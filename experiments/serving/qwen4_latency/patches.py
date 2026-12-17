@@ -71,13 +71,96 @@ for _tokens in (2048, 4096):
         "replace": f"_FI_GDN_PREFILL_CP_MIN_TOKENS = {_tokens}\n",
     }
 
+# The monitor reads one token's logits: after the final layer's attention
+# (which still writes every token's K/V), run its MoE block, hyper-connections
+# and the final mixer only on each request's last token. Rows come from the
+# fixed-size, last-value-padded PLE query_start_loc buffer, so shapes stay
+# static under CUDA graphs; padded slots repeat a real row.
+_TRIM_SIGNATURE = (
+    "        ngram_context: torch.Tensor | None,\n"
+    "    ) -> tuple[torch.Tensor, BlockOutput, torch.Tensor]:"
+)
+_TRIM_COMBINE = (
+    "        hidden_states, block_input, injection = mlp_hc.combine_and_mix(\n"
+    "            hidden_states, attn_out, injection\n"
+    "        )"
+)
+_TRIM_START = "        last_layer = None\n        if self.start_layer < self.end_layer:"
+_TRIM_CALL = (
+    "                ngram_context=ngram_context,\n"
+    "            )\n"
+    "            if deepstack_input_embeds is not None and layer_idx < len("
+)
+_TRIM_END = (
+    "        if self._mtp_hidden_buffer is not None:\n"
+    "            # Capture the pre-final-mixer"
+)
+PATCHES["trim_last_layer"] = {
+    "file": "models/qwen4_exp/nvidia/model.py",
+    "stock_sha256": "0696300d1293c54bd8842e6a49577c30ddc3370fba0d3082c670c08f75853353",  # noqa: E501
+    "edits": [
+        (
+            _TRIM_SIGNATURE,
+            "        ngram_context: torch.Tensor | None,\n"
+            "        trim_rows: torch.Tensor | None = None,\n"
+            "    ) -> tuple[torch.Tensor, BlockOutput, torch.Tensor]:",
+        ),
+        (
+            _TRIM_COMBINE,
+            "        if trim_rows is not None:\n"
+            "            hidden_states = hidden_states[trim_rows]\n"
+            "            attn_out = attn_out[trim_rows]\n"
+            "            if injection is not None:\n"
+            "                injection = injection[trim_rows]\n" + _TRIM_COMBINE,
+        ),
+        (
+            _TRIM_START,
+            "        trim_rows = None\n"
+            "        if (\n"
+            "            query_start_loc is not None\n"
+            "            and get_pp_group().is_last_rank\n"
+            "            and not self.use_hc_sequence_parallel\n"
+            "            and self._mtp_hidden_buffer is None\n"
+            "            and deepstack_input_embeds is None\n"
+            "        ):\n"
+            "            trim_rows = (query_start_loc[1:].long() - 1).clamp(\n"
+            "                0, full_num_tokens - 1\n"
+            "            )\n" + _TRIM_START,
+        ),
+        (
+            _TRIM_CALL,
+            "                ngram_context=ngram_context,\n"
+            "                trim_rows=trim_rows if layer_idx + 1 == self.end_layer else None,\n"  # noqa: E501
+            "            )\n"
+            "            if deepstack_input_embeds is not None and layer_idx < len(",
+        ),
+        (
+            _TRIM_END,
+            "        if trim_rows is not None:\n"
+            "            full = sample_hidden_states.new_zeros(\n"
+            "                full_num_tokens, sample_hidden_states.shape[-1]\n"
+            "            )\n"
+            "            full[trim_rows] = sample_hidden_states\n"
+            "            sample_hidden_states = full\n" + _TRIM_END,
+        ),
+    ],
+}
+
 
 def patched(source: str, patch: dict) -> str:
-    if source.count(patch["anchor"]) != 1:
-        raise ValueError(f"{patch['file']}: anchor differs from the audited build")
-    if "replace" in patch:
-        return source.replace(patch["anchor"], patch["replace"])
-    return source.replace(patch["anchor"], patch["insert_before"] + patch["anchor"])
+    """Apply a patch's edits: ``edits`` [(anchor, replacement)], or one
+    ``anchor`` with ``replace`` or ``insert_before``."""
+    if "edits" in patch:
+        edits = patch["edits"]
+    elif "replace" in patch:
+        edits = [(patch["anchor"], patch["replace"])]
+    else:
+        edits = [(patch["anchor"], patch["insert_before"] + patch["anchor"])]
+    for anchor, replacement in edits:
+        if source.count(anchor) != 1:
+            raise ValueError(f"{patch['file']}: anchor differs from the audited build")
+        source = source.replace(anchor, replacement)
+    return source
 
 
 def main() -> None:
