@@ -90,6 +90,16 @@ the protocol is unchanged. At $0.06/M the 100-row canary costs about $0.07
 $0.06/M carries a 50% discount; reported costs use the undiscounted $0.12/M
 (user, 2026-11-20), as for Mercury Decide.
 
+### Amendment: Jev 1.16 (2026-12-17, before any paid call)
+
+The user added TypeSafe's Jev 1.16 (`typesafe/jev-1.16`, pinned to TypeSafe,
+revision `-20261216`, 262,144-token window, free output; endpoint listing
+checked 2026-12-17). Every other part of the protocol, including the shared
+ceilings, is unchanged. OpenRouter lists $0.021/M with a 50% discount, so
+reported costs use the undiscounted $0.042/M (Jev 1.14's list price), as for
+Drex Max. About 60M tokens are expected: $2.50 at that price, about $1.25
+billed.
+
 ## Running
 
 ```bash
@@ -99,7 +109,7 @@ python -m experiments.evaluation.decision_models_ood.run run <model> full
 ```
 
 Model keys: `microsoft_decision_1`, `mercury_decide`, `d1_ultra`, `d1`,
-`gemini_decision_1`, `pplx_decider_v1_3`, `jev_1_14`, `drex_max`.
+`gemini_decision_1`, `pplx_decider_v1_3`, `jev_1_14`, `drex_max`, `jev_1_16`.
 Outputs go to `results/decision_models_ood/<model>/<phase>/`.
 
 ## Result
