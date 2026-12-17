@@ -37,7 +37,7 @@ Each row adds to the adopted rows above it.
 | MoE backend `flashinfer_cutedsl` (rejected) | 8.75 s | 136.5K | max diff 0.098, repeats differ by up to 0.15 |
 | MoE backend `flashinfer_b12x` | does not start on SM103 | | |
 | `moe_cutedsl_det`: CuTe DSL MoE with its deterministic two-stage finalize (adopted) | 8.86 s | 134.9K | max diff 0.12, repeats equal |
-| `fp4proj`: NVFP4 Gated DeltaNet and attention projections, on the adopted stack | 7.71 s | 155.0K | mean diff 0.033, max 0.30, 2 of 96 flip at 0.5; repeats equal |
+| `fp4proj`: NVFP4 Gated DeltaNet and attention projections, on the adopted stack (adopted, user) | 7.71 s | 155.0K | mean diff 0.033, max 0.30, 2 of 96 flip at 0.5; repeats equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
