@@ -258,6 +258,7 @@ def run(
     scores: bool = False,
     long: int = 0,
     subset: int = 0,
+    stack: bool = True,
 ) -> None:
     """``long``: profile one prompt of that many tokens, joined from the
     trajectories as in ``agent_bench.py --long``, instead of the 96."""
@@ -307,7 +308,9 @@ def run(
         profiler_config={
             "profiler": "torch",
             "torch_profiler_dir": str(output.resolve()),
-            "torch_profiler_record_shapes": True,
+            "torch_profiler_record_shapes": stack,
+            # Python stacks attribute kernels to modules, but slow the host.
+            "torch_profiler_with_stack": stack,
         },
         **engine.get("cache_args", {}),
     )
@@ -382,9 +385,21 @@ def main() -> None:
         default=0,
         help="trace N rows spread over the prompt lengths instead of all",
     )
+    parser.add_argument(
+        "--no-stack",
+        action="store_true",
+        help="trace without Python stacks or shapes (host timing near unprofiled)",
+    )
     args = parser.parse_args()
     if args.mode == "run":
-        run(args.config, args.output, args.scores, args.long, args.subset)
+        run(
+            args.config,
+            args.output,
+            args.scores,
+            args.long,
+            args.subset,
+            not args.no_stack,
+        )
     else:
         summarize(args.output)
 
