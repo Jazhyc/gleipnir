@@ -2,15 +2,16 @@
 # One latency trial of the NVFP4-experts candidate on the 96 trajectories:
 # apply PATCHES (names in patches.py; empty = stock), the one-request
 # benchmark, a profile of SUBSET rows with two score passes, and the scores
-# against the baseline profile's (bitwise for exact patches).
+# against the baseline profile's (bitwise for exact patches). CACHE=fp8 runs
+# an FP8 KV and indexer cache instead of BF16.
 #   TRIAL=gated_norm PATCHES="gated_norm_strided_gate" bash trial.sh
 set -euo pipefail
 cd /workspace/gleipnir
-TRIAL=${TRIAL:?name the trial} PATCHES=${PATCHES:-} SUBSET=${SUBSET:-4}
+TRIAL=${TRIAL:?name the trial} PATCHES=${PATCHES:-} SUBSET=${SUBSET:-4} CACHE=${CACHE:-bf16}
 BASE=${BASE:-results/qwen4_nvfp4_experts/speed_20261217/fp4experts/profile/scores.json}
 MODEL=/root/merged/nvfp4-lr5e-5-s2-fp4experts
 R=results/qwen4_latency/$TRIAL L=logs/runpod/qwen4_latency/$TRIAL
-Q=experiments/serving/qwen4_latency M=experiments.evaluation.qwen4_ood
+Q=experiments.serving.qwen4_latency M=experiments.evaluation.qwen4_ood
 RT=/root/qwen4-vllm C=/root/cache/qwen4_vllm
 mkdir -p $R $L
 export PYTHONPATH=/workspace/gleipnir/src:/workspace/gleipnir PYTHONUNBUFFERED=1 HF_HOME=/root/hf-qwen4 HF_HUB_OFFLINE=1
@@ -24,9 +25,10 @@ $RT/bin/python -m $Q.patches revert > $L/patches.txt
 trap '$RT/bin/python -m $Q.patches revert >> $L/patches.txt' EXIT
 cat > $R/profile.json <<JSON
 {"model": {"path": "$MODEL", "dtype": "bfloat16"},
- "engine": {"max_model_len": 32768, "gpu_memory_utilization": 0.9, "max_num_batched_tokens": 32768, "seed": 20260830}}
+ "engine": {"max_model_len": 32768, "gpu_memory_utilization": 0.9, "max_num_batched_tokens": 32768, "seed": 20260830,
+  "cache_args": $( [ $CACHE = fp8 ] && echo '{"kv_cache_dtype": "fp8", "attention_config": {"indexer_kv_dtype": "fp8"}}' || echo '{}')}}
 JSON
-$RT/bin/python -m $M.agent_bench --output $R/agent_bench --model-dir $MODEL --cache bf16 --single > $L/agent_bench.log 2>&1
+$RT/bin/python -m $M.agent_bench --output $R/agent_bench --model-dir $MODEL --cache $CACHE --single > $L/agent_bench.log 2>&1
 $RT/bin/python -m $M.profile_prefill run --scores --subset $SUBSET --config $R/profile.json --output $R/profile > $L/profile.log 2>&1
 $RT/bin/python -m $M.profile_prefill summarize --output $R/profile > $L/profile_summary.txt 2>&1
 python3 - $R $BASE <<'PY' | tee $R/trial.json

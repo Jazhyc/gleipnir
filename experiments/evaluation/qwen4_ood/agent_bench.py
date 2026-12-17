@@ -57,6 +57,10 @@ SERVER_ARGS = [
 ]  # fmt: skip
 CACHE_FLAGS = {
     "bf16": [],
+    "fp8": [
+        "--kv-cache-dtype", "fp8",
+        "--attention-config.indexer_kv_dtype", "fp8",
+    ],
     "nvfp4": [
         "--kv-cache-dtype", RECIPE_CACHE["kv_cache_dtype"],
         "--attention-config.indexer_kv_dtype",
