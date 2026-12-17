@@ -252,6 +252,20 @@ PATCHES["trim_qsa_rows"] = {
     ],
 }
 
+# FlashInfer's NVFP4 QSA kernel attends a group of G query tokens over the
+# union of their selected blocks; its policy (fitted on GB300 with base
+# Qwen 4 selections) picks G8 for our prefills. Force G16 where it picks G8,
+# in case the fine-tuned indexer's neighbours overlap more.
+PATCHES["qsa_nvfp4_g16"] = {
+    "file": "models/qwen4_exp/nvidia/ops/qsa_nvfp4.py",
+    "stock_sha256": "4f7071c0cd864767a8e20ce71c902d788987663ec6541bb4eaf4f851f26e7968",  # noqa: E501
+    "anchor": (
+        "    # Empty requests and padded rows do not have request-aligned query"
+        " groups.\n"
+    ),
+    "insert_before": "    if group == 8:\n        group = 16\n",
+}
+
 
 def patched(source: str, patch: dict) -> str:
     """Apply a patch's edits: ``edits`` [(anchor, replacement)], or one
