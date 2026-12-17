@@ -33,6 +33,7 @@ Each row adds to the adopted rows above it.
 | MoE backend `cutlass`, vLLM's (rejected) | 14.41 s | 82.9K | max diff 0.067 |
 | MoE backend `flashinfer_cutedsl` (rejected) | 8.75 s | 136.5K | max diff 0.098, repeats differ by up to 0.15 |
 | MoE backend `flashinfer_b12x` | does not start on SM103 | | |
+| `moe_cutedsl_det`: CuTe DSL MoE with its deterministic two-stage finalize | 8.86 s | 134.9K | max diff 0.12, repeats equal |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
 - **Gated norm.** The Gated DeltaNet output norm's input guard copied the
@@ -49,6 +50,9 @@ Each row adds to the adopted rows above it.
   stays. Only the CuTe DSL backend was faster (−0.21 s), but it is not
   deterministic: one engine scored the 96 rows twice with differences up to
   0.15, where every other configuration repeats exactly.
+  vLLM calls it with FlashInfer's default atomic fused finalize; the
+  `cutedsl_deterministic_finalize` patch asks for the deterministic two-stage
+  finalize instead, which repeats exactly and keeps half the gain (8.86 s).
 - **Attention group size.** vLLM's `GROUP_SIZE = 8` applies only to its
   FlashInfer prefill path; with the NVFP4 cache vLLM attends through its NVFP4
   path, where FlashInfer suggests the group size itself, so changing the
