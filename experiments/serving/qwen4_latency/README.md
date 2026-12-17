@@ -474,6 +474,23 @@ Each row adds to the adopted rows above it.
   Length sweep (`length_sweep/split`): 262,144 tokens 1.81 → 1.73 s (−4%),
   524,288 4.51 → 4.10 s (−9%), 1,048,575 13.14 → **11.08 s** (−16%; 3.3×
   the Gleipnir 1 4B's 36.3 s); below 32K unchanged within noise.
+
+  Indexer logits next (user, 2026-12-17). Qwen 4's indexer has 4 query heads
+  and 1 key head of dimension 128, FP8 keys without scales and no head
+  weights; FlashInfer's DeepGEMM-style FP8 MQA logits kernels serve only 32
+  or 64 heads on SM103 (`dense_route_available`), and DeepGEMM is not in the
+  runtime. [`bench_indexer.py`](bench_indexer.py) sweeps the Triton
+  kernel's tiles (one request, 2,048 rows × 65,536 blocks at 256K tokens,
+  512 rows × 262,144 at 1M; outputs bitwise equal for every config): the
+  stock tile (32 rows × 64 keys) is within 2–3% of the best, about 220 µs
+  per call, and a variant computing the tile row-major for contiguous
+  stores is slower (348 µs). Each call writes 537 MB of FP32 logits, so
+  the kernel runs at about 2.4 TB/s of stores, a third of the B300's
+  bandwidth; the quadratic cost left (logits 2.2 s, top-k 1.3 s and
+  settling about 1 s at 1M) comes from materializing a score for every
+  query-block pair. Removing it would take a fused logits + top-k kernel
+  that keeps each row's top 512 on chip (FlashInfer's
+  `dsa_indexer_det_topk` does this for SM120 only).
 - **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
   busy time, roughly constant with length: request intake, scheduling and
   per-request state setup before the first kernel, and on short prompts
