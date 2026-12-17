@@ -315,6 +315,22 @@ Each row adds to the adopted rows above it.
   projections 4%), hyper-connections 19% (combine-norm 9%, near HBM
   bandwidth; up/gate mix 5%; down 4%), block selection 3%. The BF16 dense
   projections together are 19%.
+- **GPU idle time on the adopted stack (user: measure it; 2026-12-17).**
+  [`idle_gaps.py`](idle_gaps.py) on stackless traces of all 96 requests
+  (`profile_prefill.py --no-stack`, `results/qwen4_latency/idle_trace/`),
+  against the unprofiled timed passes: kernels keep the GPU busy for 94.3%
+  of wall time; 395 ms of 6,950 ms is idle. By prompt length: under 4,096
+  tokens 3.15 ms per request (12.2% of their time), 4,096–8,192 3.09 ms
+  (7.9%), 8,192–16,384 6.99 ms (10.1%), longer 3.33 ms (2.8%). So about
+  3.1 ms per request is fixed host work outside the kernels (intake,
+  scheduling, input preparation, sampling, return), and the 23 prompts
+  above the largest CUDA-graph size (8,192) run eagerly and wait on kernel
+  launches for about 3.9 ms more each (90 ms in all, 1.3%). Larger capture
+  sizes earlier gave no gain (`graphs_16k`), consistent with padding to the
+  next size costing about what the graph saves. Even the profiler without
+  stacks slows the host enough that traced spans exceed the unprofiled wall
+  time, so the traces bound the idle time but do not apportion the fixed
+  3.1 ms.
 - **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
   busy time, roughly constant with length: request intake, scheduling and
   per-request state setup before the first kernel, and on short prompts

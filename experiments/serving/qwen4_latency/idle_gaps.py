@@ -103,6 +103,12 @@ def main() -> None:
         band = [r for r in rows if lo <= r["tokens"] < hi]
         if band:
             wall = sum(r["wall"] for r in band)
+            idle = wall - sum(r["busy"] for r in band)
+            print(
+                f"  {lo:>6}-{hi:<7} idle {idle / 1000:5.1f} ms of {wall / 1000:6.1f} "
+                f"({100 * idle / wall:4.1f}%, "
+                f"{idle / len(band) / 1000:4.2f} ms/request)"
+            )
             print(
                 f"  {lo:>6}-{hi:<7} n={len(band):2d} wall {wall / 1000:7.1f} ms: "
                 f"outside {100 * sum(r['outside'] for r in band) / wall:4.1f}%, "
