@@ -491,6 +491,31 @@ Each row adds to the adopted rows above it.
   query-block pair. Removing it would take a fused logits + top-k kernel
   that keeps each row's top 512 on chip (FlashInfer's
   `dsa_indexer_det_topk` does this for SM120 only).
+
+  Fused selection (user: "Build fused kernel"; negative result, not wired
+  in). [`fused_select.py`](fused_select.py) never writes the logits matrix:
+  a pass with the stock kernel's arithmetic stores only the maximum of each
+  group of 16 blocks, gvr_2 picks the 512 best groups (their smallest
+  maximum `T` is at most the true 512th score), per-row kernels recompute
+  the chosen groups' scores and select exactly, and rows whose 512th score
+  equals `T` with that maximum tied in an unchosen group rescan every such
+  group. [`bench_fused.py`](bench_fused.py): bitwise equal to the adopted
+  path (gvr_2 + split settling) on random, heavy-tie (8 distinct keys),
+  all-zero and two-request cases. Per 2,048 rows it is not faster: 1.87 ms
+  against 2.10 at 1M, 1.14 against 0.55 at 256K, 1.00 against 0.16 at 64K.
+  Rescoring 8,192 blocks per row reads as many keys per row as the dense
+  pass, which shares each key tile across 32 rows (about 0.9 ms per 2,048
+  rows at any width); groups of 4 cut rescoring to 0.25 ms but most rows
+  then hit the tie rescan (select 2.2 ms at 1M), and groups of 8 sit in
+  between (1.97 ms against 1.27 without gvr_2). The group-max pass itself
+  is 0.77 ms against the stock kernel's 0.87: on its own (512 rows ×
+  262,144 blocks) the multiply with loads takes 119 µs, adding ReLU and the
+  head sum costs nothing, the stock kernel's per-tile stores bring it to
+  218 µs, and the 16-block maxima reduce across threads (about 190 µs).
+  What remains: an indexer kernel that keeps each row's running top 512
+  on chip (a CuTe kernel, as FlashInfer's SM120 `dsa_indexer_det_topk`),
+  bounded by about 120 µs per 512 rows at 1M against 218 + top-k + settling
+  today.
 - **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
   busy time, roughly constant with length: request intake, scheduling and
   per-request state setup before the first kernel, and on short prompts
