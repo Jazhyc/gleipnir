@@ -332,6 +332,33 @@ PATCHES["qsa_fp8_query"] = {
     ),
 }
 
+# GDN prefill on FlashInfer's cuDNN backend (cuDNN's fused SM100 linear
+# attention) wherever the call needs no state checkpoints and no separate
+# write rows, which that backend lacks; FlashInfer's own kernels otherwise.
+PATCHES["gdn_cudnn"] = {
+    "file": "model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py",
+    "stock_sha256": "59eb5bc9e66507cc7495844eeb2ebfce4a08da119545c2d6ed3e54adc2b6b55f",  # noqa: E501
+    "edits": [
+        (
+            "    result = chunk_gated_delta_rule_fi(\n",
+            "    gleipnir_cudnn = (\n"
+            "        state_checkpoints is None\n"
+            "        and output_state_indices is None\n"
+            "        and q.shape[0] >= 64\n"
+            "    )\n"
+            "    result = chunk_gated_delta_rule_fi(\n",
+        ),
+        (
+            "        use_cp=use_cp,\n"
+            "        state_indices=state_indices,\n"
+            '        backend="flashinfer",\n',
+            "        use_cp=False if gleipnir_cudnn else use_cp,\n"
+            "        state_indices=state_indices,\n"
+            '        backend="cudnn" if gleipnir_cudnn else "flashinfer",\n',
+        ),
+    ],
+}
+
 
 def patched(source: str, patch: dict) -> str:
     """Apply a patch's edits: ``edits`` [(anchor, replacement)], or one
