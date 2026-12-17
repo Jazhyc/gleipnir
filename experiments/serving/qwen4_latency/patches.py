@@ -371,7 +371,9 @@ PATCHES["gdn_cudnn"] = {
 # __call__ (what vLLM's renderer uses) splits and maps tokens in Python: 7.1
 # ms per benchmark prompt against 1.4 ms for the same ids from tiktoken. Plain
 # text prompts go straight to the tokenizer's own tiktoken encoding, as its
-# encode() does; anything else (offsets, pairs, batches) keeps the slow path.
+# encode() does, or to Gigatoken when GLEIPNIR_GIGATOKEN_JSON names the
+# checked tokenizer.json of gigatoken_json.py; anything else (offsets, pairs,
+# batches) keeps the slow path.
 PATCHES["qwen4_fast_tokenize"] = {
     "file": "tokenizers/hf.py",
     "stock_sha256": "ace67fc3e51f57519c886a759779ce238598e70eb1eaefec7bc14b876545649c",  # noqa: E501
@@ -381,6 +383,16 @@ PATCHES["qwen4_fast_tokenize"] = {
             "            return get_cached_tokenizer, (tokenizer,)\n",
             '        if hasattr(tokenizer, "_encode_text_piece"):\n'
             "\n"
+            # GLEIPNIR_GIGATOKEN_JSON: Gigatoken on gigatoken_json.py's file.
+            '            _gleipnir_json = __import__("os").environ.get(\n'
+            '                "GLEIPNIR_GIGATOKEN_JSON"\n'
+            "            )\n"
+            "            _gleipnir_fast = (\n"
+            '                __import__("gigatoken").Tokenizer(_gleipnir_json)\n'
+            "                if _gleipnir_json\n"
+            "                else None\n"
+            "            )\n"
+            "\n"
             "            def __call__(self, text=None, *args, **kwargs):\n"
             "                plain = {\n"
             '                    "truncation", "max_length", "add_special_tokens"\n'
@@ -389,7 +401,11 @@ PATCHES["qwen4_fast_tokenize"] = {
             "                    return super().__call__(text, *args, **kwargs)\n"
             "                from transformers import BatchEncoding\n"
             "\n"
-            "                ids = self._encode_text_piece(text, allow_special=True)\n"
+            "                if self._gleipnir_fast is not None:\n"
+            "                    ids = self._gleipnir_fast.encode(text).tolist()\n"
+            "                else:\n"
+            "                    piece = self._encode_text_piece\n"
+            "                    ids = piece(text, allow_special=True)\n"
             '                if kwargs.get("add_special_tokens", True):\n'
             "                    ids = self.build_inputs_with_special_tokens(ids)\n"
             '                limit = kwargs.get("max_length")\n'
