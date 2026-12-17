@@ -2,8 +2,8 @@
 # One latency trial of the NVFP4-experts candidate on the 96 trajectories:
 # apply PATCHES (names in patches.py; empty = stock), the one-request
 # benchmark, a profile of SUBSET rows with two score passes, and the scores
-# against the baseline profile's (bitwise for exact patches). CACHE=fp8 runs
-# an FP8 KV and indexer cache instead of BF16.
+# against the baseline profile's (bitwise for exact patches). CACHE=nvfp4 (the
+# serving recipe) or fp8 runs that KV cache with an FP8 indexer cache.
 #   TRIAL=gated_norm PATCHES="gated_norm_strided_gate" bash trial.sh
 set -euo pipefail
 cd /workspace/gleipnir
@@ -26,7 +26,7 @@ trap '$RT/bin/python -m $Q.patches revert >> $L/patches.txt' EXIT
 cat > $R/profile.json <<JSON
 {"model": {"path": "$MODEL", "dtype": "bfloat16"},
  "engine": {"max_model_len": 32768, "gpu_memory_utilization": 0.9, "max_num_batched_tokens": 32768, "seed": 20260830,
-  "cache_args": $( [ $CACHE = fp8 ] && echo '{"kv_cache_dtype": "fp8", "attention_config": {"indexer_kv_dtype": "fp8"}}' || echo '{}')}}
+  "cache_args": $(case $CACHE in fp8|nvfp4) echo "{\"kv_cache_dtype\": \"$CACHE\", \"attention_config\": {\"indexer_kv_dtype\": \"fp8\"}}";; *) echo '{}';; esac)}}
 JSON
 $RT/bin/python -m $M.agent_bench --output $R/agent_bench --model-dir $MODEL --cache $CACHE --single > $L/agent_bench.log 2>&1
 $RT/bin/python -m $M.profile_prefill run --scores --subset $SUBSET --config $R/profile.json --output $R/profile > $L/profile.log 2>&1
