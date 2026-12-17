@@ -39,6 +39,7 @@ Each row adds to the adopted rows above it.
 | `moe_cutedsl_det`: CuTe DSL MoE with its deterministic two-stage finalize (adopted) | 8.86 s | 134.9K | max diff 0.12, repeats equal |
 | `fp4proj`: NVFP4 Gated DeltaNet and attention projections, on the adopted stack (adopted, user) | 7.71 s | 155.0K | mean diff 0.033, max 0.30, 2 of 96 flip at 0.5; repeats equal |
 | `trim_last`: last layer's MoE, hyper-connections and final mixer on sampled rows only | 7.80 s (repeats 7.67–7.90; offline 7.42 vs 7.47) | 153.2K | mean diff 0.0025, max 0.025, no flips; repeats equal |
+| `trim_last_attn`: also the last layer's attention and output projection on sampled rows only (adopted) | 7.50 s | 159.3K | mean diff 0.0025, max 0.025, no flips; repeats equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
@@ -114,6 +115,16 @@ Each row adds to the adopted rows above it.
   vLLM's indexer launch fuses the K/V writes with the query-side work, so
   trimming it means splitting that launch and rebuilding the attention
   metadata for the sampled rows.
+- **Last-layer attention trim (`trim_last_layer_attn` + `trim_qsa_rows`,
+  user).** The indexer still runs for every token (it writes the K/V and
+  indexer keys and selects blocks for every row), but only the sampled rows
+  attend: the stock NVFP4 PrimTS branch (tail clearing, then the kernel with
+  `force_single_query`, one route per row, decode splits) over those rows'
+  selected blocks, and the output projection runs on them alone. 7.71 →
+  7.50 s with the stage-1 trim, deterministic; scores move no further than
+  stage 1's (max 0.025 against the untrimmed stack). The saving grows with
+  context, as the last layer's attention does. Block selection for the
+  other rows (about 0.4% of GPU time here) still runs.
 - **Lower-precision dense projections, microbenchmark**
   ([`bench_projections.py`](bench_projections.py), activation quantization
   included, unfused). Per request at 12,000 / 3,000 tokens, all dense
