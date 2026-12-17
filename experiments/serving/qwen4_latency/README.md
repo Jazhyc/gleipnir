@@ -29,7 +29,10 @@ Each row adds to the adopted rows above it.
 | `base_nvfp4`: unpatched | 9.43 s | 126.6K | (baseline) |
 | `gated_norm_nvfp4`: gated norm reads the strided gate in place | 9.11 s | 131.1K | bitwise equal |
 | `ple_hbm`: PLE table in HBM (`--engram-config '{"cpu_offload": false}'`) | 8.96 s | 133.3K | bitwise equal |
-| `moe_flashinfer_cutlass` (rejected) | 11.06 s | 108.0K | max diff 0.24 |
+| MoE backend `flashinfer_cutlass` (rejected) | 11.06 s | 108.0K | max diff 0.24 |
+| MoE backend `cutlass`, vLLM's (rejected) | 14.41 s | 82.9K | max diff 0.067 |
+| MoE backend `flashinfer_cutedsl` (rejected) | 8.75 s | 136.5K | max diff 0.098, repeats differ by up to 0.15 |
+| MoE backend `flashinfer_b12x` | does not start on SM103 | | |
 
 - **Gated norm.** The Gated DeltaNet output norm's input guard copied the
   strided gate (`z`, a view into the input projection's output) to a
@@ -41,6 +44,10 @@ Each row adds to the adopted rows above it.
   pinned host memory by default, and the GPU read each request's rows over
   PCIe (191 ms over the 96 requests). On a B300 the table fits in HBM beside
   the 21 GB of other weights with room for long contexts.
+- **MoE backend.** vLLM's automatic choice, FlashInfer's TRT-LLM kernels,
+  stays. Only the CuTe DSL backend was faster (−0.21 s), but it is not
+  deterministic: one engine scored the 96 rows twice with differences up to
+  0.15, where every other configuration repeats exactly.
 - **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
   busy time, roughly constant with length: request intake, scheduling and
   per-request state setup before the first kernel, and on short prompts
