@@ -207,7 +207,8 @@ def summarize(directory: Path) -> None:
             events = json.load(handle)["traceEvents"]
         tokens = int(path.name.split("_")[2])
         parts.append({"prompt_tokens": tokens, **summarize_trace(events)})
-    expected = len(json.loads((directory / "timings.json").read_text())["rows"])
+    timings = json.loads((directory / "timings.json").read_text())
+    expected = timings.get("traced", len(timings["rows"]))
     if len(parts) != expected:
         raise ValueError(f"{len(parts)} traces for {expected} prompts")
     agreements = [p["order_agreement"] for p in parts if p["order_agreement"]]
@@ -328,7 +329,11 @@ def run(
         }
         for row, values in zip(rows, zip(*passes, strict=True), strict=True)
     ]
-    report = {"pass_seconds": [sum(values) for values in passes], "rows": timings}
+    report = {
+        "pass_seconds": [sum(values) for values in passes],
+        "rows": timings,
+        "traced": len(traced_rows(rows, subset)),
+    }
     (output / "timings.json").write_text(json.dumps(report, indent=1) + "\n")
     print("pass seconds without the profiler", report["pass_seconds"], flush=True)
     if scores:
