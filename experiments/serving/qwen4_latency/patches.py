@@ -40,10 +40,22 @@ PATCHES = {
     },
 }
 
+# FlashInfer QSA prefill groups GROUP_SIZE query rows per route; vLLM tuned 8
+# on another model. Grouping changes accumulation order, so not bit-exact.
+for _group in (4, 16):
+    PATCHES[f"qsa_group_{_group}"] = {
+        "file": "models/qwen4_exp/nvidia/ops/qsa_flashinfer.py",
+        "stock_sha256": "2eaf1b04870b9b6283b40617e9b23b7904968cb48839bf4bfdb1ab778baf15e1",  # noqa: E501
+        "anchor": "GROUP_SIZE = 8\n",
+        "replace": f"GROUP_SIZE = {_group}\n",
+    }
+
 
 def patched(source: str, patch: dict) -> str:
     if source.count(patch["anchor"]) != 1:
         raise ValueError(f"{patch['file']}: anchor differs from the audited build")
+    if "replace" in patch:
+        return source.replace(patch["anchor"], patch["replace"])
     return source.replace(patch["anchor"], patch["insert_before"] + patch["anchor"])
 
 
