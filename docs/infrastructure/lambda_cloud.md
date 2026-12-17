@@ -22,6 +22,14 @@ upgrade, the CUDA 13 Torch needs `cuda-compat-13-0` before `bootstrap` (its
 runtime file then adds the compat library). Check
 `filesystems` and `instances` for the live state.
 
+**Deleted 2026-12-17 at the user's instruction** (project paused): both
+filesystems below, with no instance attached. Their compiler caches are in the
+Storage Box archive `h100-vllm031.tar.zst` (see Cache archives); weights and
+the uv cache download again. The unpushed `1.3-rc5` image tar on
+`gleipnir-h100` was dropped, superseded by the released `1.3`. The API
+deletes a filesystem with `DELETE /api/v1/filesystems/<id>`; the helper has
+no command for it.
+
 - `gleipnir-h100` (us-southeast-1, 73.8 GB): used by the
   [H100 serving](../../experiments/serving/h100_serving/README.md) runs
   (campaign `h100-serving`, terminated 2026-12-08 at the user's instruction).

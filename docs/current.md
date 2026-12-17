@@ -10,8 +10,8 @@ inventory: check the provider before assuming a machine or volume exists.
 ## Project status
 
 - **Paused (user, 2026-12-17).** Work will likely stop here. Gleipnir 2 35B is not released. No Runpod
-  Pod or Lambda instance is running; the Lambda filesystems `gleipnir-h100`
-  and `gleipnir-h100-south3` still exist and bill (`scripts/lambda_cloud.py filesystems`).
+  Pod, Lambda instance or Lambda filesystem remains (both filesystems deleted
+  2026-12-17; caches archived on the Storage Box).
 - **Gleipnir 2 35B as it stands:**
   - **Candidate:** seed 2 of the NVFP4-expert recipe, 0.921 ID and 0.899
     Mean-OOD against Gleipnir 27B's 0.922 and 0.909 (see Next work).
