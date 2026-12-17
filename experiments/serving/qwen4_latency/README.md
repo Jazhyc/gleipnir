@@ -42,6 +42,8 @@ Each row adds to the adopted rows above it.
 | `trim_last_attn`: also the last layer's attention and output projection on sampled rows only (adopted) | 7.50 s | 159.3K | mean diff 0.0025, max 0.025, no flips; repeats equal |
 | `graphs_off`: no prefill CUDA graphs (`FULL_DECODE_ONLY`) | 8.39 s | 142.3K | max diff 0.063; repeats equal |
 | `graphs_fine`: prefill graph sizes every 64 tokens up to 8,192 (no gain) | 7.49 s | 159.5K | bitwise equal |
+| `graphs_16k`: prefill graphs up to 16,384 tokens (no gain) | 7.70 s (repeats 7.45–7.70; offline 7.25 vs 7.29) | 155.2K | max diff 0.12; repeats equal |
+| `graphs_32k`: prefill graphs up to 32,768 tokens (no gain) | 7.49 s (offline 7.29) | 159.5K | max diff 0.15; repeats equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
@@ -133,7 +135,10 @@ Each row adds to the adopted rows above it.
   each (0.89 s over the 96, +12%); prompts above 8K already run without
   graphs and are GPU-bound or nearly so. Padding to the captured sizes costs
   nothing measurable: capturing every 64 tokens gave bitwise-equal scores
-  and the same time.
+  and the same time. Capturing up to 16K or 32K tokens (3.4 and 6.1 GiB of
+  graphs against 2.5) gains nothing within noise, as the length split
+  predicts, and moves the scores of the newly captured prompts (max 0.12 and
+  0.15, still deterministic): the defaults stay.
 - **Lower-precision dense projections, microbenchmark**
   ([`bench_projections.py`](bench_projections.py), activation quantization
   included, unfused). Per request at 12,000 / 3,000 tokens, all dense
