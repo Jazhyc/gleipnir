@@ -350,3 +350,22 @@ kernel is the same within 2.5%. Scores differ by 0.0085 on average (max
 (max 0.24 pin, 0.21 nightly). No reason to move the pin for speed. The FP8
 experts include a BF16-activation GEMM (`bmm_Bf16_E4m3…`, 7.4%) beside the
 FP8 one (16.9%).
+
+## NVFP4 experts speed check (designed 2026-12-17, before running)
+
+The 96-trajectory profile puts the routed experts' two FP8 GEMMs at 24.7% of
+GPU time (about 0.9–1.0 PFLOP/s, a fifth of the B300's FP8 peak). At the
+user's request (one step at a time), this measures how much NVFP4 experts
+could gain before any export of our own monitor:
+[`RedHatAI/Qwen4-35B-A3B-NVFP4`](https://huggingface.co/RedHatAI/Qwen4-35B-A3B-NVFP4)
+@`151b6076` (Apache-2.0; routed experts NVFP4 weights and activations, group
+16, FP8 scales; other linear layers FP8 per channel; base model, not the
+monitor) through `agent_bench.py` and `profile_prefill.py --scores` on the
+nightly of `nightly_20261217`, same caches and stock kernels
+([`nvfp4_speed.sh`](nvfp4_speed.sh), config
+[`qwen4_35b_a3b_nvfp4_speed.json`](qwen4_35b_a3b_nvfp4_speed.json)).
+**Reading:** against that nightly's FP8 arm, the 96-trajectory seconds at one
+request and at 8, and the profile's expert time; scores are recorded but not
+compared for quality (a base model under another recipe). If the experts are
+not clearly faster, NVFP4 export of the monitor waits and kernel fusion comes
+first; if they are, the next step is our own export with ID quality checks.

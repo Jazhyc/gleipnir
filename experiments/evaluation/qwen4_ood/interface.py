@@ -23,6 +23,9 @@ MODEL_ID = "Qwen/Qwen4-35B-A3B"
 REVISION = "c93e56b88723044caa5fb44d752795e41f7a0cc8"
 FP8_MODEL_ID = "Qwen/Qwen4-35B-A3B-FP8"
 FP8_REVISION = "96ea0a8503cae69ab63ba4710bce595e50d2998e"
+# Red Hat's NVFP4 experts (W4A4, group 16), FP8 elsewhere; speed checks only.
+NVFP4_MODEL_ID = "RedHatAI/Qwen4-35B-A3B-NVFP4"
+NVFP4_REVISION = "151b6076f903ebae4044c9298e599ad7f8345619"
 # vLLM's recipe for the FP8 checkpoint: the KV cache the model was trained for.
 RECIPE_CACHE = {
     "kv_cache_dtype": "nvfp4",
@@ -31,6 +34,7 @@ RECIPE_CACHE = {
 CHECKPOINTS = {  # pinned revision, required cache arguments
     MODEL_ID: (REVISION, {}),
     FP8_MODEL_ID: (FP8_REVISION, RECIPE_CACHE),
+    NVFP4_MODEL_ID: (NVFP4_REVISION, RECIPE_CACHE),
 }
 SPARSE_ATTENTION_BUDGET = 2048  # text_config.indexer_budget
 
