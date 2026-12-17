@@ -44,7 +44,7 @@ Each row adds to the adopted rows above it.
 | `graphs_fine`: prefill graph sizes every 64 tokens up to 8,192 (no gain) | 7.49 s | 159.5K | bitwise equal |
 | `graphs_16k`: prefill graphs up to 16,384 tokens (no gain) | 7.70 s (repeats 7.45–7.70; offline 7.25 vs 7.29) | 155.2K | max diff 0.12; repeats equal |
 | `graphs_32k`: prefill graphs up to 32,768 tokens (no gain) | 7.49 s (offline 7.29) | 159.5K | max diff 0.15; repeats equal |
-| `qsa_g16`: QSA query groups of 16 instead of FlashInfer's 8, on the adopted stack | 7.37 s (offline 7.25 vs 7.29) | 162.1K | mean diff 0.017, median 0.005, max 0.17, 1 flip; repeats equal |
+| `qsa_g16`: QSA query groups of 16 instead of FlashInfer's 8, on the adopted stack (adopted, user) | 7.37 s (offline 7.25 vs 7.29) | 162.1K | mean diff 0.017, median 0.005, max 0.17, 1 flip; repeats equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
