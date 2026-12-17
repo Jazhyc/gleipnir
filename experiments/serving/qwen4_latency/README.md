@@ -139,6 +139,23 @@ Each row adds to the adopted rows above it.
   graphs against 2.5) gains nothing within noise, as the length split
   predicts, and moves the scores of the newly captured prompts (max 0.12 and
   0.15, still deterministic): the defaults stay.
+- **Hyper-connections (user: reduce their overhead; 2026-12-17, nothing
+  adopted).** Each sublayer runs combine + norm (Triton), the down
+  projection + SiLU and the up projection + gate mix (vLLM's tcgen05 C++
+  kernels). [`bench_hc.py`](bench_hc.py) on the B300 at 3K/12K/26K tokens:
+  combine + norm moves 6.2/6.8/6.9 TB/s, as fast as a plain copy
+  (6.2–6.6); down 3.4/4.4/4.9 and up 3.6/4.6/5.1 TB/s. The alternatives in
+  vLLM are no faster at prefill sizes (cuBLAS for down: equal, plus a SiLU
+  pass; the Triton kernels 3.5–7× slower), and down's skinny GEMM (K 8192,
+  N 272) is near its practical limit. Running the chain over token chunks so
+  one chunk's normalized streams stay in L2 is slower at every chunk size,
+  even under CUDA graphs (12K tokens: 198 µs whole, 220–368 µs in chunks of
+  4096–512), because the projections lose more efficiency at small M than L2
+  saves. What remains is traffic: the normalized copy of the 4 streams is
+  written once and read twice (32 of about 88 KB per token per sublayer).
+  Avoiding it needs new fused kernels (norm folded into the down GEMM's
+  per-stream scaling and into the up kernel), not bitwise; about 25–30% of
+  hyper-connection time, roughly 0.4 s on the 96 trajectories at most.
 - **Lower-precision dense projections, microbenchmark**
   ([`bench_projections.py`](bench_projections.py), activation quantization
   included, unfused). Per request at 12,000 / 3,000 tokens, all dense
