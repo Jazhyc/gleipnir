@@ -232,6 +232,7 @@ def main() -> None:
         "--engram-config",
         help="JSON passed to vllm serve --engram-config (e.g. the PLE table's place)",
     )
+    parser.add_argument("--moe-backend", help="passed to vllm serve --moe-backend")
     parser.add_argument(
         "--single",
         action="store_true",
@@ -258,6 +259,8 @@ def main() -> None:
     ]  # fmt: skip
     if args.engram_config:
         command += ["--engram-config", args.engram_config]
+    if args.moe_backend:
+        command += ["--moe-backend", args.moe_backend]
     log = (args.output / "server.log").open("w")
     started = time.time()
     server = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)

@@ -7,10 +7,11 @@
 # prefix caching), fp8 or bf16; nvfp4 and fp8 add an FP8 indexer cache.
 # BASE defaults to the unpatched NVFP4-cache trial, base_nvfp4. ENGRAM is a
 # JSON engram config, e.g. '{"cpu_offload": false}' keeps the PLE table in HBM.
+# MOE names a vLLM MoE backend (default: vLLM's choice).
 #   TRIAL=gated_norm PATCHES="gated_norm_strided_gate" bash trial.sh
 set -euo pipefail
 cd /workspace/gleipnir
-TRIAL=${TRIAL:?name the trial} PATCHES=${PATCHES:-} SUBSET=${SUBSET:-4} CACHE=${CACHE:-nvfp4} ENGRAM=${ENGRAM:-}
+TRIAL=${TRIAL:?name the trial} PATCHES=${PATCHES:-} SUBSET=${SUBSET:-4} CACHE=${CACHE:-nvfp4} ENGRAM=${ENGRAM:-} MOE=${MOE:-}
 BASE=${BASE:-results/qwen4_latency/base_nvfp4/profile/scores.json}
 MODEL=/root/merged/nvfp4-lr5e-5-s2-fp4experts
 R=results/qwen4_latency/$TRIAL L=logs/runpod/qwen4_latency/$TRIAL
@@ -30,12 +31,13 @@ cat > $R/profile.json <<JSON
 {"model": {"path": "$MODEL", "dtype": "bfloat16"},
  "engine": {"max_model_len": 32768, "gpu_memory_utilization": 0.9, "max_num_batched_tokens": 32768, "seed": 20260830,
   "cache_args": $(python3 -c 'import json, sys
-cache, engram = sys.argv[1:3]
+cache, engram, moe = sys.argv[1:4]
 a = {"kv_cache_dtype": cache, "attention_config": {"indexer_kv_dtype": "fp8"}} if cache in ("fp8", "nvfp4") else {}
 if engram: a["engram_config"] = json.loads(engram)
-print(json.dumps(a))' "$CACHE" "$ENGRAM")}}
+if moe: a["moe_backend"] = moe
+print(json.dumps(a))' "$CACHE" "$ENGRAM" "$MOE")}}
 JSON
-$RT/bin/python -m $M.agent_bench --output $R/agent_bench --model-dir $MODEL --cache $CACHE --single ${ENGRAM:+--engram-config "$ENGRAM"} > $L/agent_bench.log 2>&1
+$RT/bin/python -m $M.agent_bench --output $R/agent_bench --model-dir $MODEL --cache $CACHE --single ${ENGRAM:+--engram-config "$ENGRAM"} ${MOE:+--moe-backend "$MOE"} > $L/agent_bench.log 2>&1
 $RT/bin/python -m $M.profile_prefill run --scores --subset $SUBSET --config $R/profile.json --output $R/profile > $L/profile.log 2>&1
 $RT/bin/python -m $M.profile_prefill summarize --output $R/profile > $L/profile_summary.txt 2>&1
 python3 - $R $BASE <<'PY' | tee $R/trial.json
