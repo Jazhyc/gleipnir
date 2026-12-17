@@ -13,7 +13,7 @@ set -euo pipefail
 cd /workspace/gleipnir
 TRIAL=${TRIAL:?name the trial} PATCHES=${PATCHES:-} SUBSET=${SUBSET:-4} CACHE=${CACHE:-nvfp4} ENGRAM=${ENGRAM:-} MOE=${MOE:-}
 BASE=${BASE:-results/qwen4_latency/base_nvfp4/profile/scores.json}
-MODEL=/root/merged/nvfp4-lr5e-5-s2-fp4experts
+MODEL=${MODEL:-/root/merged/nvfp4-lr5e-5-s2-fp4experts}
 R=results/qwen4_latency/$TRIAL L=logs/runpod/qwen4_latency/$TRIAL
 Q=experiments.serving.qwen4_latency M=experiments.evaluation.qwen4_ood
 RT=/root/qwen4-vllm C=/root/cache/qwen4_vllm
