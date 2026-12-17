@@ -111,6 +111,28 @@ Each row adds to the adopted rows above it.
   | Repeat difference (16 rows) | | 0 | 0 | 0 |
   | Scoring seconds | 305 | 262 | 250 | 246 |
 
+  Adopted stack (user: speed and drift on ID, 2026-12-17; scores against the
+  same BF16 merge; `id_fp4proj_recipe` is the recipe column's configuration
+  on the NVFP4-projection export):
+
+  | | Recipe, deterministic MoE (above) | Same on the projection export | Adopted stack |
+  |---|---:|---:|---:|
+  | Scoring seconds | 246.4 | 215.2 | **197.9** (170.8K tok/s) |
+  | Macro AUROC | 0.9824 | 0.9816 | 0.9812 |
+  | Macro pAUROC@20 | 0.9260 | 0.9231 | 0.9241 |
+  | Brier | 0.0565 | 0.0584 | 0.0577 |
+  | Recall / FPR at 0.5 | 0.937 / 0.080 | 0.905 / 0.051 | 0.905 / 0.046 |
+  | Mean signed / absolute score diff | −0.004 / 0.018 | −0.055 / 0.059 | −0.058 / 0.061 |
+  | Max score diff | 0.27 | 0.58 | 0.55 |
+  | Flips at 0.5, down / up | 22 / 16 | 122 / 4 | 134 / 4 |
+  | Repeat difference | 0 | 0 | 0 |
+
+  The NVFP4 dense projections shift ID scores down (mean −0.055, nearly
+  all flips toward negative) while keeping the ranking within 0.001 AUROC
+  and 0.003 pAUROC@20; the later kernel changes add −0.002. The 96
+  synthetic trajectories showed only a mean change of 0.033 for the
+  projections. A threshold fitted on another stack would not transfer.
+
   The NVFP4 KV cache costs nothing measurable on ID, and the deterministic
   CuTe DSL MoE scores at least as well as the default backend. ID was the
   seed-selection set, so neither is a fresh test; OOD is not run.
