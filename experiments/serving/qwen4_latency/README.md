@@ -25,10 +25,11 @@ fast canonical block selection (`GLEIPNIR_CANONICAL_TOPK=stock`), one B300.
 
 ## Results (2026-12-17, B300 Pod `5efmk41r6ij9pr`)
 
-**Adopted stack (9.43 → 7.11 s, −25%):** the NVFP4 dense-projection export
+**Adopted stack (9.43 → about 7.08 s, −25%):** the NVFP4 dense-projection export
 (`/root/merged/nvfp4-lr5e-5-s2-fp4proj`, [`export_projections.py`](export_projections.py)),
 `--moe-backend flashinfer_cutedsl`, `--engram-config '{"cpu_offload": false}'`,
-default CUDA graphs, FlashInfer autotuning of the NVFP4 GEMMs
+prefill CUDA graphs up to 16,384 tokens
+(`--compilation-config` from [`graphs_16k.json`](graphs_16k.json)), FlashInfer autotuning of the NVFP4 GEMMs
 (`VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS=trtllm_batch_decode_mla`), and the patches `gated_norm_strided_gate
 cutedsl_deterministic_finalize trim_last_layer_attn trim_qsa_rows
 qsa_nvfp4_g16 qsa_fp8_query`.
@@ -58,7 +59,7 @@ Each row adds to the adopted rows above it.
 | `gdn_cudnn`: GDN prefill on cuDNN's fused SM100 kernels (via FlashInfer) for prefills without checkpoints, on the FP8-query stack (not adopted, user: keep FlashInfer, prefix caching needs its checkpoints) | 7.07 s (offline 6.81 vs 6.95) | 168.8K | mean diff 0.020, median 0.005, max 0.23, 1 flip; repeats equal |
 | `fp4_tuned`: FlashInfer autotunes the CuTe DSL NVFP4 GEMMs (vLLM skips it by default; `VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS=trtllm_batch_decode_mla`) (adopted) | 7.11 s (offline 6.91 vs 6.95) | 167.9K | bitwise equal |
 | `lin_cutlass` / `lin_fi_cutlass` / `lin_fi_trtllm` / `lin_fi_cudnn`: other NVFP4 linear backends (`--kernel-config '{"linear_backend": …}'`), untuned CuTe DSL as base | 7.21 / 7.11 / 7.32 / 7.26 s (offline 6.98 / 6.89 / 7.07 / 7.10) | | identical / 32 differ, max 0.23 / identical / identical |
-| `graphs_16k_v2`: prefill graphs every 512 tokens from 8,192 to 16,384 on the autotuned stack | offline 6.86 vs 6.91 s (8K–16K prompts −3.7%); server A/B alternating with the base: 7.10 / 7.08 vs 7.21 / 7.17 s (the trial's own server run, 7.43, was noise) | | 76 identical, max diff 0.06, no flips; repeats equal |
+| `graphs_16k_v2`: prefill graphs every 512 tokens from 8,192 to 16,384 on the autotuned stack (adopted, user) | offline 6.86 vs 6.91 s (8K–16K prompts −3.7%); server A/B alternating with the base: 7.10 / 7.08 vs 7.21 / 7.17 s (the trial's own server run, 7.43, was noise) | | 76 identical, max diff 0.06, no flips; repeats equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
