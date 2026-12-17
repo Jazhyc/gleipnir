@@ -32,7 +32,11 @@ prefill CUDA graphs up to 16,384 tokens
 (`--compilation-config` from [`graphs_16k.json`](graphs_16k.json)), FlashInfer autotuning of the NVFP4 GEMMs
 (`VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS=trtllm_batch_decode_mla`), and the patches `gated_norm_strided_gate
 cutedsl_deterministic_finalize trim_last_layer_attn trim_qsa_rows
-qsa_nvfp4_g16 qsa_fp8_query`.
+qsa_nvfp4_g16 qsa_fp8_query qwen4_fast_tokenize`, with Gigatoken 0.11.0
+tokenizing prompts (`GLEIPNIR_GIGATOKEN_JSON`, the checked `tokenizer.json`
+that `setup.sh` builds with [`gigatoken_json.py`](gigatoken_json.py)).
+Measure interactive latency with `agent_bench.py --text` (`TEXT=1` in
+`trial.sh`): 7.03 s on the 96 trajectories with text requests.
 
 Each row adds to the adopted rows above it.
 
@@ -385,7 +389,7 @@ Each row adds to the adopted rows above it.
   |---|---:|---:|---|
   | stock (slow Transformers) | 7.95 s | 67.9 ms | +2.8 / +4.6 / +8.3 / +15.7 ms |
   | `qwen4_fast_tokenize` (tiktoken) | 7.27 s | 61.7 ms | +0.2 / +0.5 / +1.3 / +2.4 ms |
-  | with Gigatoken | **7.03 s** | 60.0 ms | −0.4 / −0.4 / −0.5 / −1.2 ms |
+  | with Gigatoken (adopted, user) | **7.03 s** | 60.0 ms | −0.4 / −0.4 / −0.5 / −1.2 ms |
   | token ids (no tokenization) | 7.12 s | 60.5 ms | |
 
   With Gigatoken, text requests beat token ids: the JSON list of ids is

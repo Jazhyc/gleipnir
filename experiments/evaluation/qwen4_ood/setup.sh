@@ -26,6 +26,10 @@ uv pip install -q --python $RT/bin/python pandas scikit-learn httpx >> $L/instal
 # FA4 at the training lock's pin, for the serving latency trials' QSA path; it
 # adds only itself (CuTe DSL and FlashInfer unchanged).
 uv pip install -q --python $RT/bin/python "flash-attn-4[cu13]==4.0.0b43" >> $L/install.log 2>&1
+# Gigatoken for prompt tokenization in the latency stack (the
+# qwen4_fast_tokenize patch with GLEIPNIR_GIGATOKEN_JSON); without its extras
+# (awkward, typer), which its Tokenizer does not import.
+uv pip install -q --python $RT/bin/python --no-deps "gigatoken==0.11.0" >> $L/install.log 2>&1
 uv pip freeze --python $RT/bin/python > $L/runtime_freeze.txt
 echo "runtime installed $(date -Is)"
 $RT/bin/python -c "import vllm, torch, transformers; print('runtime', vllm.__version__, torch.__version__, transformers.__version__, torch.version.cuda)"
@@ -33,4 +37,12 @@ $RT/bin/python -c "import vllm, torch, transformers; print('runtime', vllm.__ver
 PATH=$RT/bin:$PATH timeout 600 flashinfer download-kernels > $L/kernels.log 2>&1 || echo "kernel download unavailable"
 wait $DL || { echo "download FAILED"; tail -5 $L/download.log; exit 1; }
 echo "download done $(date -Is)"; du -sh /root/hf-qwen4
+# The Qwen 4 tokenizer.json Gigatoken reads, built from Qwen 3.5's and checked
+# against Qwen 4's tiktoken encoding (experiments/serving/qwen4_latency).
+G=/root/cache/qwen4_vllm/gigatoken; mkdir -p $G
+Q35=$(/root/hf-dl/bin/python -c "from huggingface_hub import hf_hub_download as h; print(h('Qwen/Qwen3.5-4B', 'tokenizer.json', revision='851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a'))")
+SNAP=$(/root/hf-dl/bin/python -c "from huggingface_hub import snapshot_download as s; print(s('$MODEL', revision='$REV', local_files_only=True))")
+PYTHONPATH=src:. $RT/bin/python -m experiments.serving.qwen4_latency.gigatoken_json \
+  --qwen35 "$Q35" --model "$SNAP" --output $G/qwen4-tokenizer.json > $L/gigatoken.log 2>&1 \
+  || { echo "gigatoken tokenizer.json FAILED"; tail -5 $L/gigatoken.log; exit 1; }
 echo SETUP_DONE

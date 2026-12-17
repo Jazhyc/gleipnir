@@ -27,6 +27,8 @@ export VLLM_CACHE_ROOT=$C/vllm TORCHINDUCTOR_CACHE_DIR=$C/inductor TRITON_CACHE_
 export FLASHINFER_WORKSPACE_BASE=$C/flashinfer VLLM_WORKER_MULTIPROC_METHOD=spawn
 export VLLM_ENGINE_READY_TIMEOUT_S=3600 TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4
 export GLEIPNIR_CANONICAL_TOPK=stock
+# Gigatoken's checked tokenizer.json (setup.sh), used by qwen4_fast_tokenize.
+export GLEIPNIR_GIGATOKEN_JSON=${GLEIPNIR_GIGATOKEN_JSON:-$C/gigatoken/qwen4-tokenizer.json}
 $RT/bin/python -m $Q.patches revert > $L/patches.txt
 [ -z "$PATCHES" ] || $RT/bin/python -m $Q.patches apply $PATCHES >> $L/patches.txt
 trap '$RT/bin/python -m $Q.patches revert >> $L/patches.txt' EXIT
