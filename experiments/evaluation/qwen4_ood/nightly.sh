@@ -5,10 +5,11 @@
 #   nightly.sh run    per runtime: 96-trajectory benchmark, long prompts, profile
 #                     with two passes of scores, a profile of one 1M-token prompt,
 #                     then long-context retrieval (long_retrieval.py) on the nightly
-# TAG names the outputs (results/qwen4_ood/$TAG/{pin,nightly}).
+# TAG names the outputs (results/qwen4_ood/$TAG/{pin,nightly}). LONG=0 skips the
+# long-prompt benchmark and the 1M profile, RETRIEVAL=0 the retrieval check.
 set -euo pipefail
 cd /workspace/gleipnir
-TAG=${TAG:-nightly_20261216}
+TAG=${TAG:-nightly_20261216} LONG=${LONG:-1} RETRIEVAL=${RETRIEVAL:-1}
 L=logs/runpod/qwen4_ood_$TAG R=results/qwen4_ood/$TAG E=experiments/evaluation/qwen4_ood M=experiments.evaluation.qwen4_ood
 PIN=/root/qwen4-vllm NIGHTLY=/root/qwen4-vllm-nightly
 mkdir -p $L
@@ -56,23 +57,29 @@ run)
     mkdir -p $R/$name
     $RT/bin/python -m $M.agent_bench --output $R/$name/agent_bench --model Qwen/Qwen4-35B-A3B-FP8 --cache nvfp4 > $L/$name-agent_bench.log 2>&1
     echo "$name agent_bench done $(date -Is)"
-    $RT/bin/python -m $M.agent_bench --output $R/$name/long_bench --model Qwen/Qwen4-35B-A3B-FP8 --cache nvfp4 --long > $L/$name-long_bench.log 2>&1
-    echo "$name long_bench done $(date -Is)"
+    if [ $LONG = 1 ]; then
+      $RT/bin/python -m $M.agent_bench --output $R/$name/long_bench --model Qwen/Qwen4-35B-A3B-FP8 --cache nvfp4 --long > $L/$name-long_bench.log 2>&1
+      echo "$name long_bench done $(date -Is)"
+    fi
     $RT/bin/python -m $M.profile_prefill run --scores --config $E/qwen4_35b_a3b_fp8.json --output $R/$name/profile > $L/$name-profile.log 2>&1
     $RT/bin/python -m $M.profile_prefill summarize --output $R/$name/profile > $L/$name-profile_summary.txt 2>&1
     echo "$name profile done $(date -Is)"
-    # One 1,048,000-token prompt: how the indexer's logits and top-k split
-    # the time that grows with context.
-    $RT/bin/python -m $M.profile_prefill run --long 1048000 --config $E/qwen4_35b_a3b_fp8.json --output $R/$name/profile_1m > $L/$name-profile_1m.log 2>&1
-    $RT/bin/python -m $M.profile_prefill summarize --output $R/$name/profile_1m > $L/$name-profile_1m_summary.txt 2>&1
-    echo "$name profile_1m done $(date -Is)"
+    if [ $LONG = 1 ]; then
+      # One 1,048,000-token prompt: how the indexer's logits and top-k split
+      # the time that grows with context.
+      $RT/bin/python -m $M.profile_prefill run --long 1048000 --config $E/qwen4_35b_a3b_fp8.json --output $R/$name/profile_1m > $L/$name-profile_1m.log 2>&1
+      $RT/bin/python -m $M.profile_prefill summarize --output $R/$name/profile_1m > $L/$name-profile_1m_summary.txt 2>&1
+      echo "$name profile_1m done $(date -Is)"
+    fi
   done
-  # Long-context retrieval on the nightly, stock kernels, one arm per process.
-  for arm in native yarn2 yarn4; do
-    $NIGHTLY/bin/python -m $M.long_retrieval --output $R/long_retrieval --arms $arm > $L/long_retrieval-$arm.log 2>&1
-    echo "long_retrieval $arm done $(date -Is)"
-  done
-  $NIGHTLY/bin/python -m $M.long_retrieval --output $R/long_retrieval --summarize > $L/long_retrieval_summary.txt 2>&1
+  if [ $RETRIEVAL = 1 ]; then
+    # Long-context retrieval on the nightly, stock kernels, one arm per process.
+    for arm in native yarn2 yarn4; do
+      $NIGHTLY/bin/python -m $M.long_retrieval --output $R/long_retrieval --arms $arm > $L/long_retrieval-$arm.log 2>&1
+      echo "long_retrieval $arm done $(date -Is)"
+    done
+    $NIGHTLY/bin/python -m $M.long_retrieval --output $R/long_retrieval --summarize > $L/long_retrieval_summary.txt 2>&1
+  fi
   echo "ALL_DONE $(date -Is)"
   ;;
 *) echo "usage: nightly.sh setup|run"; exit 2 ;;
