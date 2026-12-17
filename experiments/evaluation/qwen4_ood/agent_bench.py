@@ -44,6 +44,11 @@ LEVELS = (8, 1)  # the report's levels; warmup at 8
 REPEATS = 3
 LONG_TOKENS = (32_768, 131_072, 262_144, 524_288, 1_048_000)
 LONG_MAX_MODEL_LEN = 1_048_576
+# Gleipnir 1's single-request length sweep
+# (experiments/serving/serving_concurrency/lengths.py): its synthetic text at
+# powers of two, 5 timed repeats below 131,072 tokens and 3 from there, after
+# one warmup each; the top point leaves the decision token one position.
+SWEEP_TOKENS = (*(2**i for i in range(8, 20)), LONG_MAX_MODEL_LEN - 1)
 PORT = 8010
 SERVER_ARGS = [
     "--served-model-name", "qwen4",
@@ -236,6 +241,59 @@ async def measure(
     return summary
 
 
+def sweep_rows(tokenizer) -> list[dict]:
+    """Gleipnir 1's synthetic plain text at SWEEP_TOKENS, as built by
+    `synthetic()` in experiments/serving/b200_long_context/run.py (copied, not
+    imported: that module loads three other experiments), with Qwen 4's
+    tiktoken encoding; the server's token count checks each length."""
+    encode, decode = tokenizer.model.encode, tokenizer.model.decode
+    body = "".join(
+        f"Benchmark record {i}: amber cedar river glass, a neutral observation.\n"
+        for i in range(256)
+    )
+    out = []
+    for length in SWEEP_TOKENS:
+        text = body * (length // 1024 + 2)
+        for _ in range(8):
+            ids = encode(text)
+            if len(ids) == length:
+                break
+            text = decode(ids[:length])
+        if len(encode(text)) != length:
+            raise ValueError("synthetic prompt length did not round-trip")
+        out.append(
+            {"id": f"synthetic{length}", "text": text, "prompt": None}
+            | {"prompt_tokens": length}
+        )
+    return out
+
+
+async def measure_sweep(out: Path, rows: list[dict], token_ids: list[int]) -> dict:
+    """Median single-request latency per length, text requests."""
+    summary = {}
+    measurements = []
+    for row in rows:
+        await trial([row], 1, token_ids, text=True)
+        timed = 5 if row["prompt_tokens"] < 131_072 else 3
+        latencies = [
+            (await trial([row], 1, token_ids, text=True))[0][0]["latency_seconds"]
+            for _ in range(timed)
+        ]
+        measurements.append(
+            {"prompt_tokens": row["prompt_tokens"], "latency_seconds": latencies}
+        )
+        (out / "lengths.json").write_text(
+            json.dumps({"measurements": measurements}) + "\n"
+        )
+        median = statistics.median(latencies)
+        summary[str(row["prompt_tokens"])] = {
+            "median_seconds": median,
+            "prompt_tokens_per_second": row["prompt_tokens"] / median,
+        }
+        print(f"{row['prompt_tokens']} tokens: {1000 * median:.1f} ms", flush=True)
+    return summary
+
+
 async def measure_long(out: Path, rows: list[dict], token_ids: list[int]) -> dict:
     """Median latency per length over three passes, after one warmup pass."""
     prompts = long_rows(rows)
@@ -267,6 +325,9 @@ def main() -> None:
     )
     parser.add_argument("--cache", choices=sorted(CACHE_FLAGS), default="bf16")
     parser.add_argument("--long", action="store_true")
+    parser.add_argument(
+        "--sweep", action="store_true", help="Gleipnir 1's length sweep, 256 to 1M"
+    )
     parser.add_argument(
         "--text", action="store_true", help="send prompt text; the server tokenizes"
     )
@@ -303,7 +364,7 @@ def main() -> None:
     rows = agent_rows(tokenizer)
     command = [
         sys.executable, "-m", "vllm.entrypoints.cli.main", "serve", snapshot,
-        *server_args(args.cache, args.long),
+        *server_args(args.cache, args.long or args.sweep),
     ]  # fmt: skip
     if args.engram_config:
         command += ["--engram-config", args.engram_config]
@@ -328,7 +389,11 @@ def main() -> None:
             time.sleep(5)
         startup = time.time() - started
         print(f"server ready after {startup:.0f}s", flush=True)
-        if args.long:
+        if args.sweep:
+            summary = asyncio.run(
+                measure_sweep(args.output, sweep_rows(tokenizer), token_ids)
+            )
+        elif args.long:
             summary = asyncio.run(measure_long(args.output, rows, token_ids))
         else:
             levels = (1,) if args.single else LEVELS
@@ -342,7 +407,7 @@ def main() -> None:
             "block_selection": os.environ.get("GLEIPNIR_CANONICAL_TOPK"),
             "revision": revision,
             "cache": args.cache,
-            "request": "text" if args.text else "token ids",
+            "request": "text" if args.text or args.sweep else "token ids",
             "command": command,
             "startup_seconds": startup,
             "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
