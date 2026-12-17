@@ -318,6 +318,20 @@ PATCHES["trim_qsa_rows_fa4"] = {
     ],
 }
 
+# FP8 queries (unit scale, as vLLM's FP8-cache path) on the NVFP4 cache:
+# FlashInfer's sparse kernel then converts the NVFP4 K/V to FP8 (instead of
+# exact BF16) and runs QK and PV on FP8 tensor cores.
+PATCHES["qsa_fp8_query"] = {
+    "file": "models/qwen4_exp/nvidia/ops/qsa_prepare.py",
+    "stock_sha256": "a13ef933b5fd1ae8b0b19247b4c5cb5206ac4322b220ba2ff497546d9c00f863",  # noqa: E501
+    "anchor": (
+        "    main_q_dtype = torch.bfloat16 if main_nvfp4 else main_kv_cache.dtype\n"
+    ),
+    "replace": (
+        "    main_q_dtype = torch.float8_e4m3fn if main_nvfp4 else main_kv_cache.dtype\n"  # noqa: E501
+    ),
+}
+
 
 def patched(source: str, patch: dict) -> str:
     """Apply a patch's edits: ``edits`` [(anchor, replacement)], or one
