@@ -81,8 +81,15 @@ def main() -> None:
         g = gaps(path)
         wall = 1000 * walls[index]  # µs
         totals.update(g.pop("by_next"))
-        rows.append({"tokens": tokens, "wall": wall, **g, "outside": wall - g["span"]})
+        rows.append(
+            {"index": index, "tokens": tokens, "wall": wall, **g}
+            | {"outside": wall - g["span"]}
+        )
     rows.sort(key=lambda r: r["tokens"])
+    # Kernel busy seconds per request index, for host_timeline.py --busy.
+    (root / "busy.json").write_text(
+        json.dumps({r["index"]: r["busy"] / 1e6 for r in rows}, indent=1) + "\n"
+    )
     sums = {
         k: sum(r[k] for r in rows)
         for k in ("wall", "busy", "span", "host", "other", "outside")
