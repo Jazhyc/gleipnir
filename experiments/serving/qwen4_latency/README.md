@@ -16,7 +16,10 @@ fast canonical block selection (`GLEIPNIR_CANONICAL_TOPK=stock`), one B300.
   one at a time through `vllm serve` (three repeats, median), the offline
   pass time, and the 96 scores twice in an offline engine against the
   baseline's. A change is **exact** when all 96 scores are bitwise equal to
-  the baseline's; anything else needs an ID check before adoption.
+  the baseline's. Since 2026-12-17 (user) a change that is not exact is
+  adopted when it is deterministic (the repeat pass equals the first) and its
+  96 scores stay close to the baseline's; no ID run unless something looks
+  badly wrong.
 - **Kernel checks** ([`check_kernels.py`](check_kernels.py)) compare a
   replacement with the stock op on serving shapes, bitwise, on the GPU.
 
@@ -33,7 +36,7 @@ Each row adds to the adopted rows above it.
 | MoE backend `cutlass`, vLLM's (rejected) | 14.41 s | 82.9K | max diff 0.067 |
 | MoE backend `flashinfer_cutedsl` (rejected) | 8.75 s | 136.5K | max diff 0.098, repeats differ by up to 0.15 |
 | MoE backend `flashinfer_b12x` | does not start on SM103 | | |
-| `moe_cutedsl_det`: CuTe DSL MoE with its deterministic two-stage finalize | 8.86 s | 134.9K | max diff 0.12, repeats equal |
+| `moe_cutedsl_det`: CuTe DSL MoE with its deterministic two-stage finalize (adopted) | 8.86 s | 134.9K | max diff 0.12, repeats equal |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
 - **Gated norm.** The Gated DeltaNet output norm's input guard copied the
