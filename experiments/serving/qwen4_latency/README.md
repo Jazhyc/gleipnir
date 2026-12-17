@@ -37,6 +37,7 @@ Each row adds to the adopted rows above it.
 | MoE backend `flashinfer_cutedsl` (rejected) | 8.75 s | 136.5K | max diff 0.098, repeats differ by up to 0.15 |
 | MoE backend `flashinfer_b12x` | does not start on SM103 | | |
 | `moe_cutedsl_det`: CuTe DSL MoE with its deterministic two-stage finalize (adopted) | 8.86 s | 134.9K | max diff 0.12, repeats equal |
+| `fp4proj`: NVFP4 Gated DeltaNet and attention projections, on the adopted stack | 7.71 s | 155.0K | mean diff 0.033, max 0.30, 2 of 96 flip at 0.5; repeats equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
@@ -87,7 +88,21 @@ Each row adds to the adopted rows above it.
   The NVFP4 KV cache costs nothing measurable on ID, and the deterministic
   CuTe DSL MoE scores at least as well as the default backend. ID was the
   seed-selection set, so neither is a fresh test; OOD is not run.
-- **Lower-precision dense projections, measured, not adopted**
+- **NVFP4 dense projections (`fp4proj`, 2026-12-17, user: try them though
+  they may be less stable).** [`calibrate_projections.py`](calibrate_projections.py)
+  fixes each projection's activation scale as training fixed the experts'
+  (one eager pass, observed `max |x|` × 4 rounded up to a power of two) over
+  the 8 longest synthetic trajectories (224K tokens; input peaks 2–90);
+  [`export_projections.py`](export_projections.py) quantizes the 30 Gated
+  DeltaNet input/output and 10 attention QKV/O projections with training's
+  quantizer (one tensor scale per fused group), weight error 8.7–8.8% as for
+  the experts; the indexer, small gate projections, shared expert and MTP
+  stay BF16. vLLM serves them with FlashInfer's CuTe DSL NVFP4 linear
+  kernel. On the adopted stack: 8.84 → 7.71 s (−13%), deterministic. Scores
+  move more than for any other change (against the adopted stack: mean
+  0.033, median 0.010, 90th percentile 0.093, max 0.30, 2 of 96 decisions
+  flip at 0.5); training never saw these projections quantized.
+- **Lower-precision dense projections, microbenchmark**
   ([`bench_projections.py`](bench_projections.py), activation quantization
   included, unfused). Per request at 12,000 / 3,000 tokens, all dense
   projections (Gated DeltaNet in/out, attention QKV/O, shared expert) take
