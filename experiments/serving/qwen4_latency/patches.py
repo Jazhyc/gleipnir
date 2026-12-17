@@ -61,6 +61,16 @@ for _group in (4, 16):
         "replace": f"GROUP_SIZE = {_group}\n",
     }
 
+# vLLM runs FlashInfer's context-parallel GDN prefill from 8,192 tokens; on a
+# B300 it costs less per token than the chunked path well below that.
+for _tokens in (2048, 4096):
+    PATCHES[f"gdn_cp_from_{_tokens}"] = {
+        "file": "model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py",
+        "stock_sha256": "59eb5bc9e66507cc7495844eeb2ebfce4a08da119545c2d6ed3e54adc2b6b55f",  # noqa: E501
+        "anchor": "_FI_GDN_PREFILL_CP_MIN_TOKENS = 8192\n",
+        "replace": f"_FI_GDN_PREFILL_CP_MIN_TOKENS = {_tokens}\n",
+    }
+
 
 def patched(source: str, patch: dict) -> str:
     if source.count(patch["anchor"]) != 1:
