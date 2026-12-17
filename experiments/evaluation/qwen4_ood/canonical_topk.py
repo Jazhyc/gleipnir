@@ -43,13 +43,20 @@ def canonical_topk(
     columns = torch.arange(width, device=logits.device)
     keep = min(block_topk, width)
     step = max(1, CHUNK_ELEMENTS // width)
-    threshold = os.environ.get("GLEIPNIR_CANONICAL_TOPK", "sort") == "threshold"
+    mode = os.environ.get("GLEIPNIR_CANONICAL_TOPK", "sort")
+    # "stock": vLLM's own prefill top-k picks a valid set, then ties at its
+    # k-th score are settled canonically (the k-th score is the same for every
+    # valid top-k). Falls back to the sort where the stock kernel cannot run.
+    stock = mode == "stock" and stock_prefill_topk(
+        logits, visible_blocks, block_topk, block_indices
+    )
     for start in range(0, rows, step):
         part = slice(start, start + step)
         hidden = columns >= visible_blocks[part, None]
         scores = logits[part].masked_fill(hidden, float("-inf"))
-        if threshold:
-            threshold_select(scores, hidden, keep, block_indices[part], columns)
+        if stock or mode == "threshold":
+            kth = stock_kth(logits[part], block_indices[part], keep) if stock else None
+            threshold_select(scores, hidden, keep, block_indices[part], columns, kth)
             continue
         order = torch.sort(scores, dim=1, descending=True, stable=True).indices
         chosen = order[:, :keep]
@@ -62,16 +69,54 @@ def canonical_topk(
     record_last_row(logits, visible_blocks, block_indices, keep)
 
 
-def threshold_select(
-    scores: Any, hidden: Any, keep: int, out: Any, columns: Any
-) -> None:
-    """The stable sort's selection without sorting (``GLEIPNIR_CANONICAL_TOPK=
-    threshold``): every visible score above the k-th largest, then ties at the
-    k-th largest in index order, written ascending with ``-1`` padding.
-    ``scores`` has hidden columns at -inf; scores must not be NaN."""
+def stock_prefill_topk(
+    logits: Any, visible_blocks: Any, block_topk: int, block_indices: Any
+) -> bool:
+    """Run the pinned vLLM's gvr_2 prefill top-k into ``block_indices`` if it
+    applies (as ``_topk`` would choose it); False otherwise."""
+    try:
+        from vllm.models.qwen4_exp.nvidia.ops import qsa_indexer as stock
+    except ImportError:
+        return False
+    rows, width = logits.shape
+    starts = getattr(stock, "_gvr2_prefill_zero_starts", None)
+    if (
+        width < block_topk
+        or starts is None
+        or starts.numel() < rows
+        or not stock.use_gvr2_topk("auto", block_topk, width)
+    ):
+        return False
+    stock._gvr2_topk(logits, visible_blocks, block_topk, block_indices, True)
+    return True
+
+
+def stock_kth(logits: Any, chosen: Any, keep: int) -> Any:
+    """(rows, 1) k-th largest visible score from any valid top-k ``chosen``
+    (-1 padded); -inf where fewer than ``keep`` blocks are visible, so that
+    every visible block is kept."""
     import torch
 
-    kth = torch.topk(scores, keep, dim=1).values[:, -1:]
+    index = chosen[:, :keep].long()
+    valid = index >= 0
+    values = logits.gather(1, index.clamp(min=0)).float()
+    kth = values.masked_fill(~valid, float("inf")).min(1, keepdim=True).values
+    full = valid.sum(1, keepdim=True) == keep
+    return torch.where(full, kth, torch.full_like(kth, float("-inf")))
+
+
+def threshold_select(
+    scores: Any, hidden: Any, keep: int, out: Any, columns: Any, kth: Any = None
+) -> None:
+    """The stable sort's selection without sorting (``GLEIPNIR_CANONICAL_TOPK=
+    threshold``, or ``stock`` with ``kth`` from the stock kernel): every
+    visible score above the k-th largest, then ties at the k-th largest in
+    index order, written ascending with ``-1`` padding. ``scores`` has hidden
+    columns at -inf; scores must not be NaN."""
+    import torch
+
+    if kth is None:
+        kth = torch.topk(scores, keep, dim=1).values[:, -1:]
     above = scores > kth
     tied = (scores == kth) & ~hidden
     need = keep - above.sum(1, keepdim=True, dtype=torch.int32)

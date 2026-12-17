@@ -2,7 +2,8 @@
 
 For one prefill chunk of ``rows`` query tokens ending at each context length,
 with causal visibility (row i sees ``(start + i + 1) // 4`` blocks), times the
-stable sort and the threshold form and checks they choose the same blocks.
+stable sort, the threshold form and the stock kernel with the tie fix-up, and
+checks they choose the same blocks.
 
     python -m experiments.evaluation.qwen4_ood.bench_topk --output FILE
 """
@@ -20,6 +21,8 @@ BLOCK_TOPK = 512  # token budget 2048 / compress ratio 4
 COMPRESS = 4
 ROWS = 32_768  # max_num_batched_tokens of the scoring engine
 CONTEXTS = (8_192, 32_768, 65_536, 131_072, 196_608)
+# "stock" needs the pinned vLLM's gvr_2 top-k (SM100 family).
+IMPLS = ("sort", "threshold", "stock")
 
 
 def case(context: int, rows: int, repeats: int) -> dict:
@@ -37,7 +40,7 @@ def case(context: int, rows: int, repeats: int) -> dict:
     )
     result: dict = {"context": context, "rows": rows, "width": width}
     outs = {}
-    for impl in ("sort", "threshold"):
+    for impl in IMPLS:
         os.environ["GLEIPNIR_CANONICAL_TOPK"] = impl
         out = torch.empty(rows, BLOCK_TOPK, dtype=torch.int32, device="cuda")
         canon.canonical_topk(logits, visible, BLOCK_TOPK, out)  # warm-up
@@ -50,8 +53,9 @@ def case(context: int, rows: int, repeats: int) -> dict:
         torch.cuda.synchronize()
         result[f"{impl}_ms"] = begin.elapsed_time(end) / repeats
         outs[impl] = out.clone()
-    result["identical"] = bool(torch.equal(outs["sort"], outs["threshold"]))
-    result["speedup"] = result["sort_ms"] / result["threshold_ms"]
+    for impl in IMPLS[1:]:
+        result[f"{impl}_identical"] = bool(torch.equal(outs["sort"], outs[impl]))
+        result[f"{impl}_speedup"] = result["sort_ms"] / result[f"{impl}_ms"]
     return result
 
 
@@ -61,7 +65,9 @@ def main() -> None:
     parser.add_argument("--repeats", type=int, default=5)
     args = parser.parse_args()
     import torch
+    from vllm.models.qwen4_exp.nvidia.ops import qsa_indexer
 
+    qsa_indexer.init_gvr2(ROWS)
     results = [case(c, ROWS, args.repeats) for c in CONTEXTS]
     report = {
         "gpu": torch.cuda.get_device_name(0),

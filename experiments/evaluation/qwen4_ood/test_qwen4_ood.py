@@ -356,3 +356,42 @@ def test_threshold_topk_equals_the_stable_sort(monkeypatch, seed):
         canon.canonical_topk(logits.clone(), visible, topk, out)
         results[impl] = out
     assert torch.equal(results["sort"], results["threshold"])
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_stock_tie_fixup_equals_the_stable_sort(monkeypatch, seed):
+    """Any valid top-k (ties broken arbitrarily, any order) becomes the sort's
+    canonical answer once its k-th score settles the ties."""
+    import torch
+
+    from experiments.evaluation.qwen4_ood import canonical_topk as canon
+
+    generator = torch.Generator().manual_seed(seed)
+    rows, width, topk = 29, 256, 48
+    logits = torch.randint(0, 5, (rows, width), generator=generator).float()
+    logits[:, ::5] = torch.randn(rows, (width + 4) // 5, generator=generator)
+    visible = torch.randint(0, width + 1, (rows,), generator=generator)
+    visible[:3] = torch.tensor([0, 7, width])
+
+    def fake_stock(logits, visible_blocks, block_topk, block_indices):
+        # Random tie-break key: still a valid top-k, in shuffled order.
+        noise = torch.rand(logits.shape, generator=generator) * 1e-3
+        keyed = (logits + noise).masked_fill(
+            torch.arange(width) >= visible_blocks[:, None], float("-inf")
+        )
+        top = torch.topk(keyed, block_topk, dim=1)
+        index = top.indices.masked_fill(top.values == float("-inf"), -1)
+        order = torch.randperm(block_topk, generator=generator)
+        block_indices.fill_(-1)
+        block_indices[:, :block_topk] = index[:, order].to(block_indices.dtype)
+        return True
+
+    results = {}
+    for impl in ("sort", "stock"):
+        monkeypatch.setenv("GLEIPNIR_CANONICAL_TOPK", impl)
+        monkeypatch.setattr(canon, "stock_prefill_topk", fake_stock)
+        monkeypatch.setattr(canon, "CHUNK_ELEMENTS", 4 * width)
+        out = torch.zeros(rows, topk + 2, dtype=torch.int32)
+        canon.canonical_topk(logits.clone(), visible, topk, out)
+        results[impl] = out
+    assert torch.equal(results["sort"], results["stock"])
