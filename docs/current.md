@@ -9,8 +9,7 @@ inventory: check the provider before assuming a machine or volume exists.
 
 ## Project status
 
-- **Paused (user, 2026-12-17).** The Bluedot funding proposal was rejected
-  and work will likely stop here. Gleipnir 2 35B is not released. No Runpod
+- **Paused (user, 2026-12-17).** Work will likely stop here. Gleipnir 2 35B is not released. No Runpod
   Pod or Lambda instance is running; the Lambda filesystems `gleipnir-h100`
   and `gleipnir-h100-south3` still exist and bill (`scripts/lambda_cloud.py filesystems`).
 - **Gleipnir 2 35B as it stands:**
