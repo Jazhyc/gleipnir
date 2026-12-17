@@ -1,3 +1,5 @@
+# Historical (2026-12-13): the bring-up's environment, kept as its record. New
+# work uses the lock's `train` group (./setup_dev.sh train).
 # CPU environment for the Qwen 4 training bring-up (Python 3.12). Separate from
 # uv.lock, which pins Transformers 5.14.1 and PEFT 0.19.1 for the frozen
 # Qwen3.5/3.8 recipes; Qwen 4 needs Transformers >= 5.26 and PEFT >= 0.22.

@@ -33,6 +33,8 @@ from contextvars import ContextVar
 from importlib.metadata import version
 from typing import Any
 
+from gleipnir.training.backends import qwen4_memory, qwen4_speed
+
 TEXT_MODEL_TYPES = frozenset({"qwen4_moe_text"})
 # The checkpoint says "full_attention"; Transformers renames it on load.
 ATTENTION_LAYER_TYPES = frozenset({"full_attention", "indexed_attention"})
@@ -42,8 +44,17 @@ PACKING_RECIPES = frozenset({DEFAULT_PACKING_RECIPE, PACKING_RECIPE})
 MINIMUM_VERSIONS = {"transformers": "5.26.0", "peft": "0.22.0"}
 EXPERTS_IMPLEMENTATIONS = frozenset({"eager", "grouped_mm"})
 GATED_DELTA_BACKENDS = frozenset({"fla", "flashqla"})
-QSA_ATTENTION_BACKENDS = frozenset({"sdpa", "tilelang_qsa"})
-EXPERT_LORA_APPLICATIONS = frozenset({"weight_delta", "activations"})
+QSA_ATTENTION_BACKENDS = frozenset(
+    {"sdpa", "tilelang_qsa", "flex_tilelang", "fa4", "fa4_qblock"}
+)
+# ``fa4_qblock``: QSA calls over longer sequences (in the packed recipe, packs
+# above the 16,384-token packing limit hold one row) run on the query-blocked
+# kernel (gleipnir.kernels.qsa_qblock), shorter ones on FA4.
+QBLOCK_MIN_TOKENS = 16385
+EXPERT_LORA_APPLICATIONS = frozenset(
+    {"weight_delta", "activations", "fused_activations", "fused_concat"}
+)
+ACTIVATION_EXPERT_LORA = frozenset({"activations", "fused_activations", "fused_concat"})
 EXPERT_PARAMETERS = ("gate_up_proj", "down_proj")
 # cuDNN 9.24's masked SDPA backward returns NaN at head dim 256 below about 124
 # tokens (measured on B200; is_causal and head dim 128 are unaffected).
@@ -131,7 +142,6 @@ def _failures(student: Mapping[str, Any]) -> list[str]:
             training.get("selective_torch_compile_canary_tokens", 0),
             0,
         ),
-        "training.last_layer_trim": (training.get("last_layer_trim", False), False),
         "training.eager_attention_interface": (
             training.get("eager_attention_interface", False),
             False,
@@ -195,10 +205,12 @@ def _failures(student: Mapping[str, Any]) -> list[str]:
     application = expert_lora_application(training)
     if application not in EXPERT_LORA_APPLICATIONS:
         failures.append(f"training.expert_lora_application={application!r}")
-    elif application == "activations" and implementation != "grouped_mm":
+    elif application in ACTIVATION_EXPERT_LORA and implementation != "grouped_mm":
         failures.append(
-            "training.expert_lora_application='activations' needs grouped_mm"
+            f"training.expert_lora_application={application!r} needs grouped_mm"
         )
+    failures.extend(qwen4_speed.failures(training))
+    failures.extend(qwen4_memory.failures(training))
     if student.get("tokenizer_loader") != "qwen4_reference":
         failures.append("tokenizer_loader (needs 'qwen4_reference')")
     targets = [str(name) for name in lora.get("target_modules", [])]
@@ -250,6 +262,15 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
     masked calls shorter than :data:`CUDNN_SHORT_MASKED_TOKENS` past cuDNN.
     ``tilelang_qsa`` skips the mask and gathers only the selected keys; it
     accepts only BF16 CUDA inputs, so it never falls back to ART's reference.
+    ``flex_tilelang`` runs each call on FlexAttention over a block-sparse
+    selection mask or on that TileLang kernel, whichever a measured cost model
+    says is faster (:func:`gleipnir.kernels.flex_qsa.hybrid_qsa`). ``fa4``
+    runs every call on FlashAttention 4 with a bit-packed selection mask
+    (:func:`gleipnir.kernels.fa4_qsa.fa4_qsa`); each layer's mask is built once
+    per step and reused by the checkpoint recompute and the backward.
+    ``fa4_qblock`` runs calls of at least :data:`QBLOCK_MIN_TOKENS` keys on the
+    query-blocked kernel (:func:`gleipnir.kernels.qsa_qblock.qblock_qsa`,
+    1.5-1.9x FA4 on 20-29K-token rows) and the rest on FA4.
     Calls without QSA indices go to the original interface either way.
     """
     import torch
@@ -275,6 +296,87 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
                     )
             return original(attention, query, key, value, attention_mask, **kwargs)
 
+    elif backend in ("fa4", "fa4_qblock"):
+        from importlib.metadata import version
+
+        from gleipnir.kernels import fa4_qsa, qsa_qblock
+
+        receipt["kernel"] = {
+            "package": "flash-attn-4",
+            "version": version("flash-attn-4"),
+            "mask": "bit-packed selection, vectorized forward",
+        }
+        receipt["stats"] = fa4_stats = {"calls": 0, "masks_built": 0, "qblock_calls": 0}
+        if backend == "fa4_qblock":
+            receipt["qblock_min_tokens"] = QBLOCK_MIN_TOKENS
+        prepared: dict[int, Any] = {}
+
+        def interface(attention, query, key, value, attention_mask, **kwargs):
+            indices = kwargs.get("indices")
+            if indices is None:
+                return original(attention, query, key, value, attention_mask, **kwargs)
+            if attention_mask is not None or kwargs.get("dropout", 0.0):
+                raise ValueError("FA4 QSA takes indices only, without dropout")
+            if not (query.is_cuda and query.dtype is torch.bfloat16):
+                raise ValueError(f"FA4 QSA needs BF16 CUDA inputs, got {query.dtype}")
+            fa4_stats["calls"] += 1
+            if "warm_up_s" not in fa4_stats:
+                # Load FA4's configurations for every pack length before training
+                # (the first call is in the startup checks); see fa4_qsa.warm_up.
+                lengths = tuple(
+                    n
+                    for n in fa4_qsa.WARM_UP_LENGTHS
+                    if backend == "fa4" or n < QBLOCK_MIN_TOKENS
+                )
+                fa4_stats["warm_up_s"] = round(
+                    fa4_qsa.warm_up(
+                        query.shape[1],
+                        key.shape[1],
+                        query.shape[-1],
+                        indices.shape[-1],
+                        lengths=lengths,
+                        device=query.device,
+                    ),
+                    2,
+                )
+            if backend == "fa4_qblock" and key.shape[-2] >= QBLOCK_MIN_TOKENS:
+                fa4_stats["qblock_calls"] += 1
+                output = qsa_qblock.qblock_qsa(
+                    query.transpose(1, 2),
+                    key.transpose(1, 2),
+                    value.transpose(1, 2),
+                    indices,
+                    kwargs["scaling"],
+                )
+                return output, None
+            cached = prepared.get(id(indices))
+            if cached is None or cached[0] is not indices:
+                major = torch.cuda.get_device_capability(query.device)[0]
+                # The checkpoint recompute gets the same indices tensor back
+                # from the route replay; one entry per QSA layer of the pack.
+                while len(prepared) >= 10:
+                    prepared.pop(next(iter(prepared)))
+                cached = (indices, fa4_qsa.prepare(indices, key.shape[-2], major))
+                prepared[id(indices)] = cached
+                fa4_stats["masks_built"] += 1
+            output = fa4_qsa.fa4_qsa(
+                query.transpose(1, 2),
+                key.transpose(1, 2),
+                value.transpose(1, 2),
+                indices,
+                kwargs["scaling"],
+                prepared=cached[1],
+            )
+            return output, None
+
+        def build_attention_mask_from_topk(
+            config, topk_indices, query_states, kv_length
+        ):
+            return None
+
+        build_attention_mask_from_topk.__wrapped__ = original_mask
+        module.build_attention_mask_from_topk = build_attention_mask_from_topk
+
     else:
         from gleipnir.kernels import tilelang_qsa
 
@@ -282,6 +384,16 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
             # ART falls back to its gather reference without TileLang.
             raise RuntimeError("TileLang QSA needs an importable TileLang")
         receipt["kernel"] = tilelang_qsa.PROVENANCE
+        hybrid = backend == "flex_tilelang"
+        if hybrid:
+            from gleipnir.kernels import flex_qsa
+
+            receipt["stats"] = stats = {}
+            receipt["cost_model_us"] = {
+                "flex_per_tile": flex_qsa.FLEX_US_PER_TILE,
+                "tilelang_per_query": flex_qsa.TILELANG_US_PER_QUERY,
+            }
+            masks: dict[int, Any] = {}
 
         def interface(attention, query, key, value, attention_mask, **kwargs):
             indices = kwargs.get("indices")
@@ -293,6 +405,18 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
                 raise ValueError(
                     f"TileLang QSA needs BF16 CUDA inputs, got {query.dtype}"
                 )
+            if hybrid:
+                output = flex_qsa.hybrid_qsa(
+                    query,
+                    key,
+                    value,
+                    indices,
+                    kwargs["scaling"],
+                    stats=stats,
+                    sparse_fn=tilelang_qsa.qsa_sparse_gqa,
+                    cache=masks,
+                )
+                return output, None
             output = tilelang_qsa.qsa_sparse_gqa(
                 query.transpose(1, 2).contiguous(),
                 key.transpose(1, 2).contiguous(),
@@ -317,6 +441,10 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
     finally:
         ALL_ATTENTION_FUNCTIONS.register("sdpa", original)
         module.build_attention_mask_from_topk = original_mask
+        if backend == "flex_tilelang":
+            masks.clear()
+        if backend in ("fa4", "fa4_qblock"):
+            prepared.clear()
 
 
 @contextmanager
@@ -364,6 +492,7 @@ def packing_runtime(student: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         with (
             deterministic_qsa_selection() as selection,
             qsa_attention(qsa_attention_backend(student["training"])) as attention,
+            qwen4_speed.speed_options(student["training"]) as speed,
         ):
             yield {
                 "enabled": True,
@@ -372,6 +501,7 @@ def packing_runtime(student: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
                 "bf16_matmul": bf16_matmul,
                 "full_attention": attention,
                 "qsa_selection": selection,
+                "speed_options": speed,
                 "convolution": "seq_idx",
                 "recurrent_state": "cu_seq_lens",
                 "positions": "reset_per_example",
@@ -390,6 +520,18 @@ def packing_runtime(student: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
 
 
 _CURRENT_GDN: ContextVar[Any] = ContextVar("gleipnir_qwen4_gdn", default=None)
+# A kernel that replaces FLA in every FLA slot while set (speed options). A
+# plain global, not a context variable: the checkpoint recompute runs on
+# autograd's device thread.
+_GDN_OVERRIDE: list[Any] = [None]
+
+
+def set_gated_delta_override(kernel: Any) -> Any:
+    """Route FLA-bound GDN slots to ``kernel`` (None restores); returns the
+    previous override."""
+    previous = _GDN_OVERRIDE[0]
+    _GDN_OVERRIDE[0] = kernel
+    return previous
 
 
 def hub_kernel_closure(installed: Any) -> dict[str, Any]:
@@ -437,6 +579,10 @@ def bound_kernel_modules() -> dict[str, str]:
 def _default_gated_delta_kernel(original: Any) -> Any:
     """Pinned FLA on GPU (what Transformers itself dispatches to), else the
     module's own function (CPU checks)."""
+    import torch
+
+    if not torch.cuda.is_available():
+        return original
     try:
         from fla.ops.gated_delta_rule import chunk_gated_delta_rule
     except ImportError:
@@ -477,7 +623,11 @@ def expose_gated_delta_kernels(model: Any) -> int:
             )
             if unknown:
                 raise TypeError(f"unexpected Qwen 4 GDN kernel options: {unknown}")
-            return layer.chunk_gated_delta_rule(
+            kernel = layer.chunk_gated_delta_rule
+            override = _GDN_OVERRIDE[0]
+            if override is not None and kernel.__module__.startswith("fla.ops."):
+                kernel = override
+            return kernel(
                 query,
                 key,
                 value,
@@ -499,12 +649,16 @@ def expose_gated_delta_kernels(model: Any) -> int:
     for layer in layers:
         if getattr(layer, "_gleipnir_gdn_slot", False):
             continue
-        forward = layer.forward
+        # An instance-level forward is kept; otherwise the class's is looked up
+        # per call, so a later replacement of the class forward still applies.
+        instance = layer.__dict__.get("forward")
 
-        def scoped_forward(*args, _layer=layer, _forward=forward, **kwargs):
+        def scoped_forward(*args, _layer=layer, _instance=instance, **kwargs):
             token = _CURRENT_GDN.set(_layer)
             try:
-                return _forward(*args, **kwargs)
+                if _instance is not None:
+                    return _instance(*args, **kwargs)
+                return type(_layer).forward(_layer, *args, **kwargs)
             finally:
                 _CURRENT_GDN.reset(token)
 
@@ -623,7 +777,8 @@ def configure_loaded_model(model: Any, training: Mapping[str, Any]) -> dict[str,
 
 
 def _expert_lora_factors(wrapper: Any, dtype: Any) -> tuple[Any, Any, float] | None:
-    """``(A [E, in, r], B [E, r, out], scaling)`` of a ParamWrapper's adapter.
+    """``(A [E, in, r], B [E, r, out], scaling)`` of a ParamWrapper's adapter;
+    ``dtype=None`` returns views of the parameters (no copy).
 
     PEFT stores ``lora_A`` rows expert-major (``expert * r + rank``) and
     ``lora_B`` columns rank-major (``rank * E + expert``); see
@@ -640,6 +795,8 @@ def _expert_lora_factors(wrapper: Any, dtype: Any) -> tuple[Any, Any, float] | N
     weight_b = wrapper.lora_B[adapter].weight
     factor_a = weight_a.reshape(experts, -1, weight_a.shape[-1]).transpose(-2, -1)
     factor_b = weight_b.reshape(weight_b.shape[0], -1, experts).permute(2, 1, 0)
+    if dtype is None:
+        return factor_a, factor_b, float(wrapper.scaling[adapter])
     return (
         factor_a.to(dtype),
         factor_b.to(dtype).contiguous(),
@@ -698,11 +855,18 @@ def lora_grouped_mm_experts_forward(
     return output.to(hidden_states.dtype)
 
 
-def install_activation_expert_lora(model: Any) -> int:
+def install_activation_expert_lora(
+    model: Any, *, fused: bool = False, concat: bool = False
+) -> int:
     """Route each PEFT-wrapped expert block through the activation-side forward.
 
     The PEFT parameters, initialization and saved adapter stay unchanged; only
-    the forward of the outermost ``ParamWrapper`` is replaced.
+    the forward of the outermost ``ParamWrapper`` is replaced. ``fused`` runs
+    :func:`gleipnir.kernels.qwen4_experts.experts_forward` (one autograd
+    function, no weight gradient for the frozen experts) instead of
+    :func:`lora_grouped_mm_experts_forward`; ``concat`` runs
+    :func:`gleipnir.kernels.qwen4_experts.experts_forward_concat`, which keeps
+    the frozen expert weights in buffers that also hold the LoRA factors.
     """
     from peft.tuners.lora.layer import ParamWrapper
     from transformers.models.qwen4_moe import modeling_qwen4_moe as module
@@ -743,14 +907,28 @@ def install_activation_expert_lora(model: Any) -> int:
         ):
             if any(wrapper.merged for wrapper in _by_name.values()):
                 raise ValueError("activation expert LoRA does not run merged adapters")
-            dtype = _experts.gate_up_proj.dtype
+            # The concatenated path keys its buffers on the parameters: views.
+            dtype = None if concat else _experts.gate_up_proj.dtype
+            gate_up = _expert_lora_factors(_by_name["gate_up_proj"], dtype)
+            down = _expert_lora_factors(_by_name["down_proj"], dtype)
+            if (fused or concat) and gate_up is not None and down is not None:
+                from gleipnir.kernels import qwen4_experts
+
+                if concat:
+                    return qwen4_experts.experts_forward_concat(
+                        _experts,
+                        gate_up,
+                        down,
+                        hidden_states,
+                        top_k_index,
+                        top_k_weights,
+                        lean=getattr(_experts, "_gleipnir_lean", False),
+                    )
+                return qwen4_experts.experts_forward(
+                    _experts, gate_up, down, hidden_states, top_k_index, top_k_weights
+                )
             return lora_grouped_mm_experts_forward(
-                _experts,
-                _expert_lora_factors(_by_name["gate_up_proj"], dtype),
-                _expert_lora_factors(_by_name["down_proj"], dtype),
-                hidden_states,
-                top_k_index,
-                top_k_weights,
+                _experts, gate_up, down, hidden_states, top_k_index, top_k_weights
             )
 
         outer.forward = forward
@@ -763,8 +941,23 @@ def configure_adapted_model(model: Any, training: Mapping[str, Any]) -> dict[str
     """Apply the selected expert LoRA forward once PEFT has wrapped the model."""
     application = expert_lora_application(training)
     receipt: dict[str, Any] = {"application": application}
-    if application == "activations":
-        receipt["expert_blocks"] = install_activation_expert_lora(model)
+    if application in ACTIVATION_EXPERT_LORA:
+        receipt["expert_blocks"] = install_activation_expert_lora(
+            model,
+            fused=application == "fused_activations",
+            concat=application == "fused_concat",
+        )
         if receipt["expert_blocks"] == 0:
             raise ValueError("activation expert LoRA found no adapted expert blocks")
+    if qwen4_speed.dense_lora(training) == "grouped":
+        from gleipnir.kernels import lora_linear
+
+        receipt["projection_groups"] = lora_linear.install_projection_groups(model)
+    if qwen4_memory.ngram_table(training) == "host":
+        receipt["host_ngram_tables"] = qwen4_memory.install_host_ngram_table(model)
+    if (options := qwen4_memory.stored_layers(training)) is not None:
+        receipt["stored_layers"] = {
+            "options": options,
+            "stats": qwen4_memory.install_stored_layer_planner(model, options),
+        }
     return receipt

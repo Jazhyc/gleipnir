@@ -1,0 +1,465 @@
+"""Apply or revert the latency patches to the pinned vLLM (0.35.0rc1.dev879).
+
+Each patch edits one installed file whose stock SHA-256 is audited, keeps a
+``.stock`` copy beside it, and inserts a call into
+``experiments.serving.qwen4_latency.kernels`` (so the repository must be on
+``PYTHONPATH``, as for the canonical block selection).
+
+    python -m experiments.serving.qwen4_latency.patches apply [NAME ...]
+    python -m experiments.serving.qwen4_latency.patches revert [NAME ...]
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import sys
+from pathlib import Path
+
+PATCHES = {
+    # The gated norm's input guard copied the strided gate every GDN layer.
+    "gated_norm_strided_gate": {
+        "file": "model_executor/layers/layernorm.py",
+        "stock_sha256": "4665111402aa69bb0cf1152ab6b4c2225d985c62a3f72316c0fc4d67e2ad7154",  # noqa: E501
+        "anchor": (
+            "    from vllm.third_party.flash_linear_attention.ops.layernorm_guard import (\n"  # noqa: E501
+            "        rmsnorm_fn,\n"
+            "    )\n"
+            "\n"
+            "    return rmsnorm_fn(\n"
+        ),
+        "insert_before": (
+            "    from experiments.serving.qwen4_latency.kernels import gated_norm_grouped\n"  # noqa: E501
+            "\n"
+            "    done = gated_norm_grouped(\n"
+            "        x, z, weight, eps, group_size, norm_before_gate, activation\n"
+            "    )\n"
+            "    if done is not None:\n"
+            "        return done\n"
+        ),
+    },
+}
+
+# vLLM calls FlashInfer's CuTe DSL NVFP4 MoE with its default atomic fused
+# finalize, so repeated scores differ; ask for the deterministic two-stage one.
+PATCHES["cutedsl_deterministic_finalize"] = {
+    "file": "model_executor/layers/fused_moe/experts/flashinfer_cutedsl_moe.py",
+    "stock_sha256": "1099280e510b4eaff067c95a151ca0d7d071aaa64194cea47d0293e8069dc520",  # noqa: E501
+    "anchor": "            moe_output=output,\n",
+    "replace": (
+        "            moe_output=output,\n            use_fused_finalize=False,\n"
+    ),
+}
+
+# FlashInfer QSA prefill groups GROUP_SIZE query rows per route; vLLM tuned 8
+# on another model. Grouping changes accumulation order, so not bit-exact.
+for _group in (4, 16):
+    PATCHES[f"qsa_group_{_group}"] = {
+        "file": "models/qwen4_exp/nvidia/ops/qsa_flashinfer.py",
+        "stock_sha256": "2eaf1b04870b9b6283b40617e9b23b7904968cb48839bf4bfdb1ab778baf15e1",  # noqa: E501
+        "anchor": "GROUP_SIZE = 8\n",
+        "replace": f"GROUP_SIZE = {_group}\n",
+    }
+
+# vLLM runs FlashInfer's context-parallel GDN prefill from 8,192 tokens; on a
+# B300 it costs less per token than the chunked path well below that.
+for _tokens in (2048, 4096):
+    PATCHES[f"gdn_cp_from_{_tokens}"] = {
+        "file": "model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py",
+        "stock_sha256": "59eb5bc9e66507cc7495844eeb2ebfce4a08da119545c2d6ed3e54adc2b6b55f",  # noqa: E501
+        "anchor": "_FI_GDN_PREFILL_CP_MIN_TOKENS = 8192\n",
+        "replace": f"_FI_GDN_PREFILL_CP_MIN_TOKENS = {_tokens}\n",
+    }
+
+# The monitor reads one token's logits: after the final layer's attention
+# (which still writes every token's K/V), run its MoE block, hyper-connections
+# and the final mixer only on each request's last token. Rows come from the
+# fixed-size, last-value-padded PLE query_start_loc buffer, so shapes stay
+# static under CUDA graphs; padded slots repeat a real row.
+_TRIM_SIGNATURE = (
+    "        ngram_context: torch.Tensor | None,\n"
+    "    ) -> tuple[torch.Tensor, BlockOutput, torch.Tensor]:"
+)
+_TRIM_COMBINE = (
+    "        hidden_states, block_input, injection = mlp_hc.combine_and_mix(\n"
+    "            hidden_states, attn_out, injection\n"
+    "        )"
+)
+_TRIM_START = "        last_layer = None\n        if self.start_layer < self.end_layer:"
+_TRIM_CALL = (
+    "                ngram_context=ngram_context,\n"
+    "            )\n"
+    "            if deepstack_input_embeds is not None and layer_idx < len("
+)
+_TRIM_END = (
+    "        if self._mtp_hidden_buffer is not None:\n"
+    "            # Capture the pre-final-mixer"
+)
+PATCHES["trim_last_layer"] = {
+    "file": "models/qwen4_exp/nvidia/model.py",
+    "stock_sha256": "0696300d1293c54bd8842e6a49577c30ddc3370fba0d3082c670c08f75853353",  # noqa: E501
+    "edits": [
+        (
+            _TRIM_SIGNATURE,
+            "        ngram_context: torch.Tensor | None,\n"
+            "        trim_rows: torch.Tensor | None = None,\n"
+            "    ) -> tuple[torch.Tensor, BlockOutput, torch.Tensor]:",
+        ),
+        (
+            _TRIM_COMBINE,
+            "        if trim_rows is not None:\n"
+            "            hidden_states = hidden_states[trim_rows]\n"
+            "            attn_out = attn_out[trim_rows]\n"
+            "            if injection is not None:\n"
+            "                injection = injection[trim_rows]\n" + _TRIM_COMBINE,
+        ),
+        (
+            _TRIM_START,
+            "        trim_rows = None\n"
+            "        if (\n"
+            "            query_start_loc is not None\n"
+            "            and get_pp_group().is_last_rank\n"
+            "            and not self.use_hc_sequence_parallel\n"
+            "            and self._mtp_hidden_buffer is None\n"
+            "            and deepstack_input_embeds is None\n"
+            "        ):\n"
+            "            trim_rows = (query_start_loc[1:].long() - 1).clamp(\n"
+            "                0, full_num_tokens - 1\n"
+            "            )\n" + _TRIM_START,
+        ),
+        (
+            _TRIM_CALL,
+            "                ngram_context=ngram_context,\n"
+            "                trim_rows=trim_rows if layer_idx + 1 == self.end_layer else None,\n"  # noqa: E501
+            "            )\n"
+            "            if deepstack_input_embeds is not None and layer_idx < len(",
+        ),
+        (
+            _TRIM_END,
+            "        if trim_rows is not None:\n"
+            "            full = sample_hidden_states.new_zeros(\n"
+            "                full_num_tokens, sample_hidden_states.shape[-1]\n"
+            "            )\n"
+            "            full[trim_rows] = sample_hidden_states\n"
+            "            sample_hidden_states = full\n" + _TRIM_END,
+        ),
+    ],
+}
+
+# The final layer's attention, too: the indexer still writes every token's
+# K/V and selects blocks for every row, but only each request's last token
+# attends and goes through the output projection.
+_ATTN_CALL = (
+    "            attn_out = self.self_attn(\n"
+    "                hidden_states=block_input,\n"
+    "                positions=positions,\n"
+    "            )"
+)
+_TRIM_ROWS_OLD = "            attn_out = attn_out[trim_rows]\n"
+PATCHES["trim_last_layer_attn"] = {
+    "file": PATCHES["trim_last_layer"]["file"],
+    "stock_sha256": PATCHES["trim_last_layer"]["stock_sha256"],
+    "edits": [
+        (
+            anchor,
+            replacement.replace(
+                _TRIM_ROWS_OLD,
+                '            if self.layer_type != "indexed_attention":\n'
+                "                attn_out = attn_out[trim_rows]\n",
+            ),
+        )
+        for anchor, replacement in PATCHES["trim_last_layer"]["edits"]
+    ]
+    + [
+        (
+            _ATTN_CALL,
+            "            attn_out = self.self_attn(\n"
+            "                hidden_states=block_input,\n"
+            "                positions=positions,\n"
+            "                trim_rows=trim_rows,\n"
+            "            )",
+        )
+    ],
+}
+_QSA_RUN_SIGNATURE = (
+    "        output_gate: torch.Tensor | None,\n"
+    "        qkv: torch.Tensor,\n"
+    "    ) -> None:"
+)
+_QSA_IMPL_CALL = (
+    "        assert query is not None and output_gate is not None\n"
+    "        self.impl.forward("
+)
+_QSA_FORWARD = (
+    "        positions: torch.Tensor,\n"
+    "        hidden_states: torch.Tensor,\n"
+    "    ) -> torch.Tensor:\n"
+    "        qkv, _ = self.qkv_proj(hidden_states)"
+)
+_QSA_OUTPUT = (
+    "            gate,\n"
+    "            qkv,\n"
+    "        )\n"
+    "        flat_output = attn_output.view(num_tokens, -1)"
+)
+PATCHES["trim_qsa_rows"] = {
+    "file": "models/qwen4_exp/nvidia/qsa.py",
+    "stock_sha256": "d0514c69514a326ab3a572275966f9abf14976e70092c1880ad4e170627b940a",  # noqa: E501
+    "edits": [
+        (
+            _QSA_RUN_SIGNATURE,
+            "        output_gate: torch.Tensor | None,\n"
+            "        qkv: torch.Tensor,\n"
+            "        trim_rows: torch.Tensor | None = None,\n"
+            "    ) -> None:",
+        ),
+        (
+            _QSA_IMPL_CALL,
+            "        if (\n"
+            "            trim_rows is not None\n"
+            "            and self.impl.is_nvfp4\n"
+            "            and self.index_group is None\n"
+            '            and getattr(main_metadata, "nvfp4_primts", None) is not None\n'  # noqa: E501
+            "            and not current_platform.has_device_capability(110)\n"
+            "        ):\n"
+            "            assert query is not None and output_gate is not None\n"
+            "            from experiments.serving.qwen4_latency.kernels import qsa_last_rows\n"  # noqa: E501
+            "\n"
+            "            qsa_last_rows(\n"
+            "                self, main_metadata, indexer_metadata, query, output_gate,\n"  # noqa: E501
+            "                selected, selected_positions, output, trim_rows,\n"
+            "            )\n"
+            "            return\n" + _QSA_IMPL_CALL,
+        ),
+        (
+            _QSA_FORWARD,
+            "        positions: torch.Tensor,\n"
+            "        hidden_states: torch.Tensor,\n"
+            "        trim_rows: torch.Tensor | None = None,\n"
+            "    ) -> torch.Tensor:\n"
+            "        qkv, _ = self.qkv_proj(hidden_states)",
+        ),
+        (
+            _QSA_OUTPUT,
+            "            gate,\n"
+            "            qkv,\n"
+            "            trim_rows,\n"
+            "        )\n"
+            "        if trim_rows is not None:\n"
+            "            attn_output = attn_output[trim_rows]\n"
+            "        flat_output = attn_output.reshape(attn_output.shape[0], -1)",
+        ),
+    ],
+}
+
+# FlashInfer's NVFP4 QSA kernel attends a group of G query tokens over the
+# union of their selected blocks; its policy (fitted on GB300 with base
+# Qwen 4 selections) picks G8 for our prefills. Force G16 where it picks G8,
+# in case the fine-tuned indexer's neighbours overlap more.
+PATCHES["qsa_nvfp4_g16"] = {
+    "file": "models/qwen4_exp/nvidia/ops/qsa_nvfp4.py",
+    "stock_sha256": "4f7071c0cd864767a8e20ce71c902d788987663ec6541bb4eaf4f851f26e7968",  # noqa: E501
+    "anchor": (
+        "    # Empty requests and padded rows do not have request-aligned query"
+        " groups.\n"
+    ),
+    "insert_before": "    if group == 8:\n        group = 16\n",
+}
+
+# QSA prefill of a single request on FA4 (training's kernel) up to
+# GLEIPNIR_QSA_FA4_MAX keys, on top of trim_qsa_rows (one patch per file).
+# The builder records the request's key length on the host.
+_QSA_BUILDER = (
+    "            seq_lens=cm.seq_lens[: cm.num_reqs],\n"
+    "        )\n"
+    "        if self.is_nvfp4 and cm.num_actual_tokens:"
+)
+_QSA_FA4_BRANCH = (
+    '        kv_len = getattr(main_metadata, "gleipnir_kv_len", 0)\n'
+    "        if (\n"
+    "            trim_rows is None\n"
+    "            and kv_len\n"
+    "            and self.impl.is_nvfp4\n"
+    "            and self.index_group is None\n"
+    "            and main_metadata.max_query_len > self._max_decode_query_len\n"
+    "        ):\n"
+    "            from experiments.serving.qwen4_latency import qsa_fa4\n"
+    "\n"
+    "            if kv_len <= qsa_fa4.max_kv():\n"
+    "                assert query is not None and output_gate is not None\n"
+    "                qsa_fa4.qsa_fa4_prefill(\n"
+    "                    self, main_metadata, query, output_gate, selected,\n"
+    "                    selected_positions, output, num_tokens, kv_len,\n"
+    "                )\n"
+    "                return\n"
+)
+PATCHES["trim_qsa_rows_fa4"] = {
+    "file": PATCHES["trim_qsa_rows"]["file"],
+    "stock_sha256": PATCHES["trim_qsa_rows"]["stock_sha256"],
+    "edits": [
+        (
+            anchor,
+            replacement.replace(_QSA_IMPL_CALL, _QSA_FA4_BRANCH + _QSA_IMPL_CALL)
+            if anchor == _QSA_IMPL_CALL
+            else replacement,
+        )
+        for anchor, replacement in PATCHES["trim_qsa_rows"]["edits"]
+    ]
+    + [
+        (
+            _QSA_BUILDER,
+            "            seq_lens=cm.seq_lens[: cm.num_reqs],\n"
+            "        )\n"
+            "        metadata.gleipnir_kv_len = (\n"
+            "            cm.max_seq_len if cm.num_reqs == 1 else 0\n"
+            "        )\n"
+            "        if self.is_nvfp4 and cm.num_actual_tokens:",
+        )
+    ],
+}
+
+# FP8 queries (unit scale, as vLLM's FP8-cache path) on the NVFP4 cache:
+# FlashInfer's sparse kernel then converts the NVFP4 K/V to FP8 (instead of
+# exact BF16) and runs QK and PV on FP8 tensor cores.
+PATCHES["qsa_fp8_query"] = {
+    "file": "models/qwen4_exp/nvidia/ops/qsa_prepare.py",
+    "stock_sha256": "a13ef933b5fd1ae8b0b19247b4c5cb5206ac4322b220ba2ff497546d9c00f863",  # noqa: E501
+    "anchor": (
+        "    main_q_dtype = torch.bfloat16 if main_nvfp4 else main_kv_cache.dtype\n"
+    ),
+    "replace": (
+        "    main_q_dtype = torch.float8_e4m3fn if main_nvfp4 else main_kv_cache.dtype\n"  # noqa: E501
+    ),
+}
+
+# GDN prefill on FlashInfer's cuDNN backend (cuDNN's fused SM100 linear
+# attention) wherever the call needs no state checkpoints and no separate
+# write rows, which that backend lacks; FlashInfer's own kernels otherwise.
+PATCHES["gdn_cudnn"] = {
+    "file": "model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py",
+    "stock_sha256": "59eb5bc9e66507cc7495844eeb2ebfce4a08da119545c2d6ed3e54adc2b6b55f",  # noqa: E501
+    "edits": [
+        (
+            "    result = chunk_gated_delta_rule_fi(\n",
+            "    gleipnir_cudnn = (\n"
+            "        state_checkpoints is None\n"
+            "        and output_state_indices is None\n"
+            "        and q.shape[0] >= 64\n"
+            "    )\n"
+            "    result = chunk_gated_delta_rule_fi(\n",
+        ),
+        (
+            "        use_cp=use_cp,\n"
+            "        state_indices=state_indices,\n"
+            '        backend="flashinfer",\n',
+            "        use_cp=False if gleipnir_cudnn else use_cp,\n"
+            "        state_indices=state_indices,\n"
+            '        backend="cudnn" if gleipnir_cudnn else "flashinfer",\n',
+        ),
+        (
+            # Take the route that reads and writes each sequence's own slot
+            # (zeroed when fresh) from 64 tokens, not 8,192: cuDNN supports
+            # it, not separate write rows; the cuDNN call itself runs non-CP.
+            "        use_cp = (\n"
+            "            attn_metadata.num_prefill_tokens >= _FI_GDN_PREFILL_CP_MIN_TOKENS\n",  # noqa: E501
+            "        use_cp = (\n            attn_metadata.num_prefill_tokens >= 64\n",
+        ),
+    ],
+}
+
+# Qwen 4's tokenizer is tiktoken behind a slow Transformers tokenizer, whose
+# __call__ (what vLLM's renderer uses) splits and maps tokens in Python: 7.1
+# ms per benchmark prompt against 1.4 ms for the same ids from tiktoken. Plain
+# text prompts go straight to the tokenizer's own tiktoken encoding, as its
+# encode() does, or to Gigatoken when GLEIPNIR_GIGATOKEN_JSON names the
+# checked tokenizer.json of gigatoken_json.py; anything else (offsets, pairs,
+# batches) keeps the slow path.
+PATCHES["qwen4_fast_tokenize"] = {
+    "file": "tokenizers/hf.py",
+    "stock_sha256": "ace67fc3e51f57519c886a759779ce238598e70eb1eaefec7bc14b876545649c",  # noqa: E501
+    "edits": [
+        (
+            "        def __reduce__(self):\n"
+            "            return get_cached_tokenizer, (tokenizer,)\n",
+            '        if hasattr(tokenizer, "_encode_text_piece"):\n'
+            "\n"
+            # GLEIPNIR_GIGATOKEN_JSON: Gigatoken on gigatoken_json.py's file.
+            '            _gleipnir_json = __import__("os").environ.get(\n'
+            '                "GLEIPNIR_GIGATOKEN_JSON"\n'
+            "            )\n"
+            "            _gleipnir_fast = (\n"
+            '                __import__("gigatoken").Tokenizer(_gleipnir_json)\n'
+            "                if _gleipnir_json\n"
+            "                else None\n"
+            "            )\n"
+            "\n"
+            "            def __call__(self, text=None, *args, **kwargs):\n"
+            "                plain = {\n"
+            '                    "truncation", "max_length", "add_special_tokens"\n'
+            "                }\n"
+            "                if args or set(kwargs) - plain or type(text) is not str:\n"
+            "                    return super().__call__(text, *args, **kwargs)\n"
+            "                from transformers import BatchEncoding\n"
+            "\n"
+            "                if self._gleipnir_fast is not None:\n"
+            "                    ids = self._gleipnir_fast.encode(text).tolist()\n"
+            "                else:\n"
+            "                    piece = self._encode_text_piece\n"
+            "                    ids = piece(text, allow_special=True)\n"
+            '                if kwargs.get("add_special_tokens", True):\n'
+            "                    ids = self.build_inputs_with_special_tokens(ids)\n"
+            '                limit = kwargs.get("max_length")\n'
+            '                cut = kwargs.get("truncation") and limit\n'
+            "                if cut and len(ids) > limit:\n"
+            '                    left = self.truncation_side == "left"\n'
+            "                    ids = ids[-limit:] if left else ids[:limit]\n"
+            "                return BatchEncoding(\n"
+            '                    {"input_ids": ids, "attention_mask": [1] * len(ids)}\n'
+            "                )\n"
+            "\n"
+            "        def __reduce__(self):\n"
+            "            return get_cached_tokenizer, (tokenizer,)\n",
+        ),
+    ],
+}
+
+
+def patched(source: str, patch: dict) -> str:
+    """Apply a patch's edits: ``edits`` [(anchor, replacement)], or one
+    ``anchor`` with ``replace`` or ``insert_before``."""
+    if "edits" in patch:
+        edits = patch["edits"]
+    elif "replace" in patch:
+        edits = [(patch["anchor"], patch["replace"])]
+    else:
+        edits = [(patch["anchor"], patch["insert_before"] + patch["anchor"])]
+    for anchor, replacement in edits:
+        if source.count(anchor) != 1:
+            raise ValueError(f"{patch['file']}: anchor differs from the audited build")
+        source = source.replace(anchor, replacement)
+    return source
+
+
+def main() -> None:
+    mode, names = sys.argv[1], sys.argv[2:] or list(PATCHES)
+    root = Path(importlib.util.find_spec("vllm").origin).parent
+    for name in names:
+        patch = PATCHES[name]
+        path = root / patch["file"]
+        stock = path.with_name(path.name + ".stock")
+        original = (stock if stock.is_file() else path).read_bytes()
+        if hashlib.sha256(original).hexdigest() != patch["stock_sha256"]:
+            raise ValueError(f"{patch['file']} is not the audited file")
+        if mode == "revert":
+            path.write_bytes(original)
+            print(f"{name}: stock restored")
+        elif mode == "apply":
+            stock.write_bytes(original)
+            path.write_text(patched(original.decode(), patch))
+            print(f"{name}: applied {hashlib.sha256(path.read_bytes()).hexdigest()}")
+        else:
+            raise SystemExit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

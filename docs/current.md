@@ -1,11 +1,47 @@
 # Current state
 
 Status: current; update this page whenever a selection, release or open item
-changes. Date: 2026-12-12.
+changes. Date: 2026-12-17.
 
 What is in force now. Each line links to the document that owns the detail;
 read that before acting on it. Historical notes are not a live compute
 inventory: check the provider before assuming a machine or volume exists.
+
+## Project status
+
+- **Paused (user, 2026-12-17).** Work will likely stop here. Gleipnir 2 35B is not released. No Runpod
+  Pod or Lambda instance is running; the Lambda filesystems `gleipnir-h100`
+  and `gleipnir-h100-south3` still exist and bill (`scripts/lambda_cloud.py filesystems`).
+- **Gleipnir 2 35B as it stands:**
+  - **Candidate:** seed 2 of the NVFP4-expert recipe, 0.921 ID and 0.899
+    Mean-OOD against Gleipnir 27B's 0.922 and 0.909 (see Next work).
+  - **Adapter:** on the Storage Box at
+    `research/gleipnir/results/gleipnir2_first_round/nvfp4-lr5e-5-s2/causal_adapter/`.
+  - **Serving stack:** adopted on a B300, with NVFP4 experts and projections,
+    an NVFP4 KV cache, 16K prefill graphs, Gigatoken and split tie settling
+    ([serving record](../experiments/serving/qwen4_latency/README.md)).
+  - **Speed:** about 170K prompt tokens/s one request at a time on the 96
+    agent trajectories, and 11.1 s for a 1M-token prompt. That is about 3×
+    cheaper per token than Gleipnir 27B at 4K–16K tokens and 9.6× faster at
+    1M.
+  - **Projections:** the NVFP4 projections shift ID scores down (0.058 on
+    average) without changing AUROC, so fit thresholds on the deployed stack
+    (user decision).
+- **A minimal release would need:**
+  1. the NVFP4 export rebuilt from the adapter, and one OOD run on that
+     deployed stack (the 0.899 predates the NVFP4 projections);
+  2. the adapter and export on Hugging Face with a card;
+  3. a serving recipe for the pinned vLLM nightly and our patches, or a stable
+     vLLM with Qwen 4 support;
+  4. a short write-up.
+
+  About one GPU-hour and one to two days of work. The FPR thresholds and the
+  4M-context target stay open.
+- **Latest base screen:** NemoChonk Nano (Mistral 5) scores 0.889 Mean-OOD
+  unadapted, ahead of Qwen 4's 0.860
+  ([finding](findings/evaluation/nemochonk_nano_ood.md)). It is parked (user):
+  the strict OOD suite is close to saturated, and its training stack would
+  have to be built.
 
 ## Released models
 
@@ -115,16 +151,40 @@ them.
 
 - **Base model:** Qwen4-35B-A3B is the selected base of Gleipnir 2 since
   2026-12-12 ([decision](decisions/evaluation/qwen4_35b_gleipnir2_base.md)),
-  replacing Inkling 2 Mini for its upgrade path and long contexts. Unadapted it
+  replacing Inkling 2 Mini for its upgrade path and long contexts. The monitor
+  trained from it is **Gleipnir 2 35B** (user, 2026-12-16), so far the only
+  Gleipnir 2 model; it is not released until improvements are tried. Its
+  release targets 4M-token sessions, with 10M aspirational (user, 2026-12-16);
+  both need YaRN past the native 1M, unvalidated for this model. Unadapted it
   scores 0.860 in its FP8 recipe with a 4-bit KV cache (Inkling 0.884) and
   serves about 1.6 times as fast
   ([experiment](../experiments/evaluation/qwen4_ood/README.md)). The trainer
   supports it through an opt-in recipe, brought up on one B200 on 2026-12-13
   at about 30 s per 132K-token update with ART's TileLang QSA kernel
-  ([finding](findings/systems/qwen4_b200_training_bringup.md)); that is
-  slower than the 27B, so a profiling round comes first
-  ([notes](plans/qwen4_training_optimization.md)). Full training and
-  hyperparameter work wait for funding.
+  ([finding](findings/systems/qwen4_b200_training_bringup.md)). A first
+  profiling round on 2026-12-14 cut that to 17.2 s
+  ([finding](findings/systems/qwen4_b200_training_speed.md)) and two more on
+  2026-12-15 to 7.5 s, about 14% MFU
+  ([finding](findings/systems/qwen4_b200_training_speed_rounds2_3.md)), and a
+  fourth to 4.9 s on a B300 (19% faster than a B200 at 3% more per hour; about
+  21% MFU) with fused hyper-connections, QuACK expert GEMMs and a
+  query-blocked QSA kernel ([finding](findings/systems/qwen4_training_speed_round4.md)); new
+  runs use a BF16 residual stream (user decision) and the speed options
+  ([decision](decisions/systems/qwen4_training_speed_recipe.md)), cleared for
+  release training by an evaluated comparison against the bring-up path.
+  Speed work has stopped (user, 2026-12-16). The first Gleipnir 2 35B
+  (2026-12-16, B300, 5e-5 kept after an LR screen) scores 0.910 ID / 0.898
+  Mean-OOD (teacher prompt 0.916 / 0.899) against Gleipnir 27B's 0.922 / 0.909
+  (0.942 / 0.935); the optimized recipe matched the bring-up path and is
+  cleared for release training, and Qwen 4 monitors are evaluated with the
+  student prompt (user, 2026-12-16;
+  [finding](findings/training/gleipnir2_first_round.md)). NVFP4 routed-expert
+  GEMMs (`training.expert_precision=nvfp4`) train 12% faster with the same
+  quality (0.914 ID, 0.898 Mean-OOD on the same rows and seed) and are part
+  of the release recipe (user, 2026-12-16). Three seeds of that recipe span
+  1.3 ID and 0.46 OOD points; their weight average falls below the seed mean,
+  so seed 2 (0.921 ID, 0.899 Mean-OOD) is the Gleipnir 2 35B candidate.
+  Further levers: [notes](plans/qwen4_training_optimization.md).
 - **H100 serving:** the fast stack (FP8 projections, lean GDN, Gigatoken,
   graphs) serves both models 1.38–1.46× faster than stock vLLM on a Lambda
   H100 with negligible quality change; FP8 attention does not help
@@ -156,6 +216,17 @@ them.
 
 ## Open items
 
+- **Left from the 2026-12-16 queue** (paused). Evaluation speed was worked
+  on 2026-12-17 on a B300. The nightly re-profile found no reason to move the
+  pin ([result](../experiments/evaluation/qwen4_ood/README.md#result-96-trajectories-pin-against-nightly-2026-12-17-b300)).
+  Block selection runs vLLM's top-k plus split tie settling instead of the
+  threshold form. The serving work is in the
+  [serving record](../experiments/serving/qwen4_latency/README.md). Not run:
+  the nightly's long prompts and retrieval, the per-arm overheads, and:
+  2. the 1M–4M YaRN retrieval check;
+  3. the [token-slack diagnostic](../experiments/serving/qwen4_token_slack/README.md)
+     on the Gleipnir 2 35B candidate (training-free lower bound, ahead of a
+     possible TokenGate-style trained gate).
 - The 27B on H100 drifted run to run when it started with warm compile
   caches: vLLM's CUTLASS FP8 GEMM races on the MLP gate_up projection
   ([finding](findings/serving/h100_fp8_warm_start_race.md)). The server now

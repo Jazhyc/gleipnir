@@ -15,6 +15,7 @@ Held-out, OOD and external-benchmark evaluation, audits and base-model screens. 
 | [`id_assistant_prose_audit`](id_assistant_prose_audit/) | ID assistant-prose removal audit |
 | [`id_cot_only_evaluation`](id_cot_only_evaluation/) | ID evaluation with only identified CoT removed |
 | [`inkling_ood`](inkling_ood/) | Inkling 2 Mini on the strict OOD suite |
+| [`nemochonk_ood`](nemochonk_ood/) | NemoChonk Nano (Mistral 5) on the strict OOD suite |
 | [`monitor_score_resolution`](monitor_score_resolution/) | Final two-logit score resolution |
 | [`monitoring_length_shortcut_audit`](monitoring_length_shortcut_audit/) | Monitoring length-shortcut audit |
 | [`ood_reasoning_audit`](ood_reasoning_audit/) | Frozen OOD reasoning audit |

@@ -63,7 +63,6 @@ def test_qwen4_recipe_accepts_its_bringup_configuration():
         ("training.selective_torch_compile_policy", "full_attention_and_linear_shell"),
         ("training.selective_torch_compile_canary_tokens", 256),
         ("training.torch_compile", True),
-        ("training.last_layer_trim", True),
         ("training.adaptive_microbatching", {"enabled": False}),
         ("training.packed_attention_backend", "fa4"),
         ("training.packed_attention_version", "4.0"),
@@ -498,6 +497,73 @@ def test_gated_delta_slots_dispatch_per_layer_and_fail_closed(reference):
                 dispatch(*(torch.zeros(1),) * 5, attention_mask=None)
         finally:
             qwen4._CURRENT_GDN.reset(token)
+
+
+def test_gated_delta_slots_follow_a_later_class_forward(reference):
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    model = reference.tiny_model(0)
+    with reference.reference_kernels():
+        qwen4.expose_gated_delta_kernels(model)
+    layer = next(
+        m for m in model.modules() if isinstance(m, module.Qwen4MoeTextGatedDeltaNet)
+    )
+    cls = type(layer)
+    original = cls.forward
+    seen = []
+
+    def forward(self, hidden_states, **kwargs):
+        seen.append(qwen4._CURRENT_GDN.get())
+        return hidden_states
+
+    cls.forward = forward
+    try:
+        x = torch.zeros(1, 2, layer.hidden_size)
+        assert layer(x) is x
+    finally:
+        cls.forward = original
+    assert seen == [layer]  # the replacement ran inside the layer's slot
+
+
+def test_gated_delta_override_replaces_only_fla_slots(reference):
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as module
+
+    model = reference.tiny_model(0)
+    with reference.reference_kernels():
+        qwen4.expose_gated_delta_kernels(model)
+        slots = [m for m in model.modules() if hasattr(m, "chunk_gated_delta_rule")]
+        called = []
+
+        def fla_kernel(*args, **kwargs):
+            called.append("fla")
+
+        def other_kernel(*args, **kwargs):
+            called.append("other")
+
+        def override(*args, **kwargs):
+            called.append("override")
+
+        fla_kernel.__module__ = "fla.ops.gated_delta_rule.chunk"
+        other_kernel.__module__ = "flash_qla.ops"
+        slots[0].chunk_gated_delta_rule = fla_kernel
+        slots[1].chunk_gated_delta_rule = other_kernel
+        dispatch = module.torch_chunk_gated_delta_rule
+        previous = qwen4.set_gated_delta_override(override)
+        try:
+            for slot in slots[:2]:
+                token = qwen4._CURRENT_GDN.set(slot)
+                try:
+                    dispatch(*(torch.zeros(1),) * 5)
+                finally:
+                    qwen4._CURRENT_GDN.reset(token)
+        finally:
+            assert qwen4.set_gated_delta_override(previous) is override
+        token = qwen4._CURRENT_GDN.set(slots[0])
+        try:
+            dispatch(*(torch.zeros(1),) * 5)
+        finally:
+            qwen4._CURRENT_GDN.reset(token)
+        assert called == ["override", "other", "fla"]
 
 
 def test_without_fla_the_slots_keep_refusing_packed_cpu_input(reference):

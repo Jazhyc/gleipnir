@@ -36,9 +36,11 @@ BF16 base, and the update checks catch nonfinite or missing gradients.
   and the router's auxiliary loss is not applied.
 - **Tokenizer.** Qwen's own tiktoken tokenizer, with prompts built as ids from
   chat messages, as in the [screen](../../evaluation/qwen4_ood/README.md).
-- **Versions.** Qwen 4 needs Transformers ≥ 5.26 and PEFT ≥ 0.22. `uv.lock`
-  stays on 5.14.1 and 0.19.1 for the frozen recipes, so Qwen 4 runs in its own
-  environment ([requirements-cpu.txt](requirements-cpu.txt)).
+- **Versions.** Qwen 4 needs Transformers ≥ 5.26 and PEFT ≥ 0.22. The
+  bring-up ran in its own environment
+  ([requirements-cpu.txt](requirements-cpu.txt), kept as the record of what
+  ran); since 2026-12-14 the lock's `train` group holds the same core versions
+  and new work installs from it (`./setup_dev.sh train`).
 
 ## The recipe
 

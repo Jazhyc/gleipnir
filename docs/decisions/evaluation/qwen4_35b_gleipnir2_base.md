@@ -1,7 +1,7 @@
 # Qwen4-35B-A3B as the base of Gleipnir 2
 
 Status: current.
-Date: 2026-12-12
+Date: 2026-12-12 (name and context targets added 2026-12-16)
 
 User selection, 2026-12-12: `Qwen/Qwen4-35B-A3B` (revision `c93e56b8…`, Apache
 2.0) is the base model of Gleipnir 2, replacing
@@ -9,6 +9,23 @@ User selection, 2026-12-12: `Qwen/Qwen4-35B-A3B` (revision `c93e56b8…`, Apache
 gave the upgrade path and long-context processing as reasons. The larger base is
 a future open Qwen 4 Flash; the user ruled out Qwen3.8-Flash-Next, the earlier
 preview of the architecture.
+
+**Name: user decision, 2026-12-16.** The monitor trained from Qwen4-35B-A3B
+is **Gleipnir 2 35B**, so far the only model of the Gleipnir 2 family. It is
+not released on Hugging Face yet: improvements come first, starting with the
+[three-seed average](../../../experiments/training/gleipnir2_first_round/README.md).
+
+**Context targets: user decision, 2026-12-16.** Gleipnir 2 35B's full release
+targets 4M-token sessions; 10M is an aspirational goal, for agents expected to
+run at that range. The native window is 1,048,576 positions, so both need
+position scaling (YaRN about ×4 and ×10), which is unvalidated for this model.
+Projected from the 2026-12-12 B200 long-prompt timings (FP8 recipe): a full
+prefill takes about 1.8 min at 4M and 8 min at 10M, as the indexer's cost
+grows with context; with prefix caching a new token costs about 26 µs at 4M
+and 50 µs at 10M, against 10 µs for short prompts. The NVFP4 cache needs
+about 26 GB per 4M-token session and 64 GB per 10M, so one GPU holds either.
+Release evidence still to define: retrieval at those lengths and scored long
+sessions.
 
 **Evidence** ([experiment](../../../experiments/evaluation/qwen4_ood/README.md)), all on
 the unadapted checkpoint:

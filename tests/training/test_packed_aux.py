@@ -11,6 +11,7 @@ from gleipnir.packed_sequences import (
     forward_packed_monitoring_logits_with_aux,
     installed_segmented_sdpa,
 )
+from tests.helpers.stacks import requires_serve_stack
 
 
 def feature(n: int, aux: int, offset: int) -> dict:
@@ -56,6 +57,7 @@ def test_collate_concatenates_aux_targets_in_pack_order() -> None:
         collate_packed_monitoring([bad])
 
 
+@requires_serve_stack
 def test_continuation_does_not_change_the_decision_logit() -> None:
     from transformers import Qwen3_5ForCausalLM
 

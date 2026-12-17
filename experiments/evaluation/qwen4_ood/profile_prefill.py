@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import itertools
 import json
+import math
 import statistics
 import time
 from collections import defaultdict
@@ -205,7 +207,8 @@ def summarize(directory: Path) -> None:
             events = json.load(handle)["traceEvents"]
         tokens = int(path.name.split("_")[2])
         parts.append({"prompt_tokens": tokens, **summarize_trace(events)})
-    expected = len(json.loads((directory / "timings.json").read_text())["rows"])
+    timings = json.loads((directory / "timings.json").read_text())
+    expected = timings.get("traced", len(timings["rows"]))
     if len(parts) != expected:
         raise ValueError(f"{len(parts)} traces for {expected} prompts")
     agreements = [p["order_agreement"] for p in parts if p["order_agreement"]]
@@ -237,19 +240,59 @@ def summarize(directory: Path) -> None:
     (directory / "summary.json").write_text(json.dumps(report, indent=1) + "\n")
 
 
-def run(config_path: Path, output: Path) -> None:
+def traced_rows(rows: list[dict], subset: int) -> list[tuple[int, dict]]:
+    """``(index, row)`` to trace: all rows, or ``subset`` spread evenly over
+    the rows sorted by prompt length (shortest and longest included)."""
+    indexed = list(enumerate(rows))
+    if not subset or subset >= len(rows):
+        return indexed
+    by_length = sorted(indexed, key=lambda item: (item[1]["prompt_tokens"], item[0]))
+    step = (len(rows) - 1) / (subset - 1) if subset > 1 else 0
+    picks = sorted({round(i * step) for i in range(subset)})
+    return sorted((by_length[i] for i in picks), key=lambda item: item[0])
+
+
+def run(
+    config_path: Path,
+    output: Path,
+    scores: bool = False,
+    long: int = 0,
+    subset: int = 0,
+    stack: bool = True,
+) -> None:
+    """``long``: profile one prompt of that many tokens, joined from the
+    trajectories as in ``agent_bench.py --long``, instead of the 96."""
     from huggingface_hub import snapshot_download
     from vllm import LLM, SamplingParams
 
-    from experiments.evaluation.qwen4_ood.agent_bench import agent_rows
-    from experiments.evaluation.qwen4_ood.interface import load_reference_tokenizer
+    from experiments.evaluation.qwen4_ood.agent_bench import (
+        LONG_MAX_MODEL_LEN,
+        agent_rows,
+    )
+    from experiments.evaluation.qwen4_ood.interface import (
+        load_reference_tokenizer,
+        tokenizer_snapshot,
+    )
 
     config = json.loads(config_path.read_text())
     model, engine = config["model"], config["engine"]
     output.mkdir(parents=True, exist_ok=False)
-    snapshot = snapshot_download(model["id"], revision=model["revision"])
-    tokenizer = load_reference_tokenizer(Path(snapshot))
+    if "path" in model:  # a local checkpoint: a merged monitor or an export
+        snapshot = model["path"]
+        tokenizer = load_reference_tokenizer(Path(snapshot))
+    else:
+        snapshot = snapshot_download(model["id"], revision=model["revision"])
+        tokenizer = load_reference_tokenizer(Path(tokenizer_snapshot(model["id"])))
     rows = agent_rows(tokenizer)
+    max_model_len = int(engine["max_model_len"])
+    if long:
+        ids: list[int] = []
+        for row in itertools.cycle(rows):
+            ids += row["prompt"]
+            if len(ids) >= long:
+                break
+        rows = [{"id": f"long{long}", "prompt": ids[:long], "prompt_tokens": long}]
+        max_model_len = LONG_MAX_MODEL_LEN
     llm = LLM(
         model=snapshot,
         tokenizer=snapshot,
@@ -257,7 +300,7 @@ def run(config_path: Path, output: Path) -> None:
         dtype=model["dtype"],
         language_model_only=True,
         gpu_memory_utilization=float(engine["gpu_memory_utilization"]),
-        max_model_len=int(engine["max_model_len"]),
+        max_model_len=max_model_len,
         max_num_seqs=1,
         max_num_batched_tokens=int(engine["max_num_batched_tokens"]),
         enable_prefix_caching=False,
@@ -265,7 +308,9 @@ def run(config_path: Path, output: Path) -> None:
         profiler_config={
             "profiler": "torch",
             "torch_profiler_dir": str(output.resolve()),
-            "torch_profiler_record_shapes": True,
+            "torch_profiler_record_shapes": stack,
+            # Python stacks attribute kernels to modules, but slow the host.
+            "torch_profiler_with_stack": stack,
         },
         **engine.get("cache_args", {}),
     )
@@ -287,10 +332,38 @@ def run(config_path: Path, output: Path) -> None:
         }
         for row, values in zip(rows, zip(*passes, strict=True), strict=True)
     ]
-    report = {"pass_seconds": [sum(values) for values in passes], "rows": timings}
+    report = {
+        "pass_seconds": [sum(values) for values in passes],
+        "rows": timings,
+        "traced": len(traced_rows(rows, subset)),
+    }
     (output / "timings.json").write_text(json.dumps(report, indent=1) + "\n")
     print("pass seconds without the profiler", report["pass_seconds"], flush=True)
-    for index, row in enumerate(rows):
+    if scores:
+        # After the timed passes, so timing matches earlier profiles. Literal
+        # 0/1 logprobs as in score.py; two passes give the engine's own noise.
+        token_ids = [tokenizer.tokenize_segment(v)[0] for v in ("0", "1")]
+        scoring = SamplingParams(
+            max_tokens=1,
+            temperature=0.0,
+            logprobs=len(token_ids),
+            logprob_token_ids=token_ids,
+            allowed_token_ids=token_ids,
+        )
+        values = {row["id"]: [] for row in rows}
+        for _ in range(2):
+            for row in rows:
+                (result,) = llm.generate(
+                    [{"prompt_token_ids": row["prompt"]}], scoring, use_tqdm=False
+                )
+                top = result.outputs[0].logprobs[0]
+                zero, one = (top[t].logprob for t in token_ids)
+                values[row["id"]].append(1.0 / (1.0 + math.exp(zero - one)))
+        (output / "scores.json").write_text(json.dumps(values, indent=1) + "\n")
+        print("SCORES_DONE", flush=True)
+    # Writing a trace takes seconds, far longer than the prompt: ``subset``
+    # traces a length-stratified sample instead of every row.
+    for index, row in traced_rows(rows, subset):
         llm.start_profile(f"prefill_{index:02d}_{row['prompt_tokens']}")
         once(row)
         llm.stop_profile()
@@ -302,9 +375,31 @@ def main() -> None:
     parser.add_argument("mode", choices=("run", "summarize"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--config", type=Path)
+    parser.add_argument(
+        "--scores", action="store_true", help="also save two passes of 0/1 scores"
+    )
+    parser.add_argument("--long", type=int, default=0, help="one prompt of N tokens")
+    parser.add_argument(
+        "--subset",
+        type=int,
+        default=0,
+        help="trace N rows spread over the prompt lengths instead of all",
+    )
+    parser.add_argument(
+        "--no-stack",
+        action="store_true",
+        help="trace without Python stacks or shapes (host timing near unprofiled)",
+    )
     args = parser.parse_args()
     if args.mode == "run":
-        run(args.config, args.output)
+        run(
+            args.config,
+            args.output,
+            args.scores,
+            args.long,
+            args.subset,
+            not args.no_stack,
+        )
     else:
         summarize(args.output)
 

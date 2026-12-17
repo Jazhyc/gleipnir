@@ -157,10 +157,16 @@ class AdaptiveMicrobatchTrainerMixin:
             )
         else:
             partition = self.microbatch_policy.partition(lengths)
+        # Profiled packs are timed with CUDA events, read once the update's
+        # loss check has synchronized: a synchronize around each pack drained
+        # the queue, idling the GPU while the host prepared the next pack (5-8%
+        # of an update on Qwen 4). Peak memory needs no synchronization: the
+        # caching allocator counts allocations as the host makes them.
+        timed: list[tuple[dict[str, Any], Any, Any]] = []
         for indices in partition:
             selected = [features[i] for i in indices]
+            events = None
             if cuda and self.microbatch_profile:
-                torch.cuda.synchronize(self.args.device)
                 self.microbatch_peak_allocated = max(
                     self.microbatch_peak_allocated,
                     torch.cuda.max_memory_allocated(self.args.device),
@@ -170,6 +176,11 @@ class AdaptiveMicrobatchTrainerMixin:
                     torch.cuda.max_memory_reserved(self.args.device),
                 )
                 torch.cuda.reset_peak_memory_stats(self.args.device)
+                events = (
+                    torch.cuda.Event(enable_timing=True),
+                    torch.cuda.Event(enable_timing=True),
+                )
+                events[0].record()
             started = time.perf_counter()
             self._microbatch_loss_weight = len(indices) / len(features)
             try:
@@ -178,8 +189,8 @@ class AdaptiveMicrobatchTrainerMixin:
                 )
             finally:
                 self._microbatch_loss_weight = 1.0
-            if cuda and self.microbatch_profile:
-                torch.cuda.synchronize(self.args.device)
+            if events is not None:
+                events[1].record()
             elapsed = time.perf_counter() - started
             allocated = torch.cuda.max_memory_allocated(self.args.device) if cuda else 0
             reserved = torch.cuda.max_memory_reserved(self.args.device) if cuda else 0
@@ -202,9 +213,14 @@ class AdaptiveMicrobatchTrainerMixin:
                     "peak_reserved_bytes": reserved,
                 }
             )
+            if events is not None:
+                timed.append((self.microbatch_records[-1], *events))
             total_loss = loss if total_loss is None else total_loss + loss
         if not torch.isfinite(total_loss).item():
             raise FloatingPointError("nonfinite adaptive logical-batch loss")
+        for record, start, end in timed:
+            end.synchronize()
+            record["seconds"] = start.elapsed_time(end) / 1000.0
         if self.require_finite_gradients:
             gradients = [p.grad for p in model.parameters() if p.requires_grad]
             if not gradients or any(g is None for g in gradients):
@@ -224,7 +240,7 @@ class AdaptiveMicrobatchTrainerMixin:
                 {r["examples"] for r in self.microbatch_records}
             ),
             "require_finite_gradients": self.require_finite_gradients,
-            "profiling": "synchronized"
+            "profiling": "cuda_events"
             if self.microbatch_profile
             else "unsynchronized_wall",
             "records": self.microbatch_records,

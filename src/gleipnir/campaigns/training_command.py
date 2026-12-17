@@ -5,9 +5,22 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Mapping
 from typing import Any
 
 from gleipnir.repository import experiment_dir, repo_root
+
+
+def _overrides(prefix: str, value: Any) -> list[str]:
+    """``++prefix=value`` overrides, one per leaf of a nested mapping."""
+    if isinstance(value, Mapping):
+        return [
+            override
+            for key, item in value.items()
+            for override in _overrides(f"{prefix}.{key}", item)
+        ]
+    encoded = str(value).lower() if isinstance(value, bool) else str(value)
+    return [f"++{prefix}={encoded}"]
 
 
 def training_command(job: dict[str, Any]) -> list[str]:
@@ -141,11 +154,31 @@ def training_command(job: dict[str, Any]) -> list[str]:
         "experts_implementation",
         "qsa_attention_backend",
         "expert_lora_application",
+        "hyper_connections",
+        "qsa_indexer",
+        "residual_stream_dtype",
+        "dense_lora",
+        "gated_norm",
+        "rms_norm",
+        "rotary",
+        "gated_delta_conv",
+        "expert_gemm",
+        "expert_precision",
+        "gc",
+        "router",
+        "ple",
+        "moe_combine",
+        "gated_delta_kernel",
+        "ngram_table",
     ):
         if key in job:
             value = job[key]
             encoded = str(value).lower() if isinstance(value, bool) else str(value)
             command.append(f"++student.training.{key}={encoded}")
+    if "stored_layers" in job:
+        command.extend(
+            _overrides("student.training.stored_layers", job["stored_layers"])
+        )
     if adaptive := job.get("adaptive_microbatching"):
         for key in ("enabled", "max_padded_tokens", "max_micro_batch_size", "profile"):
             if key in adaptive:

@@ -776,6 +776,7 @@ def install_checked_last_layer_trim(
     compile_function: Callable[[Callable], Callable] | None = None,
 ) -> tuple[Any, dict]:
     """Trim the final layer, after a real-pack trim-off/on gradient canary."""
+    from gleipnir.training.backends import qwen4
     from gleipnir.training.last_layer_trim import LastLayerTrim, gradient_parity
     from gleipnir.training.packing import collate_packed_monitoring
 
@@ -812,7 +813,12 @@ def install_checked_last_layer_trim(
     handle = base.lm_head.register_forward_hook(
         lambda _module, _inputs, output: captured.__setitem__("logits", output)
     )
-    trim = LastLayerTrim(model, compile_function=compile_function)
+    if qwen4.is_qwen4(model):
+        from gleipnir.training.backends.qwen4_trim import Qwen4LastLayerTrim
+
+        trim = Qwen4LastLayerTrim(model)
+    else:
+        trim = LastLayerTrim(model, compile_function=compile_function)
     decision_ids = list(trainer.direct_target_ids)
     results = {}
     # Checkpointed layers recompute only in training mode; the model is still in
@@ -3478,14 +3484,22 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
     )
     from gleipnir.training.backends import qwen4
 
+    # The whole training section: the Qwen 4 backend reads its speed and
+    # memory options from it.
     student_training = {
-        key: OmegaConf.select(cfg, f"student.training.{key}", default=default)
-        for key, default in (
-            ("sequence_packing", False),
-            ("packing_recipe", qwen4.DEFAULT_PACKING_RECIPE),
-            ("experts_implementation", "grouped_mm"),
-            ("expert_lora_application", "weight_delta"),
-        )
+        **OmegaConf.to_container(
+            OmegaConf.select(cfg, "student.training", default=OmegaConf.create({})),
+            resolve=True,
+        ),
+        **{
+            key: OmegaConf.select(cfg, f"student.training.{key}", default=default)
+            for key, default in (
+                ("sequence_packing", False),
+                ("packing_recipe", qwen4.DEFAULT_PACKING_RECIPE),
+                ("experts_implementation", "grouped_mm"),
+                ("expert_lora_application", "weight_delta"),
+            )
+        },
     }
     qwen4.check_model_matches_recipe(model, student_training)
     qwen4_metadata = None
@@ -4410,6 +4424,22 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
             flush=True,
         )
 
+    nvfp4_experts = qwen4_metadata is not None and student_training.get(
+        "expert_precision", "bf16"
+    ) in ("nvfp4_forward", "nvfp4")
+    if nvfp4_experts:
+        from gleipnir.training.backends import qwen4_speed
+
+        # Fixed activation scales from the longest example, before any canary.
+        longest = max(tokenized, key=lambda f: len(f["direct_input_ids"]))
+        qwen4_metadata["nvfp4_calibration"] = qwen4_speed.calibrate_nvfp4_experts(
+            model, [longest]
+        )
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "nvfp4_scales.json").write_text(
+            json.dumps(qwen4_metadata["nvfp4_calibration"], indent=2) + "\n"
+        )
+
     if packing_enabled:
         from gleipnir.packed_sequences import packed_partition
         from gleipnir.packed_training_screen import packing_isolation_canary
@@ -4798,6 +4828,25 @@ def train(cfg: DictConfig, packing_metadata: dict[str, Any]) -> None:
             compile_function=trim_compile_function(),
         )
     train_output = trainer.train()
+    if nvfp4_experts:
+        qwen4_metadata["nvfp4_scales_after_training"] = (
+            qwen4_speed.nvfp4_activation_scales(model)
+        )
+        print(
+            "nvfp4_max_peak_ratio="
+            f"{qwen4_metadata['nvfp4_scales_after_training']['max_peak_ratio']}",
+            flush=True,
+        )
+        (output_dir / "nvfp4_scales.json").write_text(
+            json.dumps(
+                {
+                    "calibration": qwen4_metadata["nvfp4_calibration"],
+                    "after_training": qwen4_metadata["nvfp4_scales_after_training"],
+                },
+                indent=2,
+            )
+            + "\n"
+        )
     if last_layer_trim is not None:
         last_layer_trim_metadata["training"] = last_layer_trim.metadata()
     for handle in concept_ablation_handles:

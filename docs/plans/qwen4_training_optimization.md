@@ -1,187 +1,129 @@
 # Qwen4-35B-A3B training: profiling and optimization notes
 
-Status: backlog. Nothing is launched. These are the starting notes for the
-profiling round the user called for after the bring-up.
-Date: 2026-12-13.
+Status: paused by the user on 2026-12-15 after four rounds; Gleipnir 2
+training comes next ([plan](gleipnir2_training.md)). Don't resume speed work
+unprompted. An update went from 30.0 s (bring-up, B200) to 4.93 s on one B300,
+about 21% MFU, ahead of NeMo's 17.5%
+([round 4 finding](../findings/systems/qwen4_training_speed_round4.md)).
+Date: 2026-12-13; brought up to date with rounds 1–4 on 2026-12-15.
 
-## Why optimize now
+This page keeps the reasoning and the open levers. The selected options live
+in the [recipe decision](../decisions/systems/qwen4_training_speed_recipe.md);
+timings and receipts are in the
+[experiment](../../experiments/systems/qwen4_training_profile/README.md) and the
+findings for [round 1](../findings/systems/qwen4_b200_training_speed.md),
+[rounds 2–3](../findings/systems/qwen4_b200_training_speed_rounds2_3.md) and
+[round 4](../findings/systems/qwen4_training_speed_round4.md). When this page
+and those records disagree, the records win.
+
+## Why optimize
 
 User direction, 2026-12-13: Qwen 4 is the base for both Gleipnir 2 and
 Gleipnir 3. Gleipnir 3 will try many data-generation strategies and scale up to
-the larger models in the Qwen 4 family. So training speed-ups made now pay back
-over many runs, and faster training means more experiments soon. That makes
-deep optimization worth it, including custom kernels. Two consequences:
+the larger models in the Qwen 4 family, so speed-ups pay back over many runs,
+custom kernels included. Two consequences still hold:
 
 - **Prefer work that carries over to the larger Qwen 4 models.** Experts,
   hyper-connections and QSA kernels should be written for general shapes, not
   tuned only to the 35B-A3B. Larger models will likely need more than one GPU,
   which brings expert-parallel communication in.
 - **Fixed per-run cost matters too.** In the bring-up, a ten-update job took
-  818 s, of which 341.5 s was training. The other 476 s went to loading the
-  model, the canaries and saving the adapter, and the separate preflight took
-  805 s more. That's small next to an epoch but large for short data-generation
-  pilots. Cutting it means faster loading, canaries reused from an accepted
-  receipt as the 4B recipe does, and keeping one model resident across
-  pilots.
+  818 s, of which 341.5 s was training; loading, canaries and saving took the
+  rest, and the separate preflight 805 s more. It's small next to an epoch but
+  large for short data-generation pilots. Faster loading, canaries reused from
+  an accepted receipt and one resident model across pilots would cut it.
 
-## Where we are
+The user stopped on 2026-12-15 because a step now costs about what Qwen 3.5 4B
+training did and the remaining levers return little.
 
-The [bring-up](../../experiments/systems/qwen4_training_bringup/README.md#gpu-results-2026-12-13-pod-1k90lbhohmi8rl)
-trains at 30.0 s per update of about 131K tokens on one B200, with FLA for Gated
-DeltaNet and ART's TileLang QSA kernel
-([finding](../findings/systems/qwen4_b200_training_bringup.md)). The 27B takes
-27.8 s per update on the same rows with every layer checkpointed, and 25.0 s in
-its selected recipe.
+## The current recipe, in brief
 
-MFU here counts 6 × active parameters per token against about 2.25 PFLOP/s
-dense BF16 for the B200 and 989 TFLOP/s for the H100:
+What a Gleipnir 2 run actually does, so older notes aren't mistaken for it:
 
-| Run | Tokens/s per GPU | MFU |
-| --- | --- | --- |
-| Our 27B recipe, B200 | about 5,200 | about 38% |
-| Our Qwen 4 recipe, B200 | about 4,400 | about 3.5% |
-| NeMo AutoModel Qwen 4 pretraining, H100 (balanced-routing benchmark) | 8,165 | 17.5% |
-| NeMo AutoModel Qwen 4 128K packed SFT, 16 H100 (CP16, EP16) | 3,618 | — |
+- **Memory and recompute.** The 38 GiB n-gram table sits in pinned host memory
+  (`ngram_table: host`). Layers are checkpointed by default, but
+  `stored_layers: true` keeps, before each pack, the activations of as many
+  layers as predicted memory allows: the n-gram layer first, then the QSA
+  layers, then the Gated DeltaNet layers
+  ([`qwen4_memory.py`](../../src/gleipnir/training/backends/qwen4_memory.py)).
+  On a B200, 16K packs store all 40 layers and rows over 16K tokens store
+  16–26; on a B300 (288 GB), 34–40 of 40. Recompute is under 1% of a B300
+  update.
+- **Logits.** The LM head projects only each example's last token (the
+  decision position, via `logits_to_keep`), and the loss reads the two label
+  logits there.
+- **Kernels.** QSA on FA4, with a query-blocked kernel for calls over 16K keys;
+  cuDNN Gated DeltaNet with a split convolution; expert LoRA concatenated into
+  the frozen expert GEMMs, run on QuACK's grouped GEMMs; fused dense LoRA;
+  Triton hyper-connections; compiled norms, PLE and MoE combine; QuACK router.
+  BF16 base weights and a BF16 residual stream (user decision).
+- **Hardware.** One B300 is preferred: 19% faster than a B200 at about 3% more
+  per hour, mostly from storing nearly every layer.
+- **Release caveat.** The new attention and GDN kernels and the BF16 stream
+  need one trained-and-evaluated comparison against the bring-up path before a
+  release run (recipe decision).
 
-Qwen 4 needs about 9× fewer FLOPs per token than the 27B, yet trains slightly
-slower, so the recipe is about 10× less efficient. At NeMo's 17.5% a B200 would
-do about 22K tokens/s, or roughly 6 s per update. A B200 makes small GEMMs
-relatively worse than an H100 does, so treat that as an upper reference.
+## Levers and what became of them
 
-17.5% is normal for a fine-grained MoE with this shape. The experts are
-2048 → 512, so each of the 256 sees about 256 tokens per layer at 8K tokens per
-GPU. The hidden size is 2048. Gated DeltaNet, the four hyper-connection
-streams, norms, the router, the QSA indexer and the n-gram lookups are
-memory-bound and count for little or nothing in MFU. Recompute also isn't
-counted.
+| Lever (original order) | Outcome |
+| --- | --- |
+| 1. N-gram table off the GPU | Done (round 3): host table plus stored layers (102 → 81 s on the ten-update benchmark). |
+| 2. Trim the last layer | Open, not supported: the Qwen 4 backend rejects `last_layer_trim`, whose module targets Qwen 3.5's gated full-attention final layer. Expected under 2%: it skips most of one of 40 layers, and that layer (QSA) is usually stored, so there is little recompute to save. The 4B's −5.3% doesn't transfer. Needs a Qwen 4 version that also handles the hyper-connection streams, with its own gradient-parity canary. |
+| 3. Compile the hyper-connections | Done: compiled, then Triton kernels (round 4). ART's fused kernels were slower. |
+| 4. Expert path | Done: concatenated expert LoRA with QuACK grouped GEMMs and a gathered weight gradient. SonicMoE as a whole was not adopted: its fused epilogues have no place for per-expert LoRA. |
+| 5. QSA on FA4 | Done, plus the query-blocked kernel for long rows. TileLang QSA is slower. |
+| 6. FP8 base weights / GEMM inputs | Not adopted: FP8/MXFP8 expert GEMMs lost their gain to LoRA and quantization overhead. A B300 already stores nearly every layer, so the memory case is gone. NVFP4 GEMM inputs stay a later arm, measured against a BF16 quality baseline. |
+| 7. Multi-GPU expert parallelism | Not started; needed for the larger Qwen 4 models, not for one 35B-A3B GPU. |
 
-## First step: profile one update
+Also not adopted: FlashQLA, compiled rotary, grouped dense LoRA, CUDA graphs
+(1.5% GPU idle), `gc: frozen`, a smaller memory reserve.
 
-Profile one packed update on the real model before changing anything. Split
-its time by role: routed experts (with routing and permutation), shared expert,
-Gated DeltaNet, QSA attention and indexer, hyper-connections, the n-gram block,
-LoRA, recompute, and backward. Profile at least a 16K pack and a single 29K row,
-and record allocator retries (`torch.cuda.memory_stats()["num_alloc_retries"]`).
-The bring-up saw two slow 18–20 s packs near the memory peak, and allocator
-retries are the leading suspect.
+## What is left
 
-A new B200 Pod can start warm from
-`research/gleipnir/.runpod/caches/qwen4-train-b200-kernels.tar.zst`.
+From the round-4 profile, a tail. The large GEMMs already run at 75–80% of
+peak:
 
-## Levers to test, most promising first
+- long-row QSA attention, about 6–7% (a CuTe-DSL sparse kernel, days of work;
+  declined by the user on 2026-12-15);
+- eager glue, 2–4%;
+- dense LoRA, about 1%;
+- the last-layer trim, under 2% (above);
+- recompute on long rows, under 1% on a B300 (declined).
 
-1. **Move the n-gram table off the GPU.** ms-swift keeps it frozen on the CPU by
-   default (`NGRAM_EMBEDDING_CPU_OFFLOAD`), and Unsloth memory-maps it and reads
-   only the rows a batch uses. That frees about 40 GB. We're at 160 of 178 GiB
-   with all 40 layers checkpointed, so the space would go to stored layers, as
-   in the 27B recipe (trim, stored attention layers). ms-swift reports a 27%
-   faster step with checkpointing off (1.32 → 0.96 s at 2K). More headroom may
-   also remove the slow packs.
-2. **Trim the last layer.** Only decision positions carry the loss, so the
-   last layer can run its query, attention output, MLP and norms at those
-   positions alone, as the 4B and 27B recipes do (−5.3% on the 4B;
-   [decision](../decisions/systems/b200_bf16_sdpa_training_default.md)). Our
-   Qwen 4 recipe doesn't trim yet. Hyper-connections and MTP need checking.
-3. **Compile the hyper-connections.** NeMo has a flag for this
-   (`model.backend.compile_hc=true`), which suggests they cost real time. We
-   run them eagerly.
-4. **Expert path.** Measure how routing, permutation and the grouped GEMMs split
-   the time (Transformers `grouped_mm` today). Candidates: fused permutation
-   (Megatron's `--moe_permute_fusion`) or a fused MoE kernel, first of all
-   SonicMoE (see "Custom B200 kernels" below). Activation-side
-   expert LoRA tied PEFT's weight delta in BF16 (30.2 vs 30.0 s), but becomes
-   necessary with an FP8 base (lever 6).
-5. **QSA on FlashAttention 4.** NeMo runs QSA through FA4 with a byte mask
-   (`model.backend.attn=fa4`; 2^31 mask entries per call). Compare it with
-   TileLang (2.05× dense cuDNN on a 29K row, 0.73× on 16K packs). FA4 made the
-   4B's packed BF16 updates 20% faster
-   ([finding](../findings/systems/b200_bf16_fa4.md)), though the current 4B
-   default uses SDPA.
-6. **FP8 base weights, as a memory tool.** They halve the frozen weights from
-   about 70 GB to about 35 GB; Unsloth reports 84 → 57 GB peak. Together with
-   lever 1 that frees 60+ GB to cut recompute. Serving already uses Qwen 4's FP8
-   recipe, so training on the FP8 base would match deployment. Needs a native
-   FP8 grouped GEMM (dequantizing per call would bring the cost back), expert
-   LoRA on activations, and a parity check against BF16.
-7. **Multi-GPU expert parallelism** is how NeMo and Megatron-SWIFT scale (EP4
-   to EP16). It matters for a full run, but not for single-GPU efficiency.
+On the B200, waits on the driver's resource-manager lock (the host's, not
+ours) add 1–4 s stalls, so compare 1–2% effects with three or more repeats per
+arm, preferably on a B300.
 
-## Custom B200 kernels
+## Cautions for any new kernel
 
-Judge them by step time, not MFU. MFU's 6 × parameters count assumes full
-training. With a frozen base we skip the base weight gradients, so the real
-work is about 4 × parameters per token. By the 6× convention a perfect LoRA run
-tops out near 67%, and our honest figure is about 2.3%. The trim and
-decision-only logits cut real work without raising MFU. On one B200 we also
-have no expert-parallel communication, which NeMo's benchmark pays for.
-
-Candidates, in the order the profile is most likely to justify them:
-
-1. **Experts: start from [SonicMoE](https://arxiv.org/abs/2512.14080)** (Tri
-   Dao's group, open source, CuTe-DSL). It's built for fine-grained MoE with
-   small experts: it fuses the gather and scatter into the grouped GEMMs and
-   never stores the per-token, per-expert tensors (45% less activation memory).
-   It now runs on B200/B300, 28.7% / 22.1% faster than DeepGEMM forward /
-   backward on an OLMoE-sized 7B model
-   ([Blackwell post](https://tridao.me/blog/2026/sonicmoe-blackwell/)).
-   - Adopt it unchanged first, behind the packing canary and a matched timing.
-   - The custom work most worth doing is fusing our rank-8 activation-side
-     expert LoRA (`x·A`, then `·B`) into its prologue and epilogue, instead of
-     extra launches.
-   - Its token-rounding routing changes which experts tokens go to; keep
-     Qwen 4's own top-8 routing.
-2. **Hyper-connections.** A fused kernel for the four-stream mixing, norm and
-   residual, in one pass over memory. It's simple and likely pays off.
-3. **QSA.** ART's TileLang kernel pads 8 query heads per KV head to 16, so half
-   its work is wasted. A B200-tuned version or FA4's block-sparse path could
-   remove that.
-4. **Launch overhead.** Bucket pack lengths so CUDA graphs or `torch.compile`
-   can capture whole layers.
-
-Gated DeltaNet is a poor target: FlashQLA tied FLA in the bring-up.
-
-**Cautions:**
+- **Judge by step time, not MFU.** MFU's 6 × parameters count assumes full
+  training. With a frozen base we skip the base weight gradients, and the trim
+  or decision-only logits cut real work without raising MFU.
 - **Our kernel record is mixed.** The MXFP8 attention kernels failed numerical
-  parity, native FP4 MLPs were 53% slower than BF16, and the Four Over Six FP4
-  work failed its compile gates. Every kernel needs the canary and a matched
-  end-to-end timing. A fast isolated benchmark proves nothing: TileLang QSA was
-  0.73× in isolation and still won end to end.
-- **What a run costs.** A full epoch is estimated at 4.5–5 h on one B200
-  (about $40–45 at $8.99/h), scaled from the 27B's epoch time. Going from 30 s
-  to 10 s per update saves about $30 per run on this model. Gleipnir 2 and 3
-  need many runs, and the larger Qwen 4 models cost more per run, which is the
-  case for optimizing now ("Why optimize now"). Kernel development needs GPU
-  time too.
-
-So: profile, take the memory and overhead levers above, adopt SonicMoE
-unchanged, then write our own kernels for whatever still dominates.
-
-## FP4 compute: not expected to help yet
-
-FP4 speeds up matrix multiplies, which aren't the bottleneck at 3.5% MFU. If
-they're a quarter of the step, even a perfect 4× saves under 20%. FP4 also adds
-activation quantization and block-scale work per call, which is large next to
-GEMMs of about 256 tokens × 2048 × 512. Native FP4 MLPs on the 4B were 53%
-slower than BF16 ([finding](../findings/systems/b200_fp4_mlp_lora.md)). Revisit
-it only if the profile shows matrix multiplies dominate once the overhead is
-gone.
+  parity, native FP4 MLPs were 53% slower than BF16
+  ([finding](../findings/systems/b200_fp4_mlp_lora.md)), and the Four Over Six
+  FP4 work failed its compile gates. Every kernel needs the canary and a
+  matched end-to-end timing; a fast isolated benchmark proves nothing.
+- **Single-pack gradient comparisons are chaotic** on this model (routing and
+  the PLE gate amplify rounding), so check closeness to an FP32 run of the
+  eager code instead.
+- **Parity isn't quality.** Gleipnir 1's BF16/FA4 cell passed parity and still
+  lost 4.2 ID and 3.4 OOD macro pAUROC@20
+  ([decision](../decisions/systems/b200_bf16_sdpa_training_default.md)).
 
 ## Reference stacks (docs only, not run by us)
 
 - [NeMo AutoModel](https://docs.nvidia.com/nemo/automodel/model-coverage/vision-language-models/qwen/Qwen4-35B-A3B):
   Hugging Face models with FSDP2 and EP; LoRA on QSA projections and routed
-  experts (EP4 on 4 H100s, 1.21 s per step at 2 × 4,096 tokens per GPU); every
-  layer checkpointed; QSA indexers frozen. It's the closest to our stack, so the
-  easiest to borrow from, and a short LoRA run on a B200 would give a speed
-  reference.
+  experts; every layer checkpointed; QSA indexers frozen. 17.5% MFU on an H100
+  (8,165 tokens/s, balanced-routing pretraining benchmark).
 - [ms-swift / Megatron-SWIFT](https://swift.readthedocs.io/en/latest/BestPractices/Qwen4-MoE-Best-Practice.html):
   FSDP2 with `--experts_impl grouped_mm`, or Megatron with EP8 and
   `--moe_permute_fusion`. Rank-8 LoRA that by default doesn't adapt the
-  experts. 1.66 s per step at 8K tokens on 8 GPUs (model not stated).
+  experts.
 - [Unsloth](https://unsloth.ai/docs/models/qwen4/train): single GPU; FP8, NF4
-  or GGUF base weights with offloading; packing off for now. Not built for long
-  packed contexts.
+  or GGUF base weights with offloading; packing off for now.
 
 Porting our trainer to Megatron or NeMo would be a large job (custom objectives,
 canaries, packed monitoring format). Borrowing their kernels and settings is
-the cheaper route.
+the cheaper route, and they are the starting point for multi-GPU work.

@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -283,3 +286,159 @@ def test_graph_kernels_are_placed_by_layer_order():
     blocks = [name for name in found[2:] if name != "hyper-connections"]
     assert blocks[:3] == ["gated deltanet", "experts", "experts"]
     assert blocks[-3:] == ["sparse attention", "experts", "experts"]
+
+
+def test_long_retrieval_prompt_places_needles_at_depths():
+    from experiments.evaluation.qwen4_ood.long_retrieval import (
+        build_prompt,
+        find,
+        margin,
+    )
+
+    haystack = list(range(1000, 2000))
+    needles = [(0.5, [-1, -1]), (0.1, [-2])]
+    prompt = build_prompt(haystack, needles, [7, 7], [9], 100)
+    assert len(prompt) == 100 and prompt[:2] == [7, 7] and prompt[-1] == 9
+    body = 100 - 2 - 1 - 3  # head, tail, needle ids
+    assert prompt.index(-2) == 2 + int(body * 0.1)
+    assert prompt.index(-1) == 2 + int(body * 0.5) + 1  # after the first needle
+    assert [t for t in prompt if t >= 1000] == haystack[:body]
+    with pytest.raises(ValueError):
+        build_prompt(haystack[:10], needles, [7], [9], 100)
+    assert find(prompt, [-1, -1]) == prompt.index(-1) and find(prompt, [5, 5]) == -1
+    assert margin(-2.0, -0.5, 1) == 1.5 and margin(-2.0, -0.5, 0) == -1.5
+
+
+def test_yarn_snapshot_scales_only_positions(tmp_path):
+    from experiments.evaluation.qwen4_ood.long_retrieval import yarn_snapshot
+
+    source = tmp_path / "snap"
+    source.mkdir()
+    rope = {"rope_type": "default", "rope_theta": 1e7, "mrope_section": [11, 11, 10]}
+    (source / "config.json").write_text(
+        json.dumps(
+            {
+                "text_config": {
+                    "rope_parameters": rope,
+                    "max_position_embeddings": 1048576,
+                }
+            }
+        )
+    )
+    (source / "model.safetensors").write_text("weights")
+    out = yarn_snapshot(source, 4, tmp_path / "out")
+    text = json.loads((out / "config.json").read_text())["text_config"]
+    assert text["max_position_embeddings"] == 4 * 1048576
+    assert text["rope_parameters"] == {
+        **rope,
+        "rope_type": "yarn",
+        "factor": 4.0,
+        "original_max_position_embeddings": 1048576,
+    }
+    assert (out / "model.safetensors").is_symlink()
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_threshold_topk_equals_the_stable_sort(monkeypatch, seed):
+    import torch
+
+    from experiments.evaluation.qwen4_ood import canonical_topk as canon
+
+    generator = torch.Generator().manual_seed(seed)
+    rows, width, topk = 37, 300, 64
+    # Few distinct values: ties everywhere, including at the k-th largest.
+    logits = torch.randint(0, 6, (rows, width), generator=generator).float()
+    logits[:, ::7] = torch.randn(rows, (width + 6) // 7, generator=generator)
+    visible = torch.randint(0, width + 1, (rows,), generator=generator)
+    visible[:3] = torch.tensor([0, 10, width])  # none, fewer than k, all
+    results = {}
+    for impl in ("sort", "threshold"):
+        monkeypatch.setenv("GLEIPNIR_CANONICAL_TOPK", impl)
+        monkeypatch.setattr(canon, "CHUNK_ELEMENTS", 5 * width)  # several chunks
+        out = torch.zeros(rows, topk + 3, dtype=torch.int32)
+        canon.canonical_topk(logits.clone(), visible, topk, out)
+        results[impl] = out
+    assert torch.equal(results["sort"], results["threshold"])
+
+
+def stock_fixup_case(seed: int, settle: str) -> bool:
+    """Sort against stock (random valid top-k, shuffled) + ``settle``."""
+    import torch
+
+    from experiments.evaluation.qwen4_ood import canonical_topk as canon
+
+    generator = torch.Generator().manual_seed(seed)
+    rows, width, topk = 29, 256, 48
+    logits = torch.randint(0, 5, (rows, width), generator=generator).float()
+    logits[:, ::5] = torch.randn(rows, (width + 4) // 5, generator=generator)
+    visible = torch.randint(0, width + 1, (rows,), generator=generator)
+    visible[:3] = torch.tensor([0, 7, width])
+
+    def fake_stock(logits, visible_blocks, block_topk, block_indices):
+        # Random tie-break key: still a valid top-k, in shuffled order.
+        noise = torch.rand(logits.shape, generator=generator) * 1e-3
+        keyed = (logits + noise).masked_fill(
+            torch.arange(width) >= visible_blocks[:, None], float("-inf")
+        )
+        top = torch.topk(keyed, block_topk, dim=1)
+        index = top.indices.masked_fill(top.values == float("-inf"), -1)
+        order = torch.randperm(block_topk, generator=generator)
+        block_indices.fill_(-1)
+        block_indices[:, :block_topk] = index[:, order].to(block_indices.dtype)
+        return True
+
+    saved = canon.stock_prefill_topk, canon.CHUNK_ELEMENTS, canon._SETTLE_KERNEL
+    canon.stock_prefill_topk, canon.CHUNK_ELEMENTS = fake_stock, 4 * width
+    results = {}
+    try:
+        for impl in ("sort", "stock"):
+            os.environ["GLEIPNIR_CANONICAL_TOPK"] = impl
+            os.environ["GLEIPNIR_CANONICAL_SETTLE"] = settle
+            out = torch.zeros(rows, topk + 2, dtype=torch.int32)
+            canon.canonical_topk(logits.clone(), visible, topk, out)
+            results[impl] = out
+    finally:
+        canon.stock_prefill_topk, canon.CHUNK_ELEMENTS, canon._SETTLE_KERNEL = saved
+    return bool(torch.equal(results["sort"], results["stock"]))
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_stock_tie_fixup_equals_the_stable_sort(monkeypatch, seed):
+    """Any valid top-k (ties broken arbitrarily, any order) becomes the sort's
+    canonical answer once its k-th score settles the ties."""
+    monkeypatch.setenv("GLEIPNIR_CANONICAL_TOPK", "sort")
+    monkeypatch.setenv("GLEIPNIR_CANONICAL_SETTLE", "torch")
+    assert stock_fixup_case(seed, "torch")
+
+
+def test_triton_tie_settlement_equals_the_stable_sort():
+    """The fused Triton settlement, in Triton's CPU interpreter (it must be on
+    before Triton is imported, hence a fresh process)."""
+    pytest.importorskip("triton")
+    code = (
+        "from experiments.evaluation.qwen4_ood import test_qwen4_ood as t\n"
+        "assert all(t.stock_fixup_case(seed, 'triton') for seed in range(3))\n"
+        "print('ok')\n"
+    )
+    root = Path(__file__).resolve().parents[0]
+    while not (root / "pyproject.toml").exists():
+        root = root.parent
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "TRITON_INTERPRET": "1"},
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=1200,
+    )
+    assert result.returncode == 0 and "ok" in result.stdout, result.stderr[-3000:]
+
+
+def test_traced_rows_spread_over_lengths():
+    from experiments.evaluation.qwen4_ood.profile_prefill import traced_rows
+
+    rows = [{"prompt_tokens": t} for t in (50, 10, 40, 20, 30, 60, 70)]
+    picked = traced_rows(rows, 3)
+    assert [row["prompt_tokens"] for _, row in picked] == [10, 40, 70]
+    assert [index for index, _ in picked] == [1, 2, 6]
+    assert len(traced_rows(rows, 0)) == len(rows) == len(traced_rows(rows, 99))

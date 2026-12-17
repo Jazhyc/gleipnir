@@ -3,6 +3,7 @@ import torch
 from transformers import Qwen3_5TextConfig
 
 from gleipnir.branch_training import BranchCache, plan_branches
+from tests.helpers.stacks import requires_serve_stack
 
 
 def test_plan_preserves_requests_and_avoids_single_token_segments():
@@ -30,6 +31,7 @@ def test_aligned_plan_preserves_exact_requests():
     assert plan.processed_tokens < sum(map(len, requests))
 
 
+@requires_serve_stack
 @pytest.mark.parametrize("checkpoint_segments", [False, True])
 @pytest.mark.parametrize("fp32_head", [False, True])
 @pytest.mark.parametrize("independent_endpoint", [False, True])
@@ -45,6 +47,7 @@ def test_tiny_qwen_scores_and_gradients(
     )["passed"]
 
 
+@requires_serve_stack
 def test_fork_preserves_shared_gradients_without_overwriting_parent():
     config = Qwen3_5TextConfig(
         num_hidden_layers=2, layer_types=["linear_attention", "full_attention"]
@@ -77,6 +80,7 @@ def test_fork_preserves_shared_gradients_without_overwriting_parent():
     torch.testing.assert_close(values.grad, torch.full_like(values, 6))
 
 
+@requires_serve_stack
 def test_hybrid_checkpoint_with_frozen_embeddings():
     from experiments.systems.monitoring_branching.run import canary
 

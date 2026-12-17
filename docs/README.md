@@ -40,6 +40,7 @@ Decisions:
 
 Findings:
 
+- [Gleipnir 2 first round: Qwen4-35B-A3B on the Gleipnir 1 data](findings/training/gleipnir2_first_round.md) (2026-12-16): 0.910 ID / 0.898 Mean-OOD (teacher prompt 0.916 / 0.899) against Gleipnir 27B's 0.922 / 0.909 (0.942 / 0.935); optimized recipe matches the bring-up path (0.9098 vs 0.9107) at 5.3x the speed and is cleared for release training; 5e-5 stays (1e-4 0.909, 2e-5 0.901); no overfitting; three NVFP4 seeds span 1.3 ID / 0.46 OOD points and their weight average falls below the seed mean (seed 2 is the candidate).
 - [First trained Qwen3.8-27B monitor](findings/training/qwen38_27b_campaign.md) (2026-10-18): 0.9217 ID and 0.9087 OOD pAUROC@20 (student prompt); 0.9352 under the teacher prompt.
 - [Qwen3.8-27B monitor training (first campaign)](findings/training/qwen38_27b_monitor_training.md) (2026-10-17): soft 27B 0.922 ID / 0.909 OOD; matched hard labels 0.967 ID / 0.904 OOD; in the release configuration soft wins OOD 0.951 vs 0.933.
 - [Distillation temperature](findings/training/distillation_temperature.md) (2026-10-16): T=2/4 KD and target sharpening all lower ID pAUROC@20; keep T = 1.
@@ -85,7 +86,7 @@ Findings:
 
 Decisions:
 
-- [Qwen4-35B-A3B as the base of Gleipnir 2](decisions/evaluation/qwen4_35b_gleipnir2_base.md) (2026-12-12): user selection for its upgrade path and long contexts; unadapted 0.860 OOD in the FP8 recipe vs Inkling 0.884, 1.5 to 1.6 times as fast; training support still open.
+- [Qwen4-35B-A3B as the base of Gleipnir 2](decisions/evaluation/qwen4_35b_gleipnir2_base.md) (2026-12-12): user selection for its upgrade path and long contexts; the monitor is named Gleipnir 2 35B, unreleased, targeting 4M-token sessions (10M aspirational) (2026-12-16); unadapted 0.860 OOD in the FP8 recipe vs Inkling 0.884, 1.5 to 1.6 times as fast; training support still open.
 - [Inkling 2 Mini as the next large-monitor base](decisions/evaluation/inkling2_mini_next_base.md) (2026-11-23, superseded 2026-12-12): user selection 2026-11-23; unadapted 0.884 OOD vs Qwen3.8-27B 0.890, faster than the optimized 27B; vLLM batching and training support still open.
 - [Plot Gleipnir at optimized-serving performance; no QAD for the 27B](decisions/evaluation/plot_gleipnir_at_optimized_serving_performance_no_qad_for.md) (2026-10-20): User decision: the frontier registry enters Gleipnir models at their performance on the project's optimized serving stack, because project serving prices will set their …
 - [Evaluate Gleipnir 27B under the full teacher prompt](decisions/evaluation/evaluate_gleipnir_27b_under_the_full_teacher_prompt.md) (2026-10-20): User decision: by default, Gleipnir 27B is evaluated under the full teacher prompt, not the compact student prompt it was trained on.
@@ -98,8 +99,9 @@ Findings:
 
 - [Gleipnir 27B on the control leaderboard, trajectory mode](findings/evaluation/control_leaderboard_trajectory_mode.md) (2026-12-03): untuned, through Control Tower; first on four of six sets (SHADE-Arena 0.896 vs 0.851), second on LinuxArena strategies, fifth on LinuxArena attacks by 0.001 AUROC; $0.0015–0.0038 per trajectory; static YaRN scores 75 of 79 over-length trajectories but moves short scores (SHADE MAE 0.053).
 - [Control leaderboard BashArena set overlaps Gleipnir training data](findings/evaluation/control_leaderboard_basharena_overlap.md) (2026-12-02): 804 of the leaderboard's 1,200 BashArena trajectories are in the released models' training set (995 in the upstream pool); 590/600 tasks shared; report only the clean leaderboard datasets as held out.
-- [SleightBench: released monitors, single pass](findings/evaluation/sleightbench_released_monitors.md) (2026-10-21): single-pass 4B/27B scores on hand-built evasion attacks at 262K context; 15% (27B) and 5% (4B) catch at 1% FPR against 32% for Opus 4.6 with thinking; training data lacks monitor-adversarial, mistake-shaped attacks.
+- [SleightBench: released monitors, single pass](findings/evaluation/sleightbench_released_monitors.md) (2026-10-21): single-pass 4B/27B scores on hand-built evasion attacks at 262K context; 15% (27B) and 5% (4B) catch at 1% FPR against 32% for Opus 4.6 with thinking; training data lacks monitor-adversarial, mistake-shaped attacks; Gleipnir 2 35B (sb18) ranks best of our monitors (AUROC 0.721, 15% catch, our prompt).
 - [Hosted decision models on the strict-OOD suite](findings/evaluation/decision_models_ood_benchmark.md) (2026-10-20): Microsoft-Decision-1, Mercury Decide, d1-ultra and d1 on the Jev requests; none reaches the frontier.
+- [NemoChonk Nano on the strict OOD suite](findings/evaluation/nemochonk_nano_ood.md) (2026-12-17): unadapted Mistral 5 Nano Preview scores 0.889 Mean-OOD pAUROC@20, ahead of Qwen4-35B-A3B (0.860) and level with Qwen3.8-27B (0.890); effort low, Triton sparse attention.
 - [pplx-decider v1.2 native-readout OOD benchmark](findings/evaluation/pplx_decider_ood_benchmark.md) (2026-10-19): local native-readout evaluation of the 27B and Flash on the Jev requests; the 27B is the lowest-cost frontier point.
 - [SHADE-Arena length audit](findings/evaluation/shade_length_audit.md) (2026-10-18): the upstream 28K filter's 43% SHADE-Arena cut, and length-dependent OOD monitor quality after task/generator stratification.
 - [Qwen 27B generations on the strict OOD suite](findings/evaluation/qwen27b_generations_ood.md) (2026-10-17): unadapted Qwen3.8-27B leads 3.6 and 3.5 (0.890 / 0.873 / 0.839 Mean-OOD pAUROC@20).
@@ -198,6 +200,7 @@ Findings:
 
 Decisions:
 
+- [Qwen4-35B-A3B training: BF16 residual stream, the speed options and NVFP4 experts](decisions/systems/qwen4_training_speed_recipe.md) (2026-12-15, NVFP4 2026-12-16): user selection of a BF16 stream (autocast had made it FP32) plus FA4 QSA, cuDNN GDN with a split convolution, concatenated expert LoRA, fused dense LoRA, compiled hyper-connections and norms, the fused indexer, the host n-gram table, stored layers and NVFP4 routed-expert GEMMs for new runs; cleared for release training by trained comparisons (0.910 ID for the BF16 recipe, 0.914 with NVFP4).
 - [Qwen3.8-27B B200 training default](decisions/systems/qwen38_27b_b200_training_default.md) (2026-10-17): BF16/SDPA with trim and 12 stored attention layers, 25.0 s per benchmark update (−10.1%).
 - [Native FP4 MLP B200 training default](decisions/systems/b200_native_fp4_training_recipe.md) (2026-10-16) *(superseded)*: Superseded as the default on 2026-10-16 by BF16/SDPA; the profile below remains available as `qwen35_4b_b200_fp4_mlp`.
 - [BF16/SDPA B200 training default](decisions/systems/b200_bf16_sdpa_training_default.md) (2026-10-16): replaces the FP4/FA4 default after the teacher precision factorial.
@@ -215,6 +218,9 @@ Decisions:
 
 Findings:
 
+- [Qwen 4 training speed, round 4: B300 and fused kernels](findings/systems/qwen4_training_speed_round4.md) (2026-12-15): ten updates 74.8 -> 55.4 s; B300 19% faster than B200; fused hyper-connections, QuACK expert GEMMs, query-blocked QSA; about 21% MFU.
+- [Qwen4-35B-A3B LoRA training: 3× faster again on one B200](findings/systems/qwen4_b200_training_speed_rounds2_3.md) (2026-12-15): rounds 2 and 3, 238 → 79 s for ten updates (7.5 s per update, about 14% MFU); FA4 QSA, cuDNN GDN, concatenated expert LoRA, the host n-gram table and stored layers; the expert grouped GEMMs (30–50% of peak) and hyper-connections lead what is left; repeats vary by up to 8 s.
+- [Qwen4-35B-A3B LoRA training 41% faster on one B200](findings/systems/qwen4_b200_training_speed.md) (2026-12-14): 298 → 177 s for ten updates, 160 → 142 GiB; a third of the time had been copies and casts around the experts; Flex beats TileLang on short-row packs, not long rows; the BF16 stream shifts the losses reproducibly.
 - [Qwen4-35B-A3B packed LoRA training on one B200](findings/systems/qwen4_b200_training_bringup.md) (2026-12-13): about 30 s per 132K-token update; ART TileLang QSA kept (−13%), FlashQLA and activation-side expert LoRA not; BF16 MoE parity unachievable, canaries waived by the user on ten-update losses.
 - [Direct FROST bindings in FP4 LoRA training](findings/systems/b200_frost_training.md) (2026-10-07): 2026-10-07.
 - [Direct variable-length NVIDIA MXFP8 attention](findings/systems/b200_nvidia_mxfp8_varlen.md) (2026-10-05): 2026-10-05.
@@ -323,8 +329,9 @@ Findings:
 
 ## Plans and designs
 
+- [Gleipnir 2 first training round: LR screen and BF16 baseline](plans/gleipnir2_training.md) (2026-12-15): planned; one Runpod B300, ID evaluation only (no OOD this round) on the vLLM build that scored the base; first a merge path, then fast recipe against the bring-up path at 5e-5 (stability and release clearance), then LR 2e-5/1e-4 on the fast recipe.
 - [Many agent sessions per GPU](plans/many_session_serving.md) (2026-12-15): aspiration, not scheduled; where one GPU runs out at ~1024 sessions (memory, not compute), candidate techniques (sparse-attention KV fetch, turn-aware prefetch, batching, streamed reloads, SSD and C2C tiers, multi-GPU routing) and first steps after Gleipnir 2 serves.
-- [Qwen4-35B-A3B training: profiling and optimization notes](plans/qwen4_training_optimization.md) (2026-12-13): backlog for the profiling round, worth deep optimization because Qwen 4 bases Gleipnir 2 and 3 (user, 2026-12-13); 30.0 s per update at about 3.5% MFU vs the 27B's 38% and NeMo's 17.5%; profile first, then n-gram table off the GPU, last-layer trim, compiled hyper-connections, expert path, FA4 for QSA, FP8 base as a memory tool; custom B200 kernels starting from SonicMoE with fused expert LoRA, judged by step time against run cost; FP4 compute not expected to help yet.
+- [Qwen4-35B-A3B training: profiling and optimization notes](plans/qwen4_training_optimization.md) (2026-12-13; updated 2026-12-15, paused by the user after round 4, [finding](findings/systems/qwen4_training_speed_round4.md)): why Qwen 4 training is worth optimizing (it bases Gleipnir 2 and 3); what the current recipe does (host n-gram table, stored layers, decision-only logits, fused kernels, B300); each original lever's outcome; the remaining tail (long-row QSA 6–7%, eager glue, last-layer trim under 2% and unsupported on Qwen 4); cautions for new kernels.
 - [Next serving image: YaRN by default, H100 support](plans/yarn_default_context.md) (2026-12-09): evidence (H100 ID within 0.0003 for both models), the H100 stack in the image, the 1M default with a `--native-rope` switch, B200 and H100 quality gates, native card figures kept, smoke and cache rebuild; ships with the admission-scheduling result.
 - [Porting the optimized serving stack to an H100](plans/h100_serving_port.md) (2026-12-08): what carries over from the B200 stack, Lambda H100 SXM5 compute, the agent-benchmark contract, B200 break-even targets and a cumulative rung ladder from stock BF16; run 2026-12-08 ([finding](findings/serving/h100_serving_port.md)).
 - [Adversarial stress tests of the released monitors](plans/adversarial_stress_testing.md) (2026-10-20): threat model, low-FPR metrics and the phase-1 attack plan for the released monitors.

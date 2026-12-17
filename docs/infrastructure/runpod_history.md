@@ -791,3 +791,117 @@ records); compiled kernels archived to
 `research/gleipnir/.runpod/caches/qwen4-train-b200-kernels.tar.zst`; terminated
 at 19:20 (`podTerminate`; `myself.pods` empty) after collection of receipts and
 logs (adapters not kept); about $26. No Pod remains.
+
+For the [Qwen 4 training profile](../../experiments/systems/qwen4_training_profile/README.md)
+(user authorization 2026-12-14, one B200, autonomous, terminated after
+collection): `9d7knn1ltroos8` (`gleipnir-qwen4-train-opt`, US-NC-2, image
+`1.3`, machine `ln97zod82rmk`, 24 vCPU, 251 GB RAM, no volume, $8.99/hour,
+snapshot `.runpod/qwen4-opt.json`). Created at 16:41 UTC and started warm from
+the bring-up's kernel archive; a resident profiling worker, isolated kernel
+checks and eight ten-update runs through 19:05; compiler caches archived to
+`research/gleipnir/.runpod/caches/qwen4-train-b200-kernels-2026-12-14.tar.zst`;
+terminated at 19:21 (`podTerminate`; `myself.pods` empty) after a dry-run
+rsync confirmed receipts, logs and final adapters were collected; about $24.
+
+Rounds 2 and 3 of the same profile (same authorization, extended that evening
+by eight hours): `p8z1ecn1zgpuop` (`gleipnir-qwen4-train-opt2`, US-NE-1, image
+`1.3`, machine `xqngmgt06h2d`, 41 vCPU, 431 GB RAM, no volume, $8.99/hour,
+snapshot `.runpod/qwen4-opt2.json`). Created at 20:05 UTC on 2026-12-14 and
+started warm from round 1's kernel archive; resident profiling workers,
+isolated kernel checks and 35 ten-update runs through 04:04 on 2026-12-15;
+compiler caches archived to
+`research/gleipnir/.runpod/caches/qwen4-train-b200-kernels-2026-12-15.tar.zst`;
+receipts, logs, arm launchers and the final adapters of `r3kw` and `r3px2`
+copied to the box and checked by checksum (other runs' ten-update adapters
+were not kept); terminated at 04:20 (`podTerminate`; `myself.pods` empty),
+about two hours inside the authorized window, when the levers left needed a
+quality check or more repeats than the window allowed; about $74.
+
+Round 4 (user instruction 2026-12-15 morning: optimize again, SonicMoE
+first, keep the Pod for further work): `672oj5zkf0pf2y`
+(`gleipnir-qwen4-train-opt3`, US-NC-2, image `1.3`, machine `hgmwgcbuiv4y`,
+24 vCPU, 251 GB RAM, no volume, $8.99/hour, snapshot
+`.runpod/qwen4-opt3.json`), created 06:42 UTC. Its host (two Xeon Platinum
+8568Y+ sockets, a 20.4-CPU quota, other tenants' load 11-16) left packs
+host-bound: the round-3 recipe took 85.9-91.2 s for ten updates. At the
+user's suggestion a Pod was requested in round 2's data center and landed on
+round 2's machine: `b2h9j70ehcrazz` (`gleipnir-qwen4-train-opt4`, US-NE-1,
+machine `xqngmgt06h2d`, 41 vCPU, 431 GB RAM, Xeon 6960P host with a 34.85-CPU
+quota, snapshot `.runpod/qwen4-opt4.json`), created 08:56 UTC; the same
+recipe took 76.8 s there. `672oj5zkf0pf2y` was terminated at 09:14 UTC
+(`podTerminate`; `myself.pods` then listed only `b2h9j70ehcrazz`) after its
+receipts, logs and the QuACK configuration file were copied to the box and
+checked by checksum; about $23. `b2h9j70ehcrazz` is kept running at the
+user's instruction. To check whether its driver-lock stalls follow
+the machine, a probe B200 was requested at the user's instruction; every data
+center reported no supply for a minute, then `p36r0894x7q7dx` (US-NC-2,
+machine `ln97zod82rmk`) was created at 16:35 UTC. A control run on
+`b2h9j70ehcrazz` showed no freezes without a training process, so an idle
+check could not tell the machines apart; the probe was terminated unused at
+16:36 UTC (`podTerminate`; `myself.pods` then listed only `b2h9j70ehcrazz`). For a B300 comparison (user instruction), `yi3tphrlsxvub8`
+(`gleipnir-qwen4-train-b300`, `NVIDIA B300 SXM6 AC`, machine `u7aqghz2bh5l`,
+AMD EPYC 9555 host with a 13.6-CPU quota, 16 vCPU, 377 GB RAM, image `1.3`, no
+volume, $9.29/hour, snapshot `.runpod/qwen4-b300.json`) was created at 18:38
+UTC. At the user's instruction `b2h9j70ehcrazz` was then terminated at 18:58
+UTC (`podTerminate`; `myself.pods` then listed only `yi3tphrlsxvub8`) after its
+results, logs, stall evidence and compiler caches
+(`research/gleipnir/.runpod/caches/qwen4-train-b200-kernels-2026-12-15-r4.tar.zst`,
+sha256 `7c86229f…`) were copied to the box and checked by checksum; about $90. The B300
+`yi3tphrlsxvub8` was terminated at the user's instruction at 22:46 UTC
+(`podTerminate`; `myself.pods` then empty) after its results, logs, compiler
+caches (`research/gleipnir/.runpod/caches/qwen4-train-b300-kernels-2026-12-15-r4.tar.zst`,
+sha256 `dbf9bdc2…`, with the QuACK B300 tuning file) were copied to the box and
+checked by checksum; about $38.
+
+## B300 for the first Gleipnir 2 training round, 2026-12-15/16
+
+At the user's instruction (begin training the monitors on a B300),
+`au6np3ippwvn6q` (`gleipnir2-first-round`, `NVIDIA B300 SXM6 AC`, machine
+`vpn1jt8ezycn`, AMD EPYC 9555 host with a 13.6-CPU quota, 16 vCPU, 377 GB RAM,
+image `1.3`, 400 GB container disk, no volume, $9.29/hour, snapshot
+`.runpod/gleipnir2-b300.json`) was created at 23:43 UTC on 2026-12-15 for
+[`gleipnir2_first_round`](../../experiments/training/gleipnir2_first_round/README.md).
+The round finished at 09:13 UTC on 2026-12-16; its adapters, scores, logs and
+compiler and vLLM caches
+(`research/gleipnir/.runpod/caches/gleipnir2-b300-caches-2026-12-16.tar.zst`,
+sha256 `ed2ed4bd…`, including the FlashQLA/TileLang target) were copied to the
+box and checked by checksum. The user asked to keep the Pod running (2026-12-16
+08:45 UTC). It then ran round 7 of the training-speed work, the NVFP4 arm, the
+three-seed average and SleightBench run `sb18`, and the nightly re-profile's
+setup (deferred to a new Pod). At the user's instruction it was terminated at
+21:45 UTC on 2026-12-16 (`podTerminate`; `myself.pods` then empty), about 22 h
+and $205 in all, after its results and logs were copied to the box (a dry-run
+comparison found nothing missing; the only differing file,
+`results/b200_attention_gdn_serving/compile_identity.json`, is the image's
+2026-10-21 copy) and the masters checked by SHA-256. Its newer compiler, NVFP4
+and vLLM caches are in
+`research/gleipnir/.runpod/caches/gleipnir2-b300-caches-2026-12-16-r2.tar.zst`
+(sha256 `3c4f9945…`), the NVFP4 and QuACK B300 tunings in
+`nvfp4-configs-v1-NVIDIA_B300_SXM6_PC.json` and
+`quack-configs-v2-NVIDIA_B300_SXM6_PC.json` beside it. The nightly
+environment and FP8 checkpoint were not kept: `nightly.sh setup` rebuilds them,
+after `data/b200_inference_benchmark` is copied to the new Pod.
+
+## B300 for Gleipnir 2 serving speed and the NemoChonk screen, 2026-12-17
+
+At the user's instruction (evaluation speed and the nightly re-profile),
+`5efmk41r6ij9pr` (`gleipnir2-eval-speed`, `NVIDIA B300 SXM6 AC`, machine
+`eh8lfre1pwb7`, 16 vCPU, 377 GB RAM, image `1.3`, 400 GB container disk, no
+volume, $9.29/hour, snapshot `.runpod/gleipnir2-eval-speed.json`) was rented at
+08:48 UTC on 2026-12-17. It ran the Gleipnir 2 serving optimization
+([`qwen4_latency`](../../experiments/serving/qwen4_latency/README.md): the
+adopted stack, interactive text latency with Gigatoken, the ID-set drift check,
+the length sweep to 1M tokens, split tie settling and the fused-selection
+negative result) and the unadapted
+[NemoChonk Nano OOD screen](../../experiments/evaluation/nemochonk_ood/README.md).
+At the user's instruction it was terminated at 18:38 UTC (`podTerminate`;
+`myself.pods` then empty), about 9.8 h and $91, after its results and logs
+(including the `/workspace` run scripts, under
+`logs/runpod/qwen4_latency/pod_workspace_2026-12-17/`) were copied to the box.
+Its compiler and runtime caches (Triton, FlashInfer, FA4 CuTe DSL, cuDNN,
+vLLM, `/root/cache` with the Gigatoken tokenizer JSON) are in
+`research/gleipnir/.runpod/caches/gleipnir2-serving-b300-caches-2026-12-17.tar.zst`
+(sha256 `cd686098…`, checked on the box). Not kept, as they are rebuilt by
+script: the BF16 merge and NVFP4 export of the seed-2 monitor (from its adapter
+on the box), the NemoChonk weights (Hugging Face, pinned revision) and the
+fork runtime (`nemochonk_ood/setup.sh`).

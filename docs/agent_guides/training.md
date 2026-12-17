@@ -111,9 +111,13 @@ what the first 27B campaign must still validate.
 
 ## Qwen4-35B-A3B training
 
-Qwen 4 trains only with `packing_recipe: qwen4_transformers_qsa`, in a separate
-environment (Transformers ≥ 5.26, PEFT ≥ 0.22; `uv.lock` keeps the frozen
-recipes' pins). The [bring-up record](../../experiments/systems/qwen4_training_bringup/README.md)
+Qwen 4 trains only with `packing_recipe: qwen4_transformers_qsa`, in the lock's
+`train` stack (`./setup_dev.sh train`: Transformers 5.27.1, PEFT 0.22.0, torch
+2.14.1+cu130, FLA 0.5.2); the GPU also needs the causal-conv1d build and
+TileLang target from the kernel archive named in the
+[profile record](../../experiments/systems/qwen4_training_profile/README.md#results).
+New runs set the [speed decision](../decisions/systems/qwen4_training_speed_recipe.md)'s
+options. The [bring-up record](../../experiments/systems/qwen4_training_bringup/README.md)
 lists what the recipe refuses, the expert-rank budget and the GPU checks still
 owed. Adapt the Gated DeltaNet projections and give the routed experts their own
 `expert_rank`; never adapt the indexer.

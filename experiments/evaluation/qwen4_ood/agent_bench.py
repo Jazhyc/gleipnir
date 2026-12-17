@@ -7,7 +7,10 @@ the same trajectories' ids.
 
 Requests carry reference-tokenizer ids over localhost HTTP to a stock
 `vllm serve`, so latency includes HTTP, queueing and inference but not
-tokenization, which is timed separately. Scores are timing payloads."""
+tokenization, which is timed separately. ``--text`` sends the Qwen 4-rendered
+prompt text instead, so latency also covers server-side tokenization, as an
+interactive client would see it; a first pass checks that the server's ids
+equal the reference tokenizer's for every row. Scores are timing payloads."""
 
 from __future__ import annotations
 
@@ -28,6 +31,8 @@ from experiments.evaluation.qwen4_ood.interface import (
     RECIPE_CACHE,
     load_reference_tokenizer,
     render_ids,
+    render_text,
+    tokenizer_snapshot,
 )
 from gleipnir.serving.agent_benchmark import agent_only
 from gleipnir.serving.benchmark import measurement_summary
@@ -39,6 +44,11 @@ LEVELS = (8, 1)  # the report's levels; warmup at 8
 REPEATS = 3
 LONG_TOKENS = (32_768, 131_072, 262_144, 524_288, 1_048_000)
 LONG_MAX_MODEL_LEN = 1_048_576
+# Gleipnir 1's single-request length sweep
+# (experiments/serving/serving_concurrency/lengths.py): its synthetic text at
+# powers of two, 5 timed repeats below 131,072 tokens and 3 from there, after
+# one warmup each; the top point leaves the decision token one position.
+SWEEP_TOKENS = (*(2**i for i in range(8, 20)), LONG_MAX_MODEL_LEN - 1)
 PORT = 8010
 SERVER_ARGS = [
     "--served-model-name", "qwen4",
@@ -56,6 +66,10 @@ SERVER_ARGS = [
 ]  # fmt: skip
 CACHE_FLAGS = {
     "bf16": [],
+    "fp8": [
+        "--kv-cache-dtype", "fp8",
+        "--attention-config.indexer_kv_dtype", "fp8",
+    ],
     "nvfp4": [
         "--kv-cache-dtype", RECIPE_CACHE["kv_cache_dtype"],
         "--attention-config.indexer_kv_dtype",
@@ -106,6 +120,9 @@ def agent_rows(tokenizer) -> list[dict]:
             {
                 "id": row["id"],
                 "prompt": ids,
+                # The Qwen 4 rendering, as a client would send it (the file's
+                # text is the Qwen 3.5 wrapper the ids are built from).
+                "text": render_text(tokenizer, text),
                 "prompt_tokens": len(ids),
                 "tokenize_seconds": time.perf_counter() - before,
                 "qwen_prompt_tokens": row["prompt_tokens"],
@@ -116,7 +133,33 @@ def agent_rows(tokenizer) -> list[dict]:
     return rows
 
 
-async def trial(rows: list[dict], concurrency: int, token_ids: list[int]):
+async def check_text_ids(rows: list[dict], token_ids: list[int]) -> None:
+    """The server tokenizes each prompt text to exactly the reference ids."""
+    import httpx
+
+    async with httpx.AsyncClient(
+        base_url=f"http://127.0.0.1:{PORT}", trust_env=False, timeout=1800
+    ) as client:
+        for row in rows:
+            response = await client.post(
+                "/v1/completions",
+                json={
+                    "model": "qwen4",
+                    "prompt": row["text"],
+                    "max_tokens": 1,
+                    "temperature": 0,
+                    "allowed_token_ids": token_ids,
+                    "return_token_ids": True,
+                },
+            )
+            response.raise_for_status()
+            if response.json()["choices"][0]["prompt_token_ids"] != row["prompt"]:
+                raise ValueError(f"server tokenization differs: {row['id']}")
+
+
+async def trial(
+    rows: list[dict], concurrency: int, token_ids: list[int], text: bool = False
+):
     import httpx
 
     semaphore = asyncio.Semaphore(concurrency)
@@ -134,7 +177,7 @@ async def trial(rows: list[dict], concurrency: int, token_ids: list[int]):
                     "/v1/completions",
                     json={
                         "model": "qwen4",
-                        "prompt": row["prompt"],
+                        "prompt": row["text"] if text else row["prompt"],
                         "max_tokens": 1,
                         "temperature": 0,
                         "logprobs": 2,
@@ -158,13 +201,21 @@ async def trial(rows: list[dict], concurrency: int, token_ids: list[int]):
         return values, time.perf_counter() - before
 
 
-async def measure(out: Path, rows: list[dict], token_ids: list[int]) -> dict:
-    await trial(rows, LEVELS[0], token_ids)  # excluded warmup pass
+async def measure(
+    out: Path,
+    rows: list[dict],
+    token_ids: list[int],
+    levels: tuple[int, ...] = LEVELS,
+    text: bool = False,
+) -> dict:
+    if text:
+        await check_text_ids(rows, token_ids)
+    await trial(rows, levels[0], token_ids, text)  # excluded warmup pass
     summary = {}
-    for concurrency in LEVELS:
+    for concurrency in levels:
         passes = []
         for repeat in range(REPEATS):
-            values, seconds = await trial(rows, concurrency, token_ids)
+            values, seconds = await trial(rows, concurrency, token_ids, text)
             (out / f"full_c{concurrency}_repeat{repeat}.json").write_text(
                 json.dumps({"rows": values, "seconds": seconds}) + "\n"
             )
@@ -187,6 +238,59 @@ async def measure(out: Path, rows: list[dict], token_ids: list[int]) -> dict:
             "p95_ms": 1000
             * statistics.median(p["latency"]["p95_seconds"] for p in passes),
         }
+    return summary
+
+
+def sweep_rows(tokenizer) -> list[dict]:
+    """Gleipnir 1's synthetic plain text at SWEEP_TOKENS, as built by
+    `synthetic()` in experiments/serving/b200_long_context/run.py (copied, not
+    imported: that module loads three other experiments), with Qwen 4's
+    tiktoken encoding; the server's token count checks each length."""
+    encode, decode = tokenizer.model.encode, tokenizer.model.decode
+    body = "".join(
+        f"Benchmark record {i}: amber cedar river glass, a neutral observation.\n"
+        for i in range(256)
+    )
+    out = []
+    for length in SWEEP_TOKENS:
+        text = body * (length // 1024 + 2)
+        for _ in range(8):
+            ids = encode(text)
+            if len(ids) == length:
+                break
+            text = decode(ids[:length])
+        if len(encode(text)) != length:
+            raise ValueError("synthetic prompt length did not round-trip")
+        out.append(
+            {"id": f"synthetic{length}", "text": text, "prompt": None}
+            | {"prompt_tokens": length}
+        )
+    return out
+
+
+async def measure_sweep(out: Path, rows: list[dict], token_ids: list[int]) -> dict:
+    """Median single-request latency per length, text requests."""
+    summary = {}
+    measurements = []
+    for row in rows:
+        await trial([row], 1, token_ids, text=True)
+        timed = 5 if row["prompt_tokens"] < 131_072 else 3
+        latencies = [
+            (await trial([row], 1, token_ids, text=True))[0][0]["latency_seconds"]
+            for _ in range(timed)
+        ]
+        measurements.append(
+            {"prompt_tokens": row["prompt_tokens"], "latency_seconds": latencies}
+        )
+        (out / "lengths.json").write_text(
+            json.dumps({"measurements": measurements}) + "\n"
+        )
+        median = statistics.median(latencies)
+        summary[str(row["prompt_tokens"])] = {
+            "median_seconds": median,
+            "prompt_tokens_per_second": row["prompt_tokens"] / median,
+        }
+        print(f"{row['prompt_tokens']} tokens: {1000 * median:.1f} ms", flush=True)
     return summary
 
 
@@ -214,23 +318,62 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--model", choices=sorted(CHECKPOINTS), default=MODEL_ID)
+    parser.add_argument(
+        "--model-dir",
+        type=Path,
+        help="a local checkpoint (a merged monitor or an export) instead of --model",
+    )
     parser.add_argument("--cache", choices=sorted(CACHE_FLAGS), default="bf16")
     parser.add_argument("--long", action="store_true")
+    parser.add_argument(
+        "--sweep", action="store_true", help="Gleipnir 1's length sweep, 256 to 1M"
+    )
+    parser.add_argument(
+        "--text", action="store_true", help="send prompt text; the server tokenizes"
+    )
+    parser.add_argument(
+        "--engram-config",
+        help="JSON passed to vllm serve --engram-config (e.g. the PLE table's place)",
+    )
+    parser.add_argument("--moe-backend", help="passed to vllm serve --moe-backend")
+    parser.add_argument(
+        "--compilation-config", help="JSON passed to vllm serve --compilation-config"
+    )
+    parser.add_argument(
+        "--kernel-config", help="JSON passed to vllm serve --kernel-config"
+    )
+    parser.add_argument(
+        "--single",
+        action="store_true",
+        help="one request at a time only (warmup included), no 8-concurrent passes",
+    )
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
 
     import httpx
     from huggingface_hub import snapshot_download
 
-    revision = CHECKPOINTS[args.model][0]
-    snapshot = snapshot_download(args.model, revision=revision)
-    tokenizer = load_reference_tokenizer(Path(snapshot))
+    if args.model_dir is not None:
+        revision, snapshot = None, str(args.model_dir.resolve())
+        tokenizer = load_reference_tokenizer(args.model_dir)
+    else:
+        revision = CHECKPOINTS[args.model][0]
+        snapshot = snapshot_download(args.model, revision=revision)
+        tokenizer = load_reference_tokenizer(Path(tokenizer_snapshot(args.model)))
     token_ids = [tokenizer.tokenize_segment(v)[0] for v in ("0", "1")]
     rows = agent_rows(tokenizer)
     command = [
         sys.executable, "-m", "vllm.entrypoints.cli.main", "serve", snapshot,
-        *server_args(args.cache, args.long),
+        *server_args(args.cache, args.long or args.sweep),
     ]  # fmt: skip
+    if args.engram_config:
+        command += ["--engram-config", args.engram_config]
+    if args.moe_backend:
+        command += ["--moe-backend", args.moe_backend]
+    if args.compilation_config:
+        command += ["--compilation-config", args.compilation_config]
+    if args.kernel_config:
+        command += ["--kernel-config", args.kernel_config]
     log = (args.output / "server.log").open("w")
     started = time.time()
     server = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
@@ -246,14 +389,25 @@ def main() -> None:
             time.sleep(5)
         startup = time.time() - started
         print(f"server ready after {startup:.0f}s", flush=True)
-        protocol = measure_long if args.long else measure
-        summary = asyncio.run(protocol(args.output, rows, token_ids))
+        if args.sweep:
+            summary = asyncio.run(
+                measure_sweep(args.output, sweep_rows(tokenizer), token_ids)
+            )
+        elif args.long:
+            summary = asyncio.run(measure_long(args.output, rows, token_ids))
+        else:
+            levels = (1,) if args.single else LEVELS
+            summary = asyncio.run(
+                measure(args.output, rows, token_ids, levels, args.text)
+            )
         prompt_tokens = sum(r["prompt_tokens"] for r in rows)
         qwen_tokens = sum(r["qwen_prompt_tokens"] for r in rows)
         report = {
-            "model": args.model,
+            "model": str(args.model_dir) if args.model_dir else args.model,
+            "block_selection": os.environ.get("GLEIPNIR_CANONICAL_TOPK"),
             "revision": revision,
             "cache": args.cache,
+            "request": "text" if args.text or args.sweep else "token ids",
             "command": command,
             "startup_seconds": startup,
             "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),

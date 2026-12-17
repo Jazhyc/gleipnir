@@ -14,6 +14,7 @@ from gleipnir.packed_sequences import (
     segmented_sdpa_interface,
 )
 from tests.helpers.paths import ROOT
+from tests.helpers.stacks import requires_serve_stack
 
 
 @pytest.mark.parametrize("lengths", [(), (0,), (-1, 2), (True,), (1.5,), (2**31,)])
@@ -51,6 +52,7 @@ def test_dense_oracle_refuses_long_context_allocation():
         PackedSequenceLayout((1025, 1024)).dense_causal_mask()
 
 
+@requires_serve_stack
 @pytest.mark.parametrize("lengths", [[7, 5], [1, 3], [63, 65]])
 def test_real_tiny_qwen_detects_missing_resets_and_mask_misuse(lengths):
     result = run_audit(
@@ -64,6 +66,7 @@ def test_real_tiny_qwen_detects_missing_resets_and_mask_misuse(lengths):
     assert result["passed"], result["cases"]
 
 
+@requires_serve_stack
 def test_audit_rejects_nonfinite_negative_controls(monkeypatch):
     monkeypatch.setattr(
         audit_cpu,
@@ -132,6 +135,7 @@ def test_segmented_sdpa_matches_dense_mask_and_has_zero_cross_gradient():
     torch.testing.assert_close(ordinary, expected)
 
 
+@requires_serve_stack
 def test_real_qwen_packed_readout_preserves_every_example():
     from transformers import Qwen3_5ForCausalLM
 

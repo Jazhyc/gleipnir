@@ -280,3 +280,119 @@ Artifacts: `results/qwen4_ood/{qwen4_35b_a3b_fp8,agent_bench_fp8_*,long_bench_fp
 and `logs/runpod/qwen4_ood_fp8/` (234 files verified by SHA-256,
 `collect.sha256`; the profile's `summary.json` was rebuilt afterwards with the
 order-based assignment).
+
+## Nightly re-profile (designed 2026-12-16, before running)
+
+At the user's request, after the first Gleipnir 2 35B round: has the latest
+vLLM nightly changed Qwen 4's speed or scores enough to move the pin, and
+where does GPU time go now? Upstream had 329 commits past the pin by
+2026-12-16 (v0.36.0rc0 cut 2026-12-15), 16 of them on Qwen 4. None fixed
+#67044, #73173, #73240 or #73791, and the NVIDIA serving kernels changed
+only in tunings for other GPUs (SM121, small shared memory). FlashInfer moved
+to 0.7.7.
+
+- **Arms.** The pin (`0.35.0rc1.dev879+g926d5b192`) and the newest nightly
+  on the day (version and commit in `runtimes.txt`), in separate
+  environments on the same B300, the FP8 recipe arm's setup, stock block
+  selection (the pin's canonical patch is reverted for the run and restored
+  after).
+- **Measures** (`nightly.sh run`). The 96 agent trajectories at 1 and 8
+  concurrent requests and the 32K–1M single prompts (`agent_bench.py`), and
+  the prefill profile by component (`profile_prefill.py`). The profile run
+  also scores the 96 trajectories twice (`--scores`), so score changes
+  between builds can be read against each build's own repeat noise. A
+  second profile of one 1,048,000-token prompt (`--long`, added 2026-12-16
+  at the user's request) splits the time that grows with context between
+  the indexer's FP8 logits and its top-k: on 2026-12-12 that part was 1% of
+  a 32K prompt and 28% of a 1M one.
+- **Long-context retrieval** (`long_retrieval.py`, added 2026-12-16 at the
+  user's request, after 4M tokens became the release target and 10M the
+  aspirational one). Haystacks of the 96 trajectories joined to 131K, 1M,
+  2M and 4M tokens hold eight flag lines; seven are distractors at fixed
+  depths, and the asked flag sits at depth 0.05, 0.25, 0.5, 0.75 or 0.95
+  with value 0 or 1 (10 prompts per length). The answer is read like a
+  score, from the `0`/`1` logprobs after `Prediction:`; the margin toward
+  the right value shows weakening before answers flip. Arms: `native`
+  (131K, 1M), `yarn2` (1M, 2M) and `yarn4` (131K to 4M), YaRN over the
+  native 1,048,576 positions, base FP8 recipe on the nightly, stock kernels,
+  prefix caching on. Reading, frozen now: the test is valid only if
+  `native` gets at least 9 of 10 at 131K; a length "retrieves" with at least
+  9 of 10 and no depth wrong for both values; YaRN's cost at native lengths
+  is `yarn4` against `native` at 1M (correct count and margins). It tests
+  the base model's positions and block selection, not the monitor's
+  judgment at those lengths, which needs scored long sessions.
+- **Reading.** Descriptive; moving the pin is the user's call. A move would
+  still need the full canary, retrieval and ID parity checks of the
+  pre-registration on the new build.
+
+Earlier numbers in this README are on a B200; only the two arms here compare.
+
+### Result: 96 trajectories, pin against nightly (2026-12-17, B300)
+
+Run one step at a time at the user's request: only the 96-trajectory benchmark
+and profile (`LONG=0 RETRIEVAL=0`, tag `nightly_20261217`, Pod
+`5efmk41r6ij9pr`); the long prompts, the 1M profile and retrieval wait. Pin
+`0.35.0rc1.dev879+g926d5b192` against nightly `0.36.0rc1.dev228+gda61df22d`
+(FlashInfer 0.7.7), official FP8 checkpoint, NVFP4 KV cache, stock block
+selection, 1,194,381 prompt tokens.
+
+| | Pin | Nightly |
+|---|---:|---:|
+| One at a time (median of 3) | 11.06 s, 108K tok/s | 10.92 s, 109K tok/s |
+| 8 concurrent | 9.89 s, 121K tok/s | 9.87 s, 121K tok/s |
+| Profiled kernel time | 10,586 ms | 10,556 ms |
+| Experts / Gated DeltaNet / hyper-connections | 36.0 / 27.7 / 15.9% | 36.1 / 27.8 / 15.9% |
+| Sparse attention / block selection | 15.7 / 1.5% | 15.6 / 1.6% |
+
+The nightly is 1.3% faster one at a time and unchanged at 8; every large
+kernel is the same within 2.5%. Scores differ by 0.0085 on average (max
+0.24), within each build's own run-to-run spread under stock block selection
+(max 0.24 pin, 0.21 nightly). No reason to move the pin for speed. The FP8
+experts include a BF16-activation GEMM (`bmm_Bf16_E4m3…`, 7.4%) beside the
+FP8 one (16.9%).
+
+## NVFP4 experts speed check (designed 2026-12-17, before running)
+
+The 96-trajectory profile puts the routed experts' two FP8 GEMMs at 24.7% of
+GPU time (about 0.9–1.0 PFLOP/s, a fifth of the B300's FP8 peak). At the
+user's request (one step at a time), this measures how much NVFP4 experts
+could gain before any export of our own monitor:
+[`RedHatAI/Qwen4-35B-A3B-NVFP4`](https://huggingface.co/RedHatAI/Qwen4-35B-A3B-NVFP4)
+@`151b6076` (Apache-2.0; routed experts NVFP4 weights and activations, group
+16, FP8 scales; other linear layers FP8 per channel; base model, not the
+monitor) through `agent_bench.py` and `profile_prefill.py --scores` on the
+nightly of `nightly_20261217`, same caches and stock kernels
+([`nvfp4_speed.sh`](nvfp4_speed.sh), config
+[`qwen4_35b_a3b_nvfp4_speed.json`](qwen4_35b_a3b_nvfp4_speed.json)).
+**Reading:** against that nightly's FP8 arm, the 96-trajectory seconds at one
+request and at 8, and the profile's expert time; scores are recorded but not
+compared for quality (a base model under another recipe). If the experts are
+not clearly faster, NVFP4 export of the monitor waits and kernel fusion comes
+first; if they are, the next step is our own export with ID quality checks.
+
+### Result (2026-12-17, B300, Pod `5efmk41r6ij9pr`)
+
+Red Hat's re-exported tokenizer files fail our audit, so the 96 trajectories
+were tokenized with the FP8 checkpoint's audited tokenizer (`TOKENIZER_FROM`
+in `interface.py`): both arms send identical token ids. Against the nightly
+arm of `nightly_20261217`:
+
+| | FP8 checkpoint | NVFP4 checkpoint | |
+|---|---:|---:|---:|
+| One at a time (median of 3) | 10.92 s | 8.88 s | 1.23× |
+| 8 concurrent | 9.87 s | 7.88 s | 1.25× |
+| Profiled kernel time | 10,556 ms | 8,609 ms | −1,947 ms |
+| Experts | 3,808 ms | 2,230 ms | −1,578 ms |
+| Gated DeltaNet | 2,935 ms | 2,728 ms | −207 ms |
+| Sparse attention | 1,644 ms | 1,550 ms | −94 ms |
+| Hyper-connections | 1,677 ms | 1,620 ms | −57 ms |
+
+The routed experts' gate/up GEMM goes from 1,785 to 616 ms (2.9×) and the
+down GEMM from 776 to 360 ms (2.2×); about 80% of the gain is the NVFP4
+experts. The FP8 projections elsewhere gain little: in Gated DeltaNet their
+GEMMs take 844 ms but a separate per-token FP8 quantization kernel adds
+343 ms, against 1,168 ms of BF16 GEMMs before; the shared expert's FP8 path
+adds its own 230 ms of quantization. **Reading:** NVFP4 experts are clearly
+faster; the next step is an NVFP4 export of the monitor's experts with ID
+quality checks. FP8 for the other projections pays only if its activation
+quantization is fused.

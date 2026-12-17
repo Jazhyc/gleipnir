@@ -1,0 +1,529 @@
+# One-request latency of Gleipnir 2 35B
+
+Started 2026-12-17 at the user's request: optimize serving kernels for the
+monitor as it will be served, one request at a time on the 96 agent
+trajectories (1,194,381 prompt tokens), with NVFP4 routed experts (the
+[export](../qwen4_nvfp4_experts/)) and the NVFP4 KV cache with an FP8 indexer
+cache (user: needed for prefix caching). Pinned vLLM `0.35.0rc1.dev879`,
+fast canonical block selection (`GLEIPNIR_CANONICAL_TOPK=stock`), one B300.
+
+- **Hypothesis.** Kernels and placement choices tuned for other models or
+  memory budgets leave latency on the table; exact fixes cut it without any
+  score change.
+- **Trial** ([`trial.sh`](trial.sh)). Applies audited source patches
+  ([`patches.py`](patches.py), each bound to the stock file's SHA-256 and
+  reverted on exit) and engine options, then measures the 96 trajectories
+  one at a time through `vllm serve` (three repeats, median), the offline
+  pass time, and the 96 scores twice in an offline engine against the
+  baseline's. A change is **exact** when all 96 scores are bitwise equal to
+  the baseline's. Since 2026-12-17 (user) a change that is not exact is
+  adopted when it is deterministic (the repeat pass equals the first) and its
+  96 scores stay close to the baseline's; no ID run unless something looks
+  badly wrong.
+- **Kernel checks** ([`check_kernels.py`](check_kernels.py)) compare a
+  replacement with the stock op on serving shapes, bitwise, on the GPU.
+
+## Results (2026-12-17, B300 Pod `5efmk41r6ij9pr`)
+
+**Adopted stack (9.43 → about 7.08 s, −25%):** the NVFP4 dense-projection export
+(`/root/merged/nvfp4-lr5e-5-s2-fp4proj`, [`export_projections.py`](export_projections.py)),
+`--moe-backend flashinfer_cutedsl`, `--engram-config '{"cpu_offload": false}'`,
+prefill CUDA graphs up to 16,384 tokens
+(`--compilation-config` from [`graphs_16k.json`](graphs_16k.json)), FlashInfer autotuning of the NVFP4 GEMMs
+(`VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS=trtllm_batch_decode_mla`), split tie
+settling in block selection (`GLEIPNIR_CANONICAL_SETTLE=split`), and the patches `gated_norm_strided_gate
+cutedsl_deterministic_finalize trim_last_layer_attn trim_qsa_rows
+qsa_nvfp4_g16 qsa_fp8_query qwen4_fast_tokenize`, with Gigatoken 0.11.0
+tokenizing prompts (`GLEIPNIR_GIGATOKEN_JSON`, the checked `tokenizer.json`
+that `setup.sh` builds with [`gigatoken_json.py`](gigatoken_json.py)).
+Measure interactive latency with `agent_bench.py --text` (`TEXT=1` in
+`trial.sh`): 7.03 s on the 96 trajectories with text requests.
+
+Each row adds to the adopted rows above it.
+
+| Trial | One request at a time | Prompt tok/s | Scores vs previous |
+|---|---:|---:|---|
+| `base_nvfp4`: unpatched | 9.43 s | 126.6K | (baseline) |
+| `gated_norm_nvfp4`: gated norm reads the strided gate in place | 9.11 s | 131.1K | bitwise equal |
+| `ple_hbm`: PLE table in HBM (`--engram-config '{"cpu_offload": false}'`) | 8.96 s | 133.3K | bitwise equal |
+| MoE backend `flashinfer_cutlass` (rejected) | 11.06 s | 108.0K | max diff 0.24 |
+| MoE backend `cutlass`, vLLM's (rejected) | 14.41 s | 82.9K | max diff 0.067 |
+| MoE backend `flashinfer_cutedsl` (rejected) | 8.75 s | 136.5K | max diff 0.098, repeats differ by up to 0.15 |
+| MoE backend `flashinfer_b12x` | does not start on SM103 | | |
+| `moe_cutedsl_det`: CuTe DSL MoE with its deterministic two-stage finalize (adopted) | 8.86 s | 134.9K | max diff 0.12, repeats equal |
+| `fp4proj`: NVFP4 Gated DeltaNet and attention projections, on the adopted stack (adopted, user) | 7.71 s | 155.0K | mean diff 0.033, max 0.30, 2 of 96 flip at 0.5; repeats equal |
+| `trim_last`: last layer's MoE, hyper-connections and final mixer on sampled rows only | 7.80 s (repeats 7.67–7.90; offline 7.42 vs 7.47) | 153.2K | mean diff 0.0025, max 0.025, no flips; repeats equal |
+| `trim_last_attn`: also the last layer's attention and output projection on sampled rows only (adopted) | 7.50 s | 159.3K | mean diff 0.0025, max 0.025, no flips; repeats equal |
+| `graphs_off`: no prefill CUDA graphs (`FULL_DECODE_ONLY`) | 8.39 s | 142.3K | max diff 0.063; repeats equal |
+| `graphs_fine`: prefill graph sizes every 64 tokens up to 8,192 (no gain) | 7.49 s | 159.5K | bitwise equal |
+| `graphs_16k`: prefill graphs up to 16,384 tokens (no gain) | 7.70 s (repeats 7.45–7.70; offline 7.25 vs 7.29) | 155.2K | max diff 0.12; repeats equal |
+| `graphs_32k`: prefill graphs up to 32,768 tokens (no gain) | 7.49 s (offline 7.29) | 159.5K | max diff 0.15; repeats equal |
+| `qsa_g16`: QSA query groups of 16 instead of FlashInfer's 8, on the adopted stack (adopted, user) | 7.37 s (offline 7.25 vs 7.29) | 162.1K | mean diff 0.017, median 0.005, max 0.17, 1 flip; repeats equal |
+| `qsa_fa4`: QSA prefill on FA4 with the selection bitmask up to 16K keys, else G16 (not adopted) | 7.82 s (offline 7.59–7.65) | 152.7K | mean diff small, max 0.17; prompts above 16K bitwise; repeats equal |
+| `qsa_fp8q`: FP8 QSA queries on the NVFP4 cache (FP8 QK and PV), on the G16 stack (adopted, user) | 7.15 s (offline 6.95 vs 7.25) | 166.9K | mean diff 0.020, median 0.007, 90th pct 0.060, max 0.20, no flips; repeats equal |
+| `gdn_cudnn`: GDN prefill on cuDNN's fused SM100 kernels (via FlashInfer) for prefills without checkpoints, on the FP8-query stack (not adopted, user: keep FlashInfer, prefix caching needs its checkpoints) | 7.07 s (offline 6.81 vs 6.95) | 168.8K | mean diff 0.020, median 0.005, max 0.23, 1 flip; repeats equal |
+| `fp4_tuned`: FlashInfer autotunes the CuTe DSL NVFP4 GEMMs (vLLM skips it by default; `VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS=trtllm_batch_decode_mla`) (adopted) | 7.11 s (offline 6.91 vs 6.95) | 167.9K | bitwise equal |
+| `lin_cutlass` / `lin_fi_cutlass` / `lin_fi_trtllm` / `lin_fi_cudnn`: other NVFP4 linear backends (`--kernel-config '{"linear_backend": …}'`), untuned CuTe DSL as base | 7.21 / 7.11 / 7.32 / 7.26 s (offline 6.98 / 6.89 / 7.07 / 7.10) | | identical / 32 differ, max 0.23 / identical / identical |
+| `graphs_16k_v2`: prefill graphs every 512 tokens from 8,192 to 16,384 on the autotuned stack (adopted, user) | offline 6.86 vs 6.91 s (8K–16K prompts −3.7%); server A/B alternating with the base: 7.10 / 7.08 vs 7.21 / 7.17 s (the trial's own server run, 7.43, was noise) | | 76 identical, max diff 0.06, no flips; repeats equal |
+| `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
+| `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
+
+- **Gated norm.** The Gated DeltaNet output norm's input guard copied the
+  strided gate (`z`, a view into the input projection's output) to a
+  contiguous buffer in every layer (103 µs at 11K tokens), then normed. Running
+  FlashInfer's own norm kernel over each token row as 32 groups of 128 that
+  share one weight reads the gate in place: bitwise equal at 1–32K tokens and
+  2.6× faster per call (0.44 → 0.17 ms at 32K).
+- **PLE table.** vLLM keeps Qwen 4's 41 GB per-layer n-gram embedding table in
+  pinned host memory by default, and the GPU read each request's rows over
+  PCIe (191 ms over the 96 requests). On a B300 the table fits in HBM beside
+  the 21 GB of other weights with room for long contexts.
+- **MoE backend.** vLLM's automatic choice, FlashInfer's TRT-LLM kernels,
+  stays. Only the CuTe DSL backend was faster (−0.21 s), but it is not
+  deterministic: one engine scored the 96 rows twice with differences up to
+  0.15, where every other configuration repeats exactly.
+  vLLM calls it with FlashInfer's default atomic fused finalize; the
+  `cutedsl_deterministic_finalize` patch asks for the deterministic two-stage
+  finalize instead, which repeats exactly and keeps half the gain (8.86 s).
+  Its finalize kernel looks slow in the profile (8% of kernel time, 2.5×
+  TRT-LLM's), but that time is mostly a programmatic-dependent-launch wait
+  overlapping the down-projection GEMM: alone it runs at 72 µs for 12.5K
+  tokens, near HBM bandwidth. A Triton rewrite that issues all eight row
+  loads at once was bitwise equal but no faster at that size (dropped).
+- **Attention group size.** vLLM's `GROUP_SIZE = 8` applies only to its
+  FlashInfer prefill path; with the NVFP4 cache vLLM attends through its NVFP4
+  path, where FlashInfer suggests the group size itself, so changing the
+  constant changed nothing (bitwise-equal scores, times within noise).
+- **Gated DeltaNet switch point.** vLLM runs the chunked recurrence below
+  8,192 tokens and FlashInfer's context-parallel one above. In the 96 traces
+  the chunked path costs about 30 µs per 1K tokens per layer and the CP path
+  19–23 µs, which suggested CP would also win below 8,192. Switching at 4,096
+  or 2,048 tokens measured within noise (8.98 / 8.93 s), so the stock point
+  stays.
+- **ID check** ([`id_check.sh`](id_check.sh), the first round's ID rows and
+  settings, against its BF16 merge; 3,012 rows).
+
+  | | BF16 merge, BF16 cache (first round) | NVFP4 experts, BF16 cache | Recipe: NVFP4 experts and KV cache, PLE in HBM, gated norm | Recipe with deterministic CuTe DSL MoE |
+  |---|---:|---:|---:|---:|
+  | Macro pAUROC@20 | 0.9207 | 0.9249 | 0.9248 | 0.9260 |
+  | Macro AUROC | 0.9812 | 0.9822 | 0.9821 | 0.9824 |
+  | Mean / max score diff vs BF16 merge | | 0.018 / 0.27 | 0.021 / 0.33 | 0.018 / 0.27 |
+  | Decisions flipped at 0.5 | | 43 | 50 | 38 |
+  | Repeat difference (16 rows) | | 0 | 0 | 0 |
+  | Scoring seconds | 305 | 262 | 250 | 246 |
+
+  Adopted stack (user: speed and drift on ID, 2026-12-17; scores against the
+  same BF16 merge; `id_fp4proj_recipe` is the recipe column's configuration
+  on the NVFP4-projection export):
+
+  | | Recipe, deterministic MoE (above) | Same on the projection export | Adopted stack |
+  |---|---:|---:|---:|
+  | Scoring seconds | 246.4 | 215.2 | **197.9** (170.8K tok/s) |
+  | Macro AUROC | 0.9824 | 0.9816 | 0.9812 |
+  | Macro pAUROC@20 | 0.9260 | 0.9231 | 0.9241 |
+  | Brier | 0.0565 | 0.0584 | 0.0577 |
+  | Recall / FPR at 0.5 | 0.937 / 0.080 | 0.905 / 0.051 | 0.905 / 0.046 |
+  | Mean signed / absolute score diff | −0.004 / 0.018 | −0.055 / 0.059 | −0.058 / 0.061 |
+  | Max score diff | 0.27 | 0.58 | 0.55 |
+  | Flips at 0.5, down / up | 22 / 16 | 122 / 4 | 134 / 4 |
+  | Repeat difference | 0 | 0 | 0 |
+
+  The NVFP4 dense projections shift ID scores down (mean −0.055, nearly
+  all flips toward negative) while keeping the ranking within 0.001 AUROC
+  and 0.003 pAUROC@20; the later kernel changes add −0.002. The 96
+  synthetic trajectories showed only a mean change of 0.033 for the
+  projections. A threshold fitted on another stack would not transfer. The
+  user keeps the projections (2026-12-17): fit thresholds on the deployed
+  stack, and train later monitors with FP4 projections too, so training
+  sees serving's quantization.
+
+  The NVFP4 KV cache costs nothing measurable on ID, and the deterministic
+  CuTe DSL MoE scores at least as well as the default backend. ID was the
+  seed-selection set, so neither is a fresh test; OOD is not run.
+- **NVFP4 dense projections (`fp4proj`, 2026-12-17, user: try them though
+  they may be less stable).** [`calibrate_projections.py`](calibrate_projections.py)
+  fixes each projection's activation scale as training fixed the experts'
+  (one eager pass, observed `max |x|` × 4 rounded up to a power of two) over
+  the 8 longest synthetic trajectories (224K tokens; input peaks 2–90);
+  [`export_projections.py`](export_projections.py) quantizes the 30 Gated
+  DeltaNet input/output and 10 attention QKV/O projections with training's
+  quantizer (one tensor scale per fused group), weight error 8.7–8.8% as for
+  the experts; the indexer, small gate projections, shared expert and MTP
+  stay BF16. vLLM serves them with FlashInfer's CuTe DSL NVFP4 linear
+  kernel. On the adopted stack: 8.84 → 7.71 s (−13%), deterministic. Scores
+  move more than for any other change (against the adopted stack: mean
+  0.033, median 0.010, 90th percentile 0.093, max 0.30, 2 of 96 decisions
+  flip at 0.5); training never saw these projections quantized.
+- **Last-layer trim (`trim_last_layer`, user: compute only what the
+  decision needs).** After layer 39's attention, which still writes every
+  token's K/V (prefix caching needs them), its MoE block, hyper-connections
+  and the final mixer run only on each request's last token, gathered from
+  the fixed-size PLE `query_start_loc` buffer so CUDA-graph shapes stay
+  static. Kernel time −1.2%, offline −0.05 s, within the server benchmark's
+  noise. The larger part of the layer, its queries, block selection and
+  sparse attention over every token (about 2.5% of GPU time), is untouched:
+  vLLM's indexer launch fuses the K/V writes with the query-side work, so
+  trimming it means splitting that launch and rebuilding the attention
+  metadata for the sampled rows.
+- **Last-layer attention trim (`trim_last_layer_attn` + `trim_qsa_rows`,
+  user).** The indexer still runs for every token (it writes the K/V and
+  indexer keys and selects blocks for every row), but only the sampled rows
+  attend: the stock NVFP4 PrimTS branch (tail clearing, then the kernel with
+  `force_single_query`, one route per row, decode splits) over those rows'
+  selected blocks, and the output projection runs on them alone. 7.71 →
+  7.50 s with the stage-1 trim, deterministic; scores move no further than
+  stage 1's (max 0.025 against the untrimmed stack). The saving grows with
+  context, as the last layer's attention does. Block selection for the
+  other rows (about 0.4% of GPU time here) still runs.
+- **CUDA graphs.** vLLM captures piecewise prefill graphs up to 8,192
+  tokens (every 256 from 2K). Without them a forward takes at least about
+  60 ms of host time whatever the length, so prompts under 8K lose 18–39 ms
+  each (0.89 s over the 96, +12%); prompts above 8K already run without
+  graphs and are GPU-bound or nearly so. Padding to the captured sizes costs
+  nothing measurable: capturing every 64 tokens gave bitwise-equal scores
+  and the same time. Capturing up to 16K or 32K tokens (3.4 and 6.1 GiB of
+  graphs against 2.5) gains nothing within noise, as the length split
+  predicts, and moves the scores of the newly captured prompts (max 0.12 and
+  0.15, still deterministic): the defaults stay.
+- **Hyper-connections (user: reduce their overhead; 2026-12-17, nothing
+  adopted).** Each sublayer runs combine + norm (Triton), the down
+  projection + SiLU and the up projection + gate mix (vLLM's tcgen05 C++
+  kernels). [`bench_hc.py`](bench_hc.py) on the B300 at 3K/12K/26K tokens:
+  combine + norm moves 6.2/6.8/6.9 TB/s, as fast as a plain copy
+  (6.2–6.6); down 3.4/4.4/4.9 and up 3.6/4.6/5.1 TB/s. The alternatives in
+  vLLM are no faster at prefill sizes (cuBLAS for down: equal, plus a SiLU
+  pass; the Triton kernels 3.5–7× slower), and down's skinny GEMM (K 8192,
+  N 272) is near its practical limit. Running the chain over token chunks so
+  one chunk's normalized streams stay in L2 is slower at every chunk size,
+  even under CUDA graphs (12K tokens: 198 µs whole, 220–368 µs in chunks of
+  4096–512), because the projections lose more efficiency at small M than L2
+  saves. What remains is traffic: the normalized copy of the 4 streams is
+  written once and read twice (32 of about 88 KB per token per sublayer).
+  Avoiding it needs new fused kernels (norm folded into the down GEMM's
+  per-stream scaling and into the up kernel), not bitwise; about 25–30% of
+  hyper-connection time, roughly 0.4 s on the 96 trajectories at most.
+- **Fused combine + norm + down in Triton (user: build fused kernels;
+  2026-12-17, negative).** [`hc_fused.py`](hc_fused.py) does a sublayer's
+  combine, per-stream norm and down/inject GEMM (+ SiLU) in one kernel,
+  either one program per token block looping over the 4 streams or one per
+  (block, stream) with fp32 partials summed in a fixed order by a small
+  epilogue (deterministic). [`check_hc_fused.py`](check_hc_fused.py):
+  numerically right (residual bitwise, normalized streams within one BF16
+  step, low rank and injection logits at BF16 noise), but 2.7–4× slower
+  than the stock pair at 3K and 12K tokens (12K: 384–680 µs against 144)
+  over every tile shape tried. Taking it apart at 12K: the combine pass
+  alone already takes the stock combine + norm's 95–124 µs, the second pass
+  over the stream (Triton cannot keep a 2048-wide row tile on chip and slice
+  it along K, so the norm must re-read it from L2) adds 50–120 µs, and the
+  in-loop GEMM another 160+. Saving the normalized streams' round trip needs
+  the stream tile staged in shared memory feeding tcgen05 directly, a
+  CuTe DSL kernel, for at most about 0.4 s on the 96 trajectories.
+- **Sparse-attention utilization and query groups (user: the QSA kernel
+  runs far below BF16 peak).** FlashInfer's NVFP4 kernel reaches 310–430
+  TFLOPS (12–17% of dense BF16) on the profiled prompts, falling with length
+  (1.7K: 416; 7.1K: 431; 16.3K: 351; 28.7K: 308). Each query token gathers
+  its own 2,048 selected keys (1.2 MB per token per layer in NVFP4), shared
+  only by the 8 query heads of a KV head, about 28 FLOPs per byte; the 28.7K
+  prompt reads about 11 TB/s from L2. The kernel attends a group of G query
+  tokens over the union of their selections; FlashInfer's policy (fitted on
+  GB300 with base Qwen 4 selections) picks G8. Forcing G16 (`qsa_nvfp4_g16`;
+  G32 would exceed 128 query rows) cut the kernel 45.2 → 38.5 ms over the
+  profiled prompts (−15%) and the benchmark 7.50 → 7.37 s, deterministic;
+  scores move as for other reorderings (mean 0.017, max 0.17, 1 flip), the
+  selected keys being unchanged. Training instead runs QSA on FA4 with a
+  per-query selection bitmask over 128-query tiles (rows up to 16K keys) and
+  a query-blocked kernel above
+  ([recipe](../../../docs/decisions/systems/qwen4_training_speed_recipe.md)).
+- **QSA on FA4 (user: training runs QSA on FA4; 2026-12-17, negative).**
+  [`qsa_fa4.py`](qsa_fa4.py) sends a single request's QSA prefill up to
+  `GLEIPNIR_QSA_FA4_MAX` keys (16,384) to training's masked kernel
+  (`gleipnir.kernels.fa4_qsa`, forward block lists only): vLLM's expansion
+  of the selected blocks and causal tail becomes the packed bitmask, K/V come
+  back from the NVFP4 cache as BF16 (bitwise equal to a torch decode of the
+  bytes, [`check_qsa_fa4.py`](check_qsa_fa4.py); FA4 within BF16 noise of
+  fp32 masked attention), and the gate is applied after. FA4 was added to
+  the serving runtime at training's pin (`setup.sh`; it installs only
+  itself). Dense causal FA4 alone (BF16, [`bench_fa4.py`](bench_fa4.py))
+  beats FlashInfer's sparse kernel on mid-length prompts (7.1K: 247 µs
+  against 473 µs per layer; 16.3K: 1.21 against 1.47 ms; 28.7K: 4.3 against
+  3.0 ms), but with the mask it is slower: 574 µs per layer at 7.1K, since
+  per-token picks of scattered 4-token blocks leave nearly every 128×128
+  tile partial, plus 0.25 ms per layer of index expansion, bitmask and gate.
+  7.37 → 7.82 s. Masked attention only pays here if a kernel skips work
+  inside partial tiles (gather), which is what FlashInfer's already does.
+  Gleipnir 1's MXFP8 attention (cuDNN, D256, dense causal) is exact for QSA
+  only up to 2,051 tokens (1 of the 96 prompts).
+- **Other QSA kernels (user: which could we try; 2026-12-17).** In the
+  runtime: FlashInfer's PrimTS sparse kernel (in use), vLLM's Triton split-K
+  NVFP4 kernel (SM11x/12x) and FlashInfer's older paged sparse kernel
+  (SM80–90), both per-token gathers without the group's key reuse (the G1
+  case FlashInfer's own sweeps rank below G8/G16); training's QSA kernels
+  (TileLang gather, FlexAttention and FA4 masks, `qsa_qblock`, whose 16
+  queries × 8 heads over their combined keys is the G16 algorithm) all take
+  BF16 K/V. PrimTS also takes FP8 queries with NVFP4 K/V, converting K/V to
+  FP8 instead of exact BF16 and running QK and PV on FP8 tensor cores;
+  `qsa_fp8_query` makes the prepare kernel write FP8 queries (unit scale, as
+  vLLM's FP8-cache path). Sparse attention 55.7 → 46.4 ms over the profiled
+  prompts, 7.37 → 7.15 s, deterministic; a precision change, scores move as
+  much as for the NVFP4 projections' smaller half (mean 0.020, max 0.20,
+  no flips).
+- **Kernels elsewhere (user: check online and cuDNN frontend; 2026-12-17).**
+  cuDNN frontend's Gated Attention Block (experimental) has a QSA mode
+  (`QsaSpec`: 4-token blocks, top-k ≤ 512, caller block lists, d256, the
+  whole gated attention sub-layer) but serves it on Rubin (SM107) only:
+  block-sparse forms are declined on SM100 and SM103 (B300) by name, and its
+  K/V caches are BF16 or FP8, not NVFP4
+  ([docs](https://docs.nvidia.com/cudnn/operations/Attention/gated_attention_block)).
+  FlashInfer's merged `mhc_fused_post_pre` (SM103) fuses GLM-5.3-style mHC
+  (dense 24-coefficient mix, Sinkhorn, hidden 4096, one norm), not Qwen 4's
+  per-stream norm and rank-256 projections
+  ([PR 6789](https://github.com/flashinfer-ai/flashinfer/pull/6789)); vLLM's
+  Qwen 4 up + gate mix kernel ([PR 64898](https://github.com/vllm-project/vllm/pull/64898))
+  is the one already in this pin. ZenQSA's NVFP4 QSA prefill kernels target
+  SM120/121 only.
+  Porting either (user asked): cuDNN's QSA prefill tile
+  (`sdpa/fwd/kernels/sm107/sparse_d256_f16.py` in cudnn-frontend 1.35.1) is
+  built from its SM100 swap-AB decode tile with `tma_gather4` loads, so it is
+  likely portable to SM103, but its work item is one query token × one KV
+  head (the 8 heads as the MMA's N), each token gathering its own keys: the
+  G1 case, without the group key reuse, BF16/FP16 K/V only. Not worth
+  porting over FlashInfer's G16 with FP8 queries on NVFP4. FlashInfer's mHC
+  kernel computes its small mix on FP32/TF32 CUDA cores; Qwen 4's rank-256
+  projections need tensor cores, so only its boundary idea carries over.
+- **Hyper-connections without the normalized copy: ceiling (user: rework the
+  HC kernels; 2026-12-17).** The plan: the combine writes the residual and
+  each stream's RMS scale instead of the normalized streams; vLLM's up +
+  gate mix kernel applies the scale and `(1 + w)` in its epilogue, where it
+  reads the streams; its down kernel (prefill: 2-SM tiles of 256 rows × 144
+  columns, so it walks the streams twice) gets a transform stage scaling each
+  shared-memory input tile by its stream's scale, `(1 + w)` folded into the
+  weight. A traffic proxy measures the ceiling before any CUDA work: the
+  combine without the copy ([`hc_fused.py`](hc_fused.py)
+  `hc_combine_rstd`, 94.6 → 66.6 µs at 12K tokens) with the stock down and
+  up kernels reading the residual in its place. The sublayer's chain drops
+  14% at 3K–12K tokens and 11% at 26K (12K: 198.8 → 171.8 µs); the down and
+  up kernels run no faster on the residual, so the whole gain is the
+  skipped write, before any cost of the transform stage. Hyper-connections
+  are 22% of GPU time, so at most about 3% (0.2 s) end to end.
+- **Gated DeltaNet kernels (user: improve or find better ones; 2026-12-17).**
+  GDN was 82 ms of 318 in the profiled prompts: NVFP4 projections 20.8,
+  the recurrence on FlashInfer 34.1 (CP path for long prompts, chunked for
+  short), causal conv 9.7, gated norm 8.4, FP4 activation quantization 5.6.
+  FlashInfer's prefill takes `backend="cudnn"` (cuDNN 9.24, frontend 1.35.1,
+  already in the runtime); [`bench_gdn.py`](bench_gdn.py), one sequence of
+  our shapes, per layer: 3.0K 101.7 → 83.8 µs, 7.1K 213.8 → 150.8 µs, 16.3K
+  317.0 → 273.2 µs, 28.7K 543.2 → 432.2 µs, outputs within 0.001; the
+  indexed state pool costs nothing here (the 3.2× SM100 slowdown of
+  FlashInfer's PR 5492 does not show), and CP from 7.1K would also beat
+  vLLM's 8,192 threshold on FlashInfer (176.7 µs). `gdn_cudnn` routes the
+  call to cuDNN when it needs no state checkpoints, and from 64 tokens takes
+  vLLM's route that reads and writes each sequence's own (zeroed) slot,
+  since cuDNN supports no separate write rows. With prefix caching on, vLLM
+  exports state checkpoints, which FlashInfer's cuDNN path lacks, so those
+  prefills stay on FlashInfer; the trials run without prefix caching. Not
+  pursued: a fused gated norm + NVFP4 quantization for the output
+  projection (vLLM fuses norm and quantization only in torch.compile passes;
+  at most about 1.5%) and the conv kernel (9.7 ms at about 4.4 TB/s).
+- **Lower-precision dense projections, microbenchmark**
+  ([`bench_projections.py`](bench_projections.py), activation quantization
+  included, unfused). Per request at 12,000 / 3,000 tokens, all dense
+  projections (Gated DeltaNet in/out, attention QKV/O, shared expert) take
+  20.9 / 5.2 ms in BF16, 20.4 / 5.7 ms in FP8 with dynamic per-token
+  activations (the stock recipe's choice; no gain, as Red Hat's build showed),
+  16.6 / 5.1 ms in FP8 with a static activation scale and 13.3 / 4.9 ms in
+  NVFP4. Nearly all of the gain is in the Gated DeltaNet and attention
+  projections (the shared expert's small GEMMs get slower): NVFP4 there
+  would save about 0.6 ms per 1K prompt tokens, roughly 0.7 s of the 96
+  trajectories. Training kept these projections in BF16 (only the routed
+  experts were NVFP4), so serving them quantized is a quality question for
+  the user.
+- **Profile of the adopted stack** (`profile_adopted`: gated norm, PLE in
+  HBM, deterministic CuTe DSL MoE, NVFP4 KV and FP8 indexer cache; 24
+  length-stratified prompts, 8.84 s on the 96). GPU busy 2,055 ms; kernel
+  time 2,183 ms counts the MoE finalize's dependent-launch wait twice.
+  Gated DeltaNet 30% (input projection GEMM 14%, near BF16 peak; recurrence
+  9%; conv 3%; norm 2%), experts 21% net (NVFP4 GEMMs 11%), sparse
+  attention 20% (attention kernel 13%, at about a quarter of BF16 peak;
+  projections 4%), hyper-connections 19% (combine-norm 9%, near HBM
+  bandwidth; up/gate mix 5%; down 4%), block selection 3%. The BF16 dense
+  projections together are 19%.
+- **GPU idle time on the adopted stack (user: measure it; 2026-12-17).**
+  [`idle_gaps.py`](idle_gaps.py) on stackless traces of all 96 requests
+  (`profile_prefill.py --no-stack`, `results/qwen4_latency/idle_trace/`),
+  against the unprofiled timed passes: kernels keep the GPU busy for 94.3%
+  of wall time; 395 ms of 6,950 ms is idle. By prompt length: under 4,096
+  tokens 3.15 ms per request (12.2% of their time), 4,096–8,192 3.09 ms
+  (7.9%), 8,192–16,384 6.99 ms (10.1%), longer 3.33 ms (2.8%). So about
+  3.1 ms per request is fixed host work outside the kernels (intake,
+  scheduling, input preparation, sampling, return), and the 23 prompts
+  above the largest CUDA-graph size (8,192) run eagerly and wait on kernel
+  launches for about 3.9 ms more each (90 ms in all, 1.3%). Larger capture
+  sizes earlier gave no gain (`graphs_16k`), consistent with padding to the
+  next size costing about what the graph saves. Even the profiler without
+  stacks slows the host enough that traced spans exceed the unprofiled wall
+  time, so the traces bound the idle time but do not apportion the fixed
+  3.1 ms.
+- **Host overhead apportioned (user: check what causes it; 2026-12-17).**
+  [`host_timeline.py`](host_timeline.py) times vLLM's request path
+  in-process with plain timers and CUDA events (in-process passes 6.93 s,
+  the same as multiprocess, so the engine-core IPC costs nothing
+  measurable). Graph-replayed prompts: the forward pass keeps the GPU busy
+  throughout (22.6 ms forward vs 22.65 ms kernel busy under 4K tokens); the
+  idle time is about 1.9–2.6 ms before the forward and 0.35 ms after, spread
+  over many small steps: attention metadata 0.63–0.81 ms (GDN builder
+  0.20), request intake 0.25–0.97 ms (grows with the token-ID list), runner
+  request state 0.29–0.39, sampling 0.31–0.37, input preparation 0.17,
+  scheduling 0.14. Eager prompts: vLLM's eager forward costs about 67 ms of
+  CPU at any length (Python in FlashInfer's CuTe DSL wrappers for MoE and
+  GEMMs, GDN and QSA wrappers, autotuner cache lookups, dataclass copies),
+  so prompts of 8,193–16,384 tokens, whose kernels take about 62 ms, wait
+  about 7.5 ms on launches; above 16K the GPU work hides it. CUDA graphs up
+  to 16,384 remove that wait (`graphs_16k_v2`).
+- **Interactive latency: text requests (user: what a user would feel;
+  2026-12-17).** The paper's serving client
+  ([`agent_benchmark.py`](../../../src/gleipnir/serving/agent_benchmark.py))
+  sends rendered prompt text, so its latency includes server tokenization;
+  this benchmark had sent token ids. `agent_bench.py --text` sends the Qwen 4
+  rendering of each prompt (`render_text`; the data file's text is the Qwen
+  3.5 wrapper, without Qwen 4's reasoning-effort header) after checking that
+  the server's ids equal the reference ids for all 96 (they do). Adopted
+  stack, one server run each (`results/qwen4_latency/interactive/`): ids
+  7.12 s (repeats 7.09–7.35), p50 60.5 ms; text **7.95 s**, p50 67.9 ms.
+  Paired per prompt, text adds a median 2.8 ms under 4K tokens, 4.6 ms at
+  4K–8K, 8.3 ms at 8K–16K and 15.7 ms above. That is vLLM's Qwen 4
+  tokenizer (`tokenizer_mode='qwen4'`, a slow Transformers tokenizer around
+  tiktoken): 7.13 ms median per prompt, 833 ms over the 96, where calling its
+  tiktoken encoding directly (`allowed_special="all"`) gives the same ids
+  in 1.40 ms median, 159 ms in all.
+- **Faster Qwen 4 tokenization (user: patch, then Gigatoken; 2026-12-17).**
+  `qwen4_fast_tokenize` sends plain text prompts in vLLM's cached tokenizer
+  straight to Qwen 4's tiktoken encoding (`allowed_special="all"`, as the
+  tokenizer's own `encode`), keeping the slow path for offsets, pairs and
+  batches: 1.36 ms median per prompt against 7.11 ms, ids equal to the slow
+  path and the reference on all 96, with and without truncation. With
+  `GLEIPNIR_GIGATOKEN_JSON` set it uses Gigatoken 0.11.0 instead, on a Qwen 4
+  `tokenizer.json` built and checked by [`gigatoken_json.py`](gigatoken_json.py)
+  (Gigatoken fails to load `tiktoken.model` itself, a Rust assertion; the
+  file is Qwen 3.5's, revision `851bf6e8`, whose BPE vocabulary and split
+  pattern equal Qwen 4's token for token, without its NFC normalizer and
+  with Qwen 4's 276 special tokens; Gigatoken then matches tiktoken on the
+  96 prompts, every special token and 514 varied texts, including
+  decomposed Unicode and reserved-token literals): 0.118 ms median. Server,
+  text requests, one run each (`results/qwen4_latency/interactive/`):
+
+  | Tokenization | 96 trajectories | p50 | Over token ids, paired median (<4K / 4–8K / 8–16K / >16K) |
+  |---|---:|---:|---|
+  | stock (slow Transformers) | 7.95 s | 67.9 ms | +2.8 / +4.6 / +8.3 / +15.7 ms |
+  | `qwen4_fast_tokenize` (tiktoken) | 7.27 s | 61.7 ms | +0.2 / +0.5 / +1.3 / +2.4 ms |
+  | with Gigatoken (adopted, user) | **7.03 s** | 60.0 ms | −0.4 / −0.4 / −0.5 / −1.2 ms |
+  | token ids (no tokenization) | 7.12 s | 60.5 ms | |
+
+  With Gigatoken, text requests beat token ids: the JSON list of ids is
+  larger to send and parse than the text.
+- **Length sweep against Gleipnir 1 (user: a curve to 1M tokens, compared
+  with Gleipnir 1; 2026-12-17).** `agent_bench.py --sweep` repeats Gleipnir
+  1's single-request sweep (`serving_concurrency/lengths.py`, the report's
+  `giga01`): its synthetic text at powers of two from 256 tokens, 5 timed
+  repeats below 131,072 and 3 from there after one warmup, text requests.
+  Qwen 4 is native to 1M, so the top point is 1,048,575 tokens (the decision
+  token needs the last position); Gleipnir 1 used YaRN from 262,144. Adopted
+  stack, Gigatoken, B300 (`results/qwen4_latency/length_sweep/`, figure
+  `length_sweep_vs_gleipnir1.svg` from
+  [`plot_length_sweep.py`](plot_length_sweep.py)); Gleipnir 1 ran on a
+  B200, and was never length-swept on a B300 (its B300 trial, on the 96
+  trajectories, was 6.6% slower for the 4B and 8.5% faster for the 27B):
+
+  | Tokens | Gleipnir 1 4B | Gleipnir 1 27B | Gleipnir 2 35B | vs 4B | vs 27B |
+  |---:|---:|---:|---:|---:|---:|
+  | 256 | 10.3 ms | 16.7 ms | 11.4 ms | 1.10× | 0.68× |
+  | 1,024 | 10.7 ms | 26.3 ms | 15.3 ms | 1.43× | 0.58× |
+  | 4,096 | 26.3 ms | 77.7 ms | 29.5 ms | 1.12× | 0.38× |
+  | 16,384 | 73.6 ms | 313.8 ms | 91.3 ms | 1.24× | 0.29× |
+  | 65,536 | 375.7 ms | 1.52 s | 379.2 ms | 1.01× | 0.25× |
+  | 131,072 | 986.3 ms | 3.80 s | 801.3 ms | 0.81× | 0.21× |
+  | 262,144 | 2.93 s | 10.71 s | 1.81 s | 0.62× | 0.17× |
+  | 524,288 | 9.79 s | 34.68 s | 4.51 s | 0.46× | 0.13× |
+  | 1,048,576 | 36.33 s | 125.90 s | 13.14 s | 0.36× | 0.10× |
+
+  The 35B is slower than the 4B below 64K tokens (by 10–43%) and faster
+  above, 2.8× at 1M; it is faster than the 27B everywhere, 9.6× at 1M. Its
+  throughput peaks at 180K tokens/s at 16–32K and still gives 80K tokens/s
+  at 1M (4B 29K, 27B 8K): with sparse attention in 10 of 40 layers its
+  latency grows far more slowly than dense attention's.
+- **Why the curve is not linear (user: expected sparse attention to scale
+  better; 2026-12-17).** Fitting `latency = a·n + b·n²` to 256K–1M gives the
+  35B a quadratic term 4.4 times smaller than the Gleipnir 1 4B's (54% of its
+  1M time against about 87%) but a 40% larger linear term (a larger model).
+  A profile of one 1,048,000-token prompt on the adopted stack
+  (`results/qwen4_latency/long_profile/`): block selection is 7.48 s of
+  13.5 s of kernels, sparse attention only 1.46 s. Selection scores every
+  earlier block for every query, which is quadratic: indexer logits
+  (`_qsa_mqa_paged_prefill_kernel`, Triton) 2.23 s, vLLM's gvr_2 top-k
+  1.33 s, and 3.89 s in `settle`, our own determinism pass
+  ([`canonical_topk.py`](../../evaluation/qwen4_ood/canonical_topk.py)),
+  which rescans each row so that ties at the 512th score go to the earliest
+  blocks. [`bench_topk.py`](bench_topk.py) (1,024 rows, exact against the
+  canonical answer in every case): FlashInfer's own radix top-k with
+  `tie_break=SMALL, deterministic=True` is exact but no faster (671 µs at 1M
+  against 1,062); a split pass (`GLEIPNIR_CANONICAL_SETTLE=split`) counts
+  each row's ties at the k-th score in parallel, sorts the given set where no
+  tie lies outside it, and rescans only the other rows: 1,062 → 376 µs at 1M,
+  291 → 128 µs at 256K with fp32 scores (no worse with heavy bf16 ties at
+  long rows; slower below 32K tokens, where it falls back to the old pass).
+  Adopted (user). `settle_split` trial: all 96 scores bitwise equal, 7.08 s (offline 6.85).
+  Length sweep (`length_sweep/split`): 262,144 tokens 1.81 → 1.73 s (−4%),
+  524,288 4.51 → 4.10 s (−9%), 1,048,575 13.14 → **11.08 s** (−16%; 3.3×
+  the Gleipnir 1 4B's 36.3 s); below 32K unchanged within noise.
+
+  Indexer logits next (user, 2026-12-17). Qwen 4's indexer has 4 query heads
+  and 1 key head of dimension 128, FP8 keys without scales and no head
+  weights; FlashInfer's DeepGEMM-style FP8 MQA logits kernels serve only 32
+  or 64 heads on SM103 (`dense_route_available`), and DeepGEMM is not in the
+  runtime. [`bench_indexer.py`](bench_indexer.py) sweeps the Triton
+  kernel's tiles (one request, 2,048 rows × 65,536 blocks at 256K tokens,
+  512 rows × 262,144 at 1M; outputs bitwise equal for every config): the
+  stock tile (32 rows × 64 keys) is within 2–3% of the best, about 220 µs
+  per call, and a variant computing the tile row-major for contiguous
+  stores is slower (348 µs). Each call writes 537 MB of FP32 logits, so
+  the kernel runs at about 2.4 TB/s of stores, a third of the B300's
+  bandwidth; the quadratic cost left (logits 2.2 s, top-k 1.3 s and
+  settling about 1 s at 1M) comes from materializing a score for every
+  query-block pair. Removing it would take a fused logits + top-k kernel
+  that keeps each row's top 512 on chip (FlashInfer's
+  `dsa_indexer_det_topk` does this for SM120 only).
+
+  Fused selection (user: "Build fused kernel"; negative result, not wired
+  in). [`fused_select.py`](fused_select.py) never writes the logits matrix:
+  a pass with the stock kernel's arithmetic stores only the maximum of each
+  group of 16 blocks, gvr_2 picks the 512 best groups (their smallest
+  maximum `T` is at most the true 512th score), per-row kernels recompute
+  the chosen groups' scores and select exactly, and rows whose 512th score
+  equals `T` with that maximum tied in an unchosen group rescan every such
+  group. [`bench_fused.py`](bench_fused.py): bitwise equal to the adopted
+  path (gvr_2 + split settling) on random, heavy-tie (8 distinct keys),
+  all-zero and two-request cases. Per 2,048 rows it is not faster: 1.87 ms
+  against 2.10 at 1M, 1.14 against 0.55 at 256K, 1.00 against 0.16 at 64K.
+  Rescoring 8,192 blocks per row reads as many keys per row as the dense
+  pass, which shares each key tile across 32 rows (about 0.9 ms per 2,048
+  rows at any width); groups of 4 cut rescoring to 0.25 ms but most rows
+  then hit the tie rescan (select 2.2 ms at 1M), and groups of 8 sit in
+  between (1.97 ms against 1.27 without gvr_2). The group-max pass itself
+  is 0.77 ms against the stock kernel's 0.87: on its own (512 rows ×
+  262,144 blocks) the multiply with loads takes 119 µs, adding ReLU and the
+  head sum costs nothing, the stock kernel's per-tile stores bring it to
+  218 µs, and the 16-block maxima reduce across threads (about 190 µs).
+  What remains: an indexer kernel that keeps each row's running top 512
+  on chip (a CuTe kernel, as FlashInfer's SM120 `dsa_indexer_det_topk`),
+  bounded by about 120 µs per 512 rows at 1M against 218 + top-k + settling
+  today.
+- **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
+  busy time, roughly constant with length: request intake, scheduling and
+  per-request state setup before the first kernel, and on short prompts
+  FlashInfer re-planning sparse attention in each of the 10 attention layers
+  (vLLM notes the same: its plan binds each layer's K/V). HTTP adds 1–7 ms per
+  request growing with length; that is the JSON token-id list the benchmark
+  sends, which text requests would replace with tokenization. The largest
+  kernels left run near hardware limits (the Gated DeltaNet input projection
+  at 83% of BF16 peak, the hyper-connection norm near HBM bandwidth), apart
+  from the sparse-attention kernel (about 24% of BF16 peak at 11K tokens) and
+  the NVFP4 expert GEMMs.

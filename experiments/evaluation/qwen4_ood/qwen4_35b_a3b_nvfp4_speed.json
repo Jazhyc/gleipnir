@@ -1,0 +1,23 @@
+{
+  "campaign_id": "qwen4-35b-a3b-nvfp4-experts-speed-v1",
+  "status": "exploratory_speed_check",
+  "purpose": "Speed ceiling of NVFP4 routed experts on the 96 agent trajectories (agent_bench.py, profile_prefill.py) against the FP8 checkpoint on the same nightly; no quality claim.",
+  "model": {
+    "id": "RedHatAI/Qwen4-35B-A3B-NVFP4",
+    "revision": "151b6076f903ebae4044c9298e599ad7f8345619",
+    "weight_format": "compressed_tensors_nvfp4_routed_experts_fp8_other_linear",
+    "dtype": "bfloat16"
+  },
+  "engine": {
+    "max_model_len": 32768,
+    "gpu_memory_utilization": 0.9,
+    "max_num_batched_tokens": 32768,
+    "seed": 20260830,
+    "cache_args": {
+      "kv_cache_dtype": "nvfp4",
+      "attention_config": {
+        "indexer_kv_dtype": "fp8"
+      }
+    }
+  }
+}
