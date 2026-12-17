@@ -266,6 +266,58 @@ PATCHES["qsa_nvfp4_g16"] = {
     "insert_before": "    if group == 8:\n        group = 16\n",
 }
 
+# QSA prefill of a single request on FA4 (training's kernel) up to
+# GLEIPNIR_QSA_FA4_MAX keys, on top of trim_qsa_rows (one patch per file).
+# The builder records the request's key length on the host.
+_QSA_BUILDER = (
+    "            seq_lens=cm.seq_lens[: cm.num_reqs],\n"
+    "        )\n"
+    "        if self.is_nvfp4 and cm.num_actual_tokens:"
+)
+_QSA_FA4_BRANCH = (
+    '        kv_len = getattr(main_metadata, "gleipnir_kv_len", 0)\n'
+    "        if (\n"
+    "            trim_rows is None\n"
+    "            and kv_len\n"
+    "            and self.impl.is_nvfp4\n"
+    "            and self.index_group is None\n"
+    "            and main_metadata.max_query_len > self._max_decode_query_len\n"
+    "        ):\n"
+    "            from experiments.serving.qwen4_latency import qsa_fa4\n"
+    "\n"
+    "            if kv_len <= qsa_fa4.max_kv():\n"
+    "                assert query is not None and output_gate is not None\n"
+    "                qsa_fa4.qsa_fa4_prefill(\n"
+    "                    self, main_metadata, query, output_gate, selected,\n"
+    "                    selected_positions, output, num_tokens, kv_len,\n"
+    "                )\n"
+    "                return\n"
+)
+PATCHES["trim_qsa_rows_fa4"] = {
+    "file": PATCHES["trim_qsa_rows"]["file"],
+    "stock_sha256": PATCHES["trim_qsa_rows"]["stock_sha256"],
+    "edits": [
+        (
+            anchor,
+            replacement.replace(_QSA_IMPL_CALL, _QSA_FA4_BRANCH + _QSA_IMPL_CALL)
+            if anchor == _QSA_IMPL_CALL
+            else replacement,
+        )
+        for anchor, replacement in PATCHES["trim_qsa_rows"]["edits"]
+    ]
+    + [
+        (
+            _QSA_BUILDER,
+            "            seq_lens=cm.seq_lens[: cm.num_reqs],\n"
+            "        )\n"
+            "        metadata.gleipnir_kv_len = (\n"
+            "            cm.max_seq_len if cm.num_reqs == 1 else 0\n"
+            "        )\n"
+            "        if self.is_nvfp4 and cm.num_actual_tokens:",
+        )
+    ],
+}
+
 
 def patched(source: str, patch: dict) -> str:
     """Apply a patch's edits: ``edits`` [(anchor, replacement)], or one
