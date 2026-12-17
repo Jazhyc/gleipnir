@@ -50,6 +50,10 @@ def canonical_topk(
     stock = mode == "stock" and stock_prefill_topk(
         logits, visible_blocks, block_topk, block_indices
     )
+    if stock and os.environ.get("GLEIPNIR_CANONICAL_SETTLE", "triton") == "triton":
+        settle_ties(logits, visible_blocks, keep, block_indices)
+        record_last_row(logits, visible_blocks, block_indices, keep)
+        return
     for start in range(0, rows, step):
         part = slice(start, start + step)
         hidden = columns >= visible_blocks[part, None]
@@ -89,6 +93,91 @@ def stock_prefill_topk(
         return False
     stock._gvr2_topk(logits, visible_blocks, block_topk, block_indices, True)
     return True
+
+
+_SETTLE_KERNEL: Any = None
+
+
+def settle_ties(
+    logits: Any, visible_blocks: Any, keep: int, block_indices: Any
+) -> None:
+    """In place: turn ``block_indices`` (any valid top-``keep``, -1 padded)
+    into the canonical answer in one pass per row (Triton): the k-th largest
+    score comes from the given set, then every visible score above it and the
+    earliest ties at it are written in ascending order, -1 after."""
+    global _SETTLE_KERNEL
+    if _SETTLE_KERNEL is None:
+        _SETTLE_KERNEL = _settle_kernel()
+    rows, width = logits.shape
+    if rows == 0:
+        return
+    _SETTLE_KERNEL[(rows,)](
+        logits,
+        logits.stride(0),
+        visible_blocks,
+        block_indices,
+        block_indices.stride(0),
+        block_indices.shape[1],
+        width,
+        KEEP=keep,
+        K_POW2=1 << (keep - 1).bit_length(),
+        BLOCK=1024,
+    )
+
+
+def _settle_kernel() -> Any:
+    import triton
+    import triton.language as tl
+
+    @triton.jit
+    def settle(
+        logits_ptr,
+        logits_stride,
+        visible_ptr,
+        index_ptr,
+        index_stride,
+        index_width,
+        width,
+        KEEP: tl.constexpr,
+        K_POW2: tl.constexpr,
+        BLOCK: tl.constexpr,
+    ):
+        row = tl.program_id(0).to(tl.int64)
+        scores = logits_ptr + row * logits_stride
+        index = index_ptr + row * index_stride
+        visible = tl.minimum(tl.load(visible_ptr + row).to(tl.int32), width)
+        k = tl.arange(0, K_POW2)
+        given = tl.load(index + k, mask=k < KEEP, other=-1).to(tl.int32)
+        valid = given >= 0
+        values = tl.load(
+            scores + tl.where(valid, given, 0), mask=valid, other=float("inf")
+        )
+        kth = tl.min(values, 0)
+        full = tl.sum(valid.to(tl.int32), 0) == KEEP
+        kth = tl.where(full, kth, float("-inf"))  # fewer visible: keep them all
+        need = KEEP - tl.sum((valid & (values > kth)).to(tl.int32), 0)
+        count = tl.sum(tl.zeros((1,), tl.int32), 0)
+        ties = tl.sum(tl.zeros((1,), tl.int32), 0)
+        # Every given index is read above, before any is overwritten below.
+        tl.debug_barrier()
+        for start in range(0, visible, BLOCK):
+            columns = start + tl.arange(0, BLOCK)
+            inside = columns < visible
+            x = tl.load(scores + columns, mask=inside, other=float("-inf"))
+            tie = (inside & (x == kth)).to(tl.int32)
+            rank = ties + tl.cumsum(tie, 0)
+            chosen = inside & ((x > kth) | ((tie == 1) & (rank <= need)))
+            c = chosen.to(tl.int32)
+            slot = count + tl.cumsum(c, 0) - 1
+            tl.store(index + slot, columns, mask=chosen)
+            count += tl.sum(c, 0)
+            ties += tl.sum(tie, 0)
+        for start in range(0, index_width, BLOCK):
+            columns = start + tl.arange(0, BLOCK)
+            pad = (columns >= count) & (columns < index_width)
+            tl.store(index + columns, tl.full((BLOCK,), -1, tl.int32), mask=pad)
+
+    return settle
 
 
 def stock_kth(logits: Any, chosen: Any, keep: int) -> Any:

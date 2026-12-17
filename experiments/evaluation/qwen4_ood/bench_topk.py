@@ -22,7 +22,7 @@ COMPRESS = 4
 ROWS = 32_768  # max_num_batched_tokens of the scoring engine
 CONTEXTS = (8_192, 32_768, 65_536, 131_072, 196_608)
 # "stock" needs the pinned vLLM's gvr_2 top-k (SM100 family).
-IMPLS = ("sort", "threshold", "stock")
+IMPLS = ("sort", "threshold", "stock-torch", "stock-triton")
 
 
 def case(context: int, rows: int, repeats: int) -> dict:
@@ -41,7 +41,8 @@ def case(context: int, rows: int, repeats: int) -> dict:
     result: dict = {"context": context, "rows": rows, "width": width}
     outs = {}
     for impl in IMPLS:
-        os.environ["GLEIPNIR_CANONICAL_TOPK"] = impl
+        os.environ["GLEIPNIR_CANONICAL_TOPK"] = impl.split("-")[0]
+        os.environ["GLEIPNIR_CANONICAL_SETTLE"] = impl.split("-")[-1]
         out = torch.empty(rows, BLOCK_TOPK, dtype=torch.int32, device="cuda")
         canon.canonical_topk(logits, visible, BLOCK_TOPK, out)  # warm-up
         begin, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))

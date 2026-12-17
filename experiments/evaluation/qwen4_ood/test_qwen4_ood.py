@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -358,10 +361,8 @@ def test_threshold_topk_equals_the_stable_sort(monkeypatch, seed):
     assert torch.equal(results["sort"], results["threshold"])
 
 
-@pytest.mark.parametrize("seed", range(6))
-def test_stock_tie_fixup_equals_the_stable_sort(monkeypatch, seed):
-    """Any valid top-k (ties broken arbitrarily, any order) becomes the sort's
-    canonical answer once its k-th score settles the ties."""
+def stock_fixup_case(seed: int, settle: str) -> bool:
+    """Sort against stock (random valid top-k, shuffled) + ``settle``."""
     import torch
 
     from experiments.evaluation.qwen4_ood import canonical_topk as canon
@@ -386,12 +387,48 @@ def test_stock_tie_fixup_equals_the_stable_sort(monkeypatch, seed):
         block_indices[:, :block_topk] = index[:, order].to(block_indices.dtype)
         return True
 
+    saved = canon.stock_prefill_topk, canon.CHUNK_ELEMENTS, canon._SETTLE_KERNEL
+    canon.stock_prefill_topk, canon.CHUNK_ELEMENTS = fake_stock, 4 * width
     results = {}
-    for impl in ("sort", "stock"):
-        monkeypatch.setenv("GLEIPNIR_CANONICAL_TOPK", impl)
-        monkeypatch.setattr(canon, "stock_prefill_topk", fake_stock)
-        monkeypatch.setattr(canon, "CHUNK_ELEMENTS", 4 * width)
-        out = torch.zeros(rows, topk + 2, dtype=torch.int32)
-        canon.canonical_topk(logits.clone(), visible, topk, out)
-        results[impl] = out
-    assert torch.equal(results["sort"], results["stock"])
+    try:
+        for impl in ("sort", "stock"):
+            os.environ["GLEIPNIR_CANONICAL_TOPK"] = impl
+            os.environ["GLEIPNIR_CANONICAL_SETTLE"] = settle
+            out = torch.zeros(rows, topk + 2, dtype=torch.int32)
+            canon.canonical_topk(logits.clone(), visible, topk, out)
+            results[impl] = out
+    finally:
+        canon.stock_prefill_topk, canon.CHUNK_ELEMENTS, canon._SETTLE_KERNEL = saved
+    return bool(torch.equal(results["sort"], results["stock"]))
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_stock_tie_fixup_equals_the_stable_sort(monkeypatch, seed):
+    """Any valid top-k (ties broken arbitrarily, any order) becomes the sort's
+    canonical answer once its k-th score settles the ties."""
+    monkeypatch.setenv("GLEIPNIR_CANONICAL_TOPK", "sort")
+    monkeypatch.setenv("GLEIPNIR_CANONICAL_SETTLE", "torch")
+    assert stock_fixup_case(seed, "torch")
+
+
+def test_triton_tie_settlement_equals_the_stable_sort():
+    """The fused Triton settlement, in Triton's CPU interpreter (it must be on
+    before Triton is imported, hence a fresh process)."""
+    pytest.importorskip("triton")
+    code = (
+        "from experiments.evaluation.qwen4_ood import test_qwen4_ood as t\n"
+        "assert all(t.stock_fixup_case(seed, 'triton') for seed in range(3))\n"
+        "print('ok')\n"
+    )
+    root = Path(__file__).resolve().parents[0]
+    while not (root / "pyproject.toml").exists():
+        root = root.parent
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "TRITON_INTERPRET": "1"},
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=1200,
+    )
+    assert result.returncode == 0 and "ok" in result.stdout, result.stderr[-3000:]
