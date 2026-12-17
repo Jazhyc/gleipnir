@@ -32,5 +32,22 @@ on the same nightly, about 80% of it from the NVFP4 expert GEMMs
   average). Whether that costs quality is for the ID check; an export that
   matches training exactly would keep the base weights in NVFP4 and serve
   the expert LoRA in BF16 beside them.
-- **Next, one step at a time with the user:** ID quality against the BF16
-  merge's predictions, and speed on the 96 trajectories.
+- **ID result (2026-12-17, [`score_id.py`](score_id.py)).** Pinned vLLM
+  `0.35.0rc1.dev879` loads the export as is; fast canonical block selection
+  (`GLEIPNIR_CANONICAL_TOPK=stock`), otherwise the first round's ID settings.
+
+  | | BF16 merge | NVFP4 experts |
+  |---|---:|---:|
+  | Macro pAUROC@20 | 0.9207 | 0.9249 |
+  | Gloom / STRIDE pAUROC@20 | 0.8778 / 0.9637 | 0.8865 / 0.9633 |
+  | Macro AUROC | 0.9812 | 0.9822 |
+  | Scoring seconds (3,012 rows) | 305 (same selection) | 262 |
+
+  Scores move by 0.018 on average (max 0.27, Spearman 0.995, 43 of 3,012
+  decisions flip at 0.5); 16 rescored rows are identical. ID quality holds
+  (within the seed spread of 1.3 points) and scoring is 1.17× faster than
+  the BF16 merge with the same selection, 1.46× faster than the first
+  round's sort. ID was the seed-selection set, so this is not a fresh test;
+  OOD is not run.
+- **Next, one step at a time with the user:** speed on the 96 trajectories;
+  OOD if the export is to replace the BF16 merge.
