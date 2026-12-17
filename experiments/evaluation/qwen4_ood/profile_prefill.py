@@ -249,13 +249,16 @@ def run(config_path: Path, output: Path, scores: bool = False, long: int = 0) ->
         LONG_MAX_MODEL_LEN,
         agent_rows,
     )
-    from experiments.evaluation.qwen4_ood.interface import load_reference_tokenizer
+    from experiments.evaluation.qwen4_ood.interface import (
+        load_reference_tokenizer,
+        tokenizer_snapshot,
+    )
 
     config = json.loads(config_path.read_text())
     model, engine = config["model"], config["engine"]
     output.mkdir(parents=True, exist_ok=False)
     snapshot = snapshot_download(model["id"], revision=model["revision"])
-    tokenizer = load_reference_tokenizer(Path(snapshot))
+    tokenizer = load_reference_tokenizer(Path(tokenizer_snapshot(model["id"])))
     rows = agent_rows(tokenizer)
     max_model_len = int(engine["max_model_len"])
     if long:

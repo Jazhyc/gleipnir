@@ -36,6 +36,19 @@ CHECKPOINTS = {  # pinned revision, required cache arguments
     FP8_MODEL_ID: (FP8_REVISION, RECIPE_CACHE),
     NVFP4_MODEL_ID: (NVFP4_REVISION, RECIPE_CACHE),
 }
+# Checkpoints whose own tokenizer files drift from the audited ones (Red Hat's
+# re-export) are tokenized with an audited checkpoint's: identical token ids.
+TOKENIZER_FROM = {NVFP4_MODEL_ID: FP8_MODEL_ID}
+
+
+def tokenizer_snapshot(model_id: str) -> str:
+    """Local snapshot holding the audited tokenizer for ``model_id``."""
+    from huggingface_hub import snapshot_download
+
+    source = TOKENIZER_FROM.get(model_id, model_id)
+    return snapshot_download(source, revision=CHECKPOINTS[source][0])
+
+
 SPARSE_ATTENTION_BUDGET = 2048  # text_config.indexer_budget
 
 

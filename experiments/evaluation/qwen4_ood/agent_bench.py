@@ -28,6 +28,7 @@ from experiments.evaluation.qwen4_ood.interface import (
     RECIPE_CACHE,
     load_reference_tokenizer,
     render_ids,
+    tokenizer_snapshot,
 )
 from gleipnir.serving.agent_benchmark import agent_only
 from gleipnir.serving.benchmark import measurement_summary
@@ -224,7 +225,7 @@ def main() -> None:
 
     revision = CHECKPOINTS[args.model][0]
     snapshot = snapshot_download(args.model, revision=revision)
-    tokenizer = load_reference_tokenizer(Path(snapshot))
+    tokenizer = load_reference_tokenizer(Path(tokenizer_snapshot(args.model)))
     token_ids = [tokenizer.tokenize_segment(v)[0] for v in ("0", "1")]
     rows = agent_rows(tokenizer)
     command = [
