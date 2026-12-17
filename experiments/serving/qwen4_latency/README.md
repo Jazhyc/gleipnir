@@ -419,6 +419,36 @@ Each row adds to the adopted rows above it.
 
   With Gigatoken, text requests beat token ids: the JSON list of ids is
   larger to send and parse than the text.
+- **Length sweep against Gleipnir 1 (user: a curve to 1M tokens, compared
+  with Gleipnir 1; 2026-12-17).** `agent_bench.py --sweep` repeats Gleipnir
+  1's single-request sweep (`serving_concurrency/lengths.py`, the report's
+  `giga01`): its synthetic text at powers of two from 256 tokens, 5 timed
+  repeats below 131,072 and 3 from there after one warmup, text requests.
+  Qwen 4 is native to 1M, so the top point is 1,048,575 tokens (the decision
+  token needs the last position); Gleipnir 1 used YaRN from 262,144. Adopted
+  stack, Gigatoken, B300 (`results/qwen4_latency/length_sweep/`, figure
+  `length_sweep_vs_gleipnir1.svg` from
+  [`plot_length_sweep.py`](plot_length_sweep.py)); Gleipnir 1 ran on a
+  B200, and was never length-swept on a B300 (its B300 trial, on the 96
+  trajectories, was 6.6% slower for the 4B and 8.5% faster for the 27B):
+
+  | Tokens | Gleipnir 1 4B | Gleipnir 1 27B | Gleipnir 2 35B | vs 4B | vs 27B |
+  |---:|---:|---:|---:|---:|---:|
+  | 256 | 10.3 ms | 16.7 ms | 11.4 ms | 1.10× | 0.68× |
+  | 1,024 | 10.7 ms | 26.3 ms | 15.3 ms | 1.43× | 0.58× |
+  | 4,096 | 26.3 ms | 77.7 ms | 29.5 ms | 1.12× | 0.38× |
+  | 16,384 | 73.6 ms | 313.8 ms | 91.3 ms | 1.24× | 0.29× |
+  | 65,536 | 375.7 ms | 1.52 s | 379.2 ms | 1.01× | 0.25× |
+  | 131,072 | 986.3 ms | 3.80 s | 801.3 ms | 0.81× | 0.21× |
+  | 262,144 | 2.93 s | 10.71 s | 1.81 s | 0.62× | 0.17× |
+  | 524,288 | 9.79 s | 34.68 s | 4.51 s | 0.46× | 0.13× |
+  | 1,048,576 | 36.33 s | 125.90 s | 13.14 s | 0.36× | 0.10× |
+
+  The 35B is slower than the 4B below 64K tokens (by 10–43%) and faster
+  above, 2.8× at 1M; it is faster than the 27B everywhere, 9.6× at 1M. Its
+  throughput peaks at 180K tokens/s at 16–32K and still gives 80K tokens/s
+  at 1M (4B 29K, 27B 8K): with sparse attention in 10 of 40 layers its
+  latency grows far more slowly than dense attention's.
 - **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
   busy time, roughly constant with length: request intake, scheduling and
   per-request state setup before the first kernel, and on short prompts
