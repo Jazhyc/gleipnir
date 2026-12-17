@@ -1,0 +1,17 @@
+{
+  "campaign_id": "gleipnir2-35b-fp4experts-speed-v1",
+  "status": "exploratory_speed_check",
+  "purpose": "96-trajectory profile of the Gleipnir 2 35B candidate as served for scoring (BF16 KV cache, canonical block selection).",
+  "model": {
+    "path": "/root/merged/nvfp4-lr5e-5-s2-fp4experts",
+    "arm": "nvfp4-lr5e-5-s2",
+    "weight_format": "nvfp4_routed_experts_rest_bf16",
+    "dtype": "bfloat16"
+  },
+  "engine": {
+    "max_model_len": 32768,
+    "gpu_memory_utilization": 0.9,
+    "max_num_batched_tokens": 32768,
+    "seed": 20260830
+  }
+}

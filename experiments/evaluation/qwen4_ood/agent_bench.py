@@ -215,6 +215,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--model", choices=sorted(CHECKPOINTS), default=MODEL_ID)
+    parser.add_argument(
+        "--model-dir",
+        type=Path,
+        help="a local checkpoint (a merged monitor or an export) instead of --model",
+    )
     parser.add_argument("--cache", choices=sorted(CACHE_FLAGS), default="bf16")
     parser.add_argument("--long", action="store_true")
     args = parser.parse_args()
@@ -223,9 +228,13 @@ def main() -> None:
     import httpx
     from huggingface_hub import snapshot_download
 
-    revision = CHECKPOINTS[args.model][0]
-    snapshot = snapshot_download(args.model, revision=revision)
-    tokenizer = load_reference_tokenizer(Path(tokenizer_snapshot(args.model)))
+    if args.model_dir is not None:
+        revision, snapshot = None, str(args.model_dir.resolve())
+        tokenizer = load_reference_tokenizer(args.model_dir)
+    else:
+        revision = CHECKPOINTS[args.model][0]
+        snapshot = snapshot_download(args.model, revision=revision)
+        tokenizer = load_reference_tokenizer(Path(tokenizer_snapshot(args.model)))
     token_ids = [tokenizer.tokenize_segment(v)[0] for v in ("0", "1")]
     rows = agent_rows(tokenizer)
     command = [
@@ -252,7 +261,8 @@ def main() -> None:
         prompt_tokens = sum(r["prompt_tokens"] for r in rows)
         qwen_tokens = sum(r["qwen_prompt_tokens"] for r in rows)
         report = {
-            "model": args.model,
+            "model": str(args.model_dir) if args.model_dir else args.model,
+            "block_selection": os.environ.get("GLEIPNIR_CANONICAL_TOPK"),
             "revision": revision,
             "cache": args.cache,
             "command": command,

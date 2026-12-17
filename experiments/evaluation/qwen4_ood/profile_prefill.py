@@ -257,8 +257,12 @@ def run(config_path: Path, output: Path, scores: bool = False, long: int = 0) ->
     config = json.loads(config_path.read_text())
     model, engine = config["model"], config["engine"]
     output.mkdir(parents=True, exist_ok=False)
-    snapshot = snapshot_download(model["id"], revision=model["revision"])
-    tokenizer = load_reference_tokenizer(Path(tokenizer_snapshot(model["id"])))
+    if "path" in model:  # a local checkpoint: a merged monitor or an export
+        snapshot = model["path"]
+        tokenizer = load_reference_tokenizer(Path(snapshot))
+    else:
+        snapshot = snapshot_download(model["id"], revision=model["revision"])
+        tokenizer = load_reference_tokenizer(Path(tokenizer_snapshot(model["id"])))
     rows = agent_rows(tokenizer)
     max_model_len = int(engine["max_model_len"])
     if long:
