@@ -1,0 +1,54 @@
+# One-request latency of Gleipnir 2 35B
+
+Started 2026-12-17 at the user's request: optimize serving kernels for the
+monitor as it will be served, one request at a time on the 96 agent
+trajectories (1,194,381 prompt tokens), with NVFP4 routed experts (the
+[export](../qwen4_nvfp4_experts/)) and the NVFP4 KV cache with an FP8 indexer
+cache (user: needed for prefix caching). Pinned vLLM `0.35.0rc1.dev879`,
+fast canonical block selection (`GLEIPNIR_CANONICAL_TOPK=stock`), one B300.
+
+- **Hypothesis.** Kernels and placement choices tuned for other models or
+  memory budgets leave latency on the table; exact fixes cut it without any
+  score change.
+- **Trial** ([`trial.sh`](trial.sh)). Applies audited source patches
+  ([`patches.py`](patches.py), each bound to the stock file's SHA-256 and
+  reverted on exit) and engine options, then measures the 96 trajectories
+  one at a time through `vllm serve` (three repeats, median), the offline
+  pass time, and the 96 scores twice in an offline engine against the
+  baseline's. A change is **exact** when all 96 scores are bitwise equal to
+  the baseline's; anything else needs an ID check before adoption.
+- **Kernel checks** ([`check_kernels.py`](check_kernels.py)) compare a
+  replacement with the stock op on serving shapes, bitwise, on the GPU.
+
+## Results (2026-12-17, B300 Pod `5efmk41r6ij9pr`)
+
+Each row adds to the adopted rows above it.
+
+| Trial | One request at a time | Prompt tok/s | Scores vs previous |
+|---|---:|---:|---|
+| `base_nvfp4`: unpatched | 9.43 s | 126.6K | (baseline) |
+| `gated_norm_nvfp4`: gated norm reads the strided gate in place | 9.11 s | 131.1K | bitwise equal |
+| `ple_hbm`: PLE table in HBM (`--engram-config '{"cpu_offload": false}'`) | 8.96 s | 133.3K | bitwise equal |
+| `moe_flashinfer_cutlass` (rejected) | 11.06 s | 108.0K | max diff 0.24 |
+
+- **Gated norm.** The Gated DeltaNet output norm's input guard copied the
+  strided gate (`z`, a view into the input projection's output) to a
+  contiguous buffer in every layer (103 µs at 11K tokens), then normed. Running
+  FlashInfer's own norm kernel over each token row as 32 groups of 128 that
+  share one weight reads the gate in place: bitwise equal at 1–32K tokens and
+  2.6× faster per call (0.44 → 0.17 ms at 32K).
+- **PLE table.** vLLM keeps Qwen 4's 41 GB per-layer n-gram embedding table in
+  pinned host memory by default, and the GPU read each request's rows over
+  PCIe (191 ms over the 96 requests). On a B300 the table fits in HBM beside
+  the 21 GB of other weights with room for long contexts.
+- **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
+  busy time, roughly constant with length: request intake, scheduling and
+  per-request state setup before the first kernel, and on short prompts
+  FlashInfer re-planning sparse attention in each of the 10 attention layers
+  (vLLM notes the same: its plan binds each layer's K/V). HTTP adds 1–7 ms per
+  request growing with length; that is the JSON token-id list the benchmark
+  sends, which text requests would replace with tokenization. The largest
+  kernels left run near hardware limits (the Gated DeltaNet input projection
+  at 83% of BF16 peak, the hyper-connection norm near HBM bandwidth), apart
+  from the sparse-attention kernel (about 24% of BF16 peak at 11K tokens) and
+  the NVFP4 expert GEMMs.
