@@ -156,6 +156,22 @@ Each row adds to the adopted rows above it.
   Avoiding it needs new fused kernels (norm folded into the down GEMM's
   per-stream scaling and into the up kernel), not bitwise; about 25–30% of
   hyper-connection time, roughly 0.4 s on the 96 trajectories at most.
+- **Fused combine + norm + down in Triton (user: build fused kernels;
+  2026-12-17, negative).** [`hc_fused.py`](hc_fused.py) does a sublayer's
+  combine, per-stream norm and down/inject GEMM (+ SiLU) in one kernel,
+  either one program per token block looping over the 4 streams or one per
+  (block, stream) with fp32 partials summed in a fixed order by a small
+  epilogue (deterministic). [`check_hc_fused.py`](check_hc_fused.py):
+  numerically right (residual bitwise, normalized streams within one BF16
+  step, low rank and injection logits at BF16 noise), but 2.7–4× slower
+  than the stock pair at 3K and 12K tokens (12K: 384–680 µs against 144)
+  over every tile shape tried. Taking it apart at 12K: the combine pass
+  alone already takes the stock combine + norm's 95–124 µs, the second pass
+  over the stream (Triton cannot keep a 2048-wide row tile on chip and slice
+  it along K, so the norm must re-read it from L2) adds 50–120 µs, and the
+  in-loop GEMM another 160+. Saving the normalized streams' round trip needs
+  the stream tile staged in shared memory feeding tcgen05 directly, a
+  CuTe DSL kernel, for at most about 0.4 s on the 96 trajectories.
 - **Lower-precision dense projections, microbenchmark**
   ([`bench_projections.py`](bench_projections.py), activation quantization
   included, unfused). Per request at 12,000 / 3,000 tokens, all dense
