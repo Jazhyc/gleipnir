@@ -8,6 +8,10 @@ canonical block selection), and compare row by row with that merge.
         --model /root/merged/nvfp4-lr5e-5-s2-fp4experts \\
         --reference results/gleipnir2_first_round/nvfp4-lr5e-5-s2/predictions.jsonl \\
         --output results/qwen4_nvfp4_experts/nvfp4-lr5e-5-s2/id
+
+``--engine-args`` adds LLM arguments (JSON), recorded in the report, e.g. the
+serving recipe's NVFP4 KV cache: '{"kv_cache_dtype": "nvfp4",
+"attention_config": {"indexer_kv_dtype": "fp8"}}'.
 """
 
 from __future__ import annotations
@@ -47,7 +51,12 @@ def compare(rows: list[dict[str, Any]], reference: list[dict[str, Any]]) -> dict
     }
 
 
-def run(model: Path, reference: Path, output: Path) -> None:
+def run(
+    model: Path,
+    reference: Path,
+    output: Path,
+    engine_args: dict[str, Any] | None = None,
+) -> None:
     import vllm
     from vllm import LLM, SamplingParams
 
@@ -92,6 +101,7 @@ def run(model: Path, reference: Path, output: Path) -> None:
         max_num_batched_tokens=max_len,
         enable_prefix_caching=False,
         seed=SEED,
+        **(engine_args or {}),
     )
     startup = time.time() - started
 
@@ -135,6 +145,7 @@ def run(model: Path, reference: Path, output: Path) -> None:
         "model": str(model),
         "vllm_version": vllm.__version__,
         "block_selection": os.environ.get("GLEIPNIR_CANONICAL_TOPK", "sort"),
+        "engine_args": engine_args or {},
         "engine_startup_seconds": startup,
         "scoring_seconds": seconds,
         "prompt_tokens_per_second": summary["prompt_tokens"]["total"] / seconds,
@@ -154,8 +165,13 @@ def main() -> None:
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--engine-args",
+        type=json.loads,
+        help="JSON of extra LLM arguments, e.g. the serving recipe's NVFP4 KV cache",
+    )
     args = parser.parse_args()
-    run(args.model, args.reference, args.output)
+    run(args.model, args.reference, args.output, args.engine_args)
 
 
 if __name__ == "__main__":
