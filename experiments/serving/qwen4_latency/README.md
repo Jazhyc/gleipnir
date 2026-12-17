@@ -33,6 +33,7 @@ Each row adds to the adopted rows above it.
 | MoE backend `cutlass`, vLLM's (rejected) | 14.41 s | 82.9K | max diff 0.067 |
 | MoE backend `flashinfer_cutedsl` (rejected) | 8.75 s | 136.5K | max diff 0.098, repeats differ by up to 0.15 |
 | MoE backend `flashinfer_b12x` | does not start on SM103 | | |
+| `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
 - **Gated norm.** The Gated DeltaNet output norm's input guard copied the
   strided gate (`z`, a view into the input projection's output) to a
@@ -48,6 +49,16 @@ Each row adds to the adopted rows above it.
   stays. Only the CuTe DSL backend was faster (−0.21 s), but it is not
   deterministic: one engine scored the 96 rows twice with differences up to
   0.15, where every other configuration repeats exactly.
+- **Attention group size.** vLLM's `GROUP_SIZE = 8` applies only to its
+  FlashInfer prefill path; with the NVFP4 cache vLLM attends through its NVFP4
+  path, where FlashInfer suggests the group size itself, so changing the
+  constant changed nothing (bitwise-equal scores, times within noise).
+- **Gated DeltaNet switch point.** vLLM runs the chunked recurrence below
+  8,192 tokens and FlashInfer's context-parallel one above. In the 96 traces
+  the chunked path costs about 30 µs per 1K tokens per layer and the CP path
+  19–23 µs, so CP would likely also win somewhat below 8,192; at most about
+  30 ms over the benchmark, and the two paths are not bit-identical. Not
+  tried.
 - **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
   busy time, roughly constant with length: request intake, scheduling and
   per-request state setup before the first kernel, and on short prompts
