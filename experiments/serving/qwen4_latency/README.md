@@ -54,7 +54,7 @@ Each row adds to the adopted rows above it.
 | `qsa_g16`: QSA query groups of 16 instead of FlashInfer's 8, on the adopted stack (adopted, user) | 7.37 s (offline 7.25 vs 7.29) | 162.1K | mean diff 0.017, median 0.005, max 0.17, 1 flip; repeats equal |
 | `qsa_fa4`: QSA prefill on FA4 with the selection bitmask up to 16K keys, else G16 (not adopted) | 7.82 s (offline 7.59–7.65) | 152.7K | mean diff small, max 0.17; prompts above 16K bitwise; repeats equal |
 | `qsa_fp8q`: FP8 QSA queries on the NVFP4 cache (FP8 QK and PV), on the G16 stack (adopted, user) | 7.15 s (offline 6.95 vs 7.25) | 166.9K | mean diff 0.020, median 0.007, 90th pct 0.060, max 0.20, no flips; repeats equal |
-| `gdn_cudnn`: GDN prefill on cuDNN's fused SM100 kernels (via FlashInfer) for prefills without checkpoints, on the FP8-query stack | 7.07 s (offline 6.81 vs 6.95) | 168.8K | mean diff 0.020, median 0.005, max 0.23, 1 flip; repeats equal |
+| `gdn_cudnn`: GDN prefill on cuDNN's fused SM100 kernels (via FlashInfer) for prefills without checkpoints, on the FP8-query stack (not adopted, user: keep FlashInfer, prefix caching needs its checkpoints) | 7.07 s (offline 6.81 vs 6.95) | 168.8K | mean diff 0.020, median 0.005, max 0.23, 1 flip; repeats equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
