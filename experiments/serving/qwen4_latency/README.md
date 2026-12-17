@@ -54,6 +54,7 @@ Each row adds to the adopted rows above it.
 | `qsa_g16`: QSA query groups of 16 instead of FlashInfer's 8, on the adopted stack (adopted, user) | 7.37 s (offline 7.25 vs 7.29) | 162.1K | mean diff 0.017, median 0.005, max 0.17, 1 flip; repeats equal |
 | `qsa_fa4`: QSA prefill on FA4 with the selection bitmask up to 16K keys, else G16 (not adopted) | 7.82 s (offline 7.59–7.65) | 152.7K | mean diff small, max 0.17; prompts above 16K bitwise; repeats equal |
 | `qsa_fp8q`: FP8 QSA queries on the NVFP4 cache (FP8 QK and PV), on the G16 stack (adopted, user) | 7.15 s (offline 6.95 vs 7.25) | 166.9K | mean diff 0.020, median 0.007, 90th pct 0.060, max 0.20, no flips; repeats equal |
+| `gdn_cudnn`: GDN prefill on cuDNN's fused SM100 kernels (via FlashInfer) for prefills without checkpoints, on the FP8-query stack | 7.07 s (offline 6.81 vs 6.95) | 168.8K | mean diff 0.020, median 0.005, max 0.23, 1 flip; repeats equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
@@ -269,6 +270,25 @@ Each row adds to the adopted rows above it.
   up kernels run no faster on the residual, so the whole gain is the
   skipped write, before any cost of the transform stage. Hyper-connections
   are 22% of GPU time, so at most about 3% (0.2 s) end to end.
+- **Gated DeltaNet kernels (user: improve or find better ones; 2026-12-17).**
+  GDN was 82 ms of 318 in the profiled prompts: NVFP4 projections 20.8,
+  the recurrence on FlashInfer 34.1 (CP path for long prompts, chunked for
+  short), causal conv 9.7, gated norm 8.4, FP4 activation quantization 5.6.
+  FlashInfer's prefill takes `backend="cudnn"` (cuDNN 9.24, frontend 1.35.1,
+  already in the runtime); [`bench_gdn.py`](bench_gdn.py), one sequence of
+  our shapes, per layer: 3.0K 101.7 → 83.8 µs, 7.1K 213.8 → 150.8 µs, 16.3K
+  317.0 → 273.2 µs, 28.7K 543.2 → 432.2 µs, outputs within 0.001; the
+  indexed state pool costs nothing here (the 3.2× SM100 slowdown of
+  FlashInfer's PR 5492 does not show), and CP from 7.1K would also beat
+  vLLM's 8,192 threshold on FlashInfer (176.7 µs). `gdn_cudnn` routes the
+  call to cuDNN when it needs no state checkpoints, and from 64 tokens takes
+  vLLM's route that reads and writes each sequence's own (zeroed) slot,
+  since cuDNN supports no separate write rows. With prefix caching on, vLLM
+  exports state checkpoints, which FlashInfer's cuDNN path lacks, so those
+  prefills stay on FlashInfer; the trials run without prefix caching. Not
+  pursued: a fused gated norm + NVFP4 quantization for the output
+  projection (vLLM fuses norm and quantization only in torch.compile passes;
+  at most about 1.5%) and the conv kernel (9.7 ms at about 4.4 TB/s).
 - **Lower-precision dense projections, microbenchmark**
   ([`bench_projections.py`](bench_projections.py), activation quantization
   included, unfused). Per request at 12,000 / 3,000 tokens, all dense

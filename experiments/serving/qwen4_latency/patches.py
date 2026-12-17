@@ -356,6 +356,14 @@ PATCHES["gdn_cudnn"] = {
             "        state_indices=state_indices,\n"
             '        backend="cudnn" if gleipnir_cudnn else "flashinfer",\n',
         ),
+        (
+            # Take the route that reads and writes each sequence's own slot
+            # (zeroed when fresh) from 64 tokens, not 8,192: cuDNN supports
+            # it, not separate write rows; the cuDNN call itself runs non-CP.
+            "        use_cp = (\n"
+            "            attn_metadata.num_prefill_tokens >= _FI_GDN_PREFILL_CP_MIN_TOKENS\n",  # noqa: E501
+            "        use_cp = (\n            attn_metadata.num_prefill_tokens >= 64\n",
+        ),
     ],
 }
 
