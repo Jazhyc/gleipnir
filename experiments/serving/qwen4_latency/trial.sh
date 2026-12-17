@@ -9,11 +9,12 @@
 # JSON engram config, e.g. '{"cpu_offload": false}' keeps the PLE table in HBM.
 # MOE names a vLLM MoE backend (default: vLLM's choice). COMPILATION is a JSON
 # vLLM compilation config (CUDA-graph mode and capture sizes); KERNEL a JSON
-# vLLM kernel config (for example the linear GEMM backend).
+# vLLM kernel config (for example the linear GEMM backend). TEXT=1 sends the
+# benchmark's prompts as text (server-side tokenization).
 #   TRIAL=gated_norm PATCHES="gated_norm_strided_gate" bash trial.sh
 set -euo pipefail
 cd /workspace/gleipnir
-TRIAL=${TRIAL:?name the trial} PATCHES=${PATCHES:-} SUBSET=${SUBSET:-4} CACHE=${CACHE:-nvfp4} ENGRAM=${ENGRAM:-} MOE=${MOE:-} COMPILATION=${COMPILATION:-} KERNEL=${KERNEL:-}
+TRIAL=${TRIAL:?name the trial} PATCHES=${PATCHES:-} SUBSET=${SUBSET:-4} CACHE=${CACHE:-nvfp4} ENGRAM=${ENGRAM:-} MOE=${MOE:-} COMPILATION=${COMPILATION:-} KERNEL=${KERNEL:-} TEXT=${TEXT:-}
 BASE=${BASE:-results/qwen4_latency/base_nvfp4/profile/scores.json}
 MODEL=${MODEL:-/root/merged/nvfp4-lr5e-5-s2-fp4experts}
 R=results/qwen4_latency/$TRIAL L=logs/runpod/qwen4_latency/$TRIAL
@@ -41,7 +42,7 @@ if compilation: a["compilation_config"] = json.loads(compilation)
 if kernel: a["kernel_config"] = json.loads(kernel)
 print(json.dumps(a))' "$CACHE" "$ENGRAM" "$MOE" "$COMPILATION" "$KERNEL")}}
 JSON
-$RT/bin/python -m $M.agent_bench --output $R/agent_bench --model-dir $MODEL --cache $CACHE --single ${ENGRAM:+--engram-config "$ENGRAM"} ${MOE:+--moe-backend "$MOE"} ${COMPILATION:+--compilation-config "$COMPILATION"} ${KERNEL:+--kernel-config "$KERNEL"} > $L/agent_bench.log 2>&1
+$RT/bin/python -m $M.agent_bench --output $R/agent_bench --model-dir $MODEL --cache $CACHE --single ${ENGRAM:+--engram-config "$ENGRAM"} ${MOE:+--moe-backend "$MOE"} ${COMPILATION:+--compilation-config "$COMPILATION"} ${KERNEL:+--kernel-config "$KERNEL"} ${TEXT:+--text} > $L/agent_bench.log 2>&1
 $RT/bin/python -m $M.profile_prefill run --scores --subset $SUBSET --config $R/profile.json --output $R/profile > $L/profile.log 2>&1
 $RT/bin/python -m $M.profile_prefill summarize --output $R/profile > $L/profile_summary.txt 2>&1
 python3 - $R $BASE <<'PY' | tee $R/trial.json

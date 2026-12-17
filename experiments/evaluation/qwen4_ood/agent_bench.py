@@ -7,7 +7,10 @@ the same trajectories' ids.
 
 Requests carry reference-tokenizer ids over localhost HTTP to a stock
 `vllm serve`, so latency includes HTTP, queueing and inference but not
-tokenization, which is timed separately. Scores are timing payloads."""
+tokenization, which is timed separately. ``--text`` sends the rendered prompt
+text instead, so latency also covers server-side tokenization, as an
+interactive client would see it; a first pass checks that the server's ids
+equal the reference tokenizer's for every row. Scores are timing payloads."""
 
 from __future__ import annotations
 
@@ -111,6 +114,7 @@ def agent_rows(tokenizer) -> list[dict]:
             {
                 "id": row["id"],
                 "prompt": ids,
+                "text": row["prompt"],
                 "prompt_tokens": len(ids),
                 "tokenize_seconds": time.perf_counter() - before,
                 "qwen_prompt_tokens": row["prompt_tokens"],
@@ -121,7 +125,33 @@ def agent_rows(tokenizer) -> list[dict]:
     return rows
 
 
-async def trial(rows: list[dict], concurrency: int, token_ids: list[int]):
+async def check_text_ids(rows: list[dict], token_ids: list[int]) -> None:
+    """The server tokenizes each prompt text to exactly the reference ids."""
+    import httpx
+
+    async with httpx.AsyncClient(
+        base_url=f"http://127.0.0.1:{PORT}", trust_env=False, timeout=1800
+    ) as client:
+        for row in rows:
+            response = await client.post(
+                "/v1/completions",
+                json={
+                    "model": "qwen4",
+                    "prompt": row["text"],
+                    "max_tokens": 1,
+                    "temperature": 0,
+                    "allowed_token_ids": token_ids,
+                    "return_token_ids": True,
+                },
+            )
+            response.raise_for_status()
+            if response.json()["choices"][0]["prompt_token_ids"] != row["prompt"]:
+                raise ValueError(f"server tokenization differs: {row['id']}")
+
+
+async def trial(
+    rows: list[dict], concurrency: int, token_ids: list[int], text: bool = False
+):
     import httpx
 
     semaphore = asyncio.Semaphore(concurrency)
@@ -139,7 +169,7 @@ async def trial(rows: list[dict], concurrency: int, token_ids: list[int]):
                     "/v1/completions",
                     json={
                         "model": "qwen4",
-                        "prompt": row["prompt"],
+                        "prompt": row["text"] if text else row["prompt"],
                         "max_tokens": 1,
                         "temperature": 0,
                         "logprobs": 2,
@@ -164,14 +194,20 @@ async def trial(rows: list[dict], concurrency: int, token_ids: list[int]):
 
 
 async def measure(
-    out: Path, rows: list[dict], token_ids: list[int], levels: tuple[int, ...] = LEVELS
+    out: Path,
+    rows: list[dict],
+    token_ids: list[int],
+    levels: tuple[int, ...] = LEVELS,
+    text: bool = False,
 ) -> dict:
-    await trial(rows, levels[0], token_ids)  # excluded warmup pass
+    if text:
+        await check_text_ids(rows, token_ids)
+    await trial(rows, levels[0], token_ids, text)  # excluded warmup pass
     summary = {}
     for concurrency in levels:
         passes = []
         for repeat in range(REPEATS):
-            values, seconds = await trial(rows, concurrency, token_ids)
+            values, seconds = await trial(rows, concurrency, token_ids, text)
             (out / f"full_c{concurrency}_repeat{repeat}.json").write_text(
                 json.dumps({"rows": values, "seconds": seconds}) + "\n"
             )
@@ -228,6 +264,9 @@ def main() -> None:
     )
     parser.add_argument("--cache", choices=sorted(CACHE_FLAGS), default="bf16")
     parser.add_argument("--long", action="store_true")
+    parser.add_argument(
+        "--text", action="store_true", help="send prompt text; the server tokenizes"
+    )
     parser.add_argument(
         "--engram-config",
         help="JSON passed to vllm serve --engram-config (e.g. the PLE table's place)",
@@ -290,7 +329,9 @@ def main() -> None:
             summary = asyncio.run(measure_long(args.output, rows, token_ids))
         else:
             levels = (1,) if args.single else LEVELS
-            summary = asyncio.run(measure(args.output, rows, token_ids, levels))
+            summary = asyncio.run(
+                measure(args.output, rows, token_ids, levels, args.text)
+            )
         prompt_tokens = sum(r["prompt_tokens"] for r in rows)
         qwen_tokens = sum(r["qwen_prompt_tokens"] for r in rows)
         report = {
@@ -298,6 +339,7 @@ def main() -> None:
             "block_selection": os.environ.get("GLEIPNIR_CANONICAL_TOPK"),
             "revision": revision,
             "cache": args.cache,
+            "request": "text" if args.text else "token ids",
             "command": command,
             "startup_seconds": startup,
             "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
