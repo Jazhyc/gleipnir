@@ -161,6 +161,39 @@ with no rejections: 59,178,752 input tokens, $2.49 at $0.042/M.
   tables keep both.
 - **Artifacts.** `results/decision_models_ood/jev_1_14/`.
 
+## Jev 1.16 (2026-12-17)
+
+User-requested ([amendment](../../../experiments/evaluation/decision_models_ood/README.md#amendment-jev-116-2026-12-17-before-any-paid-call)).
+`typesafe/jev-1.16`, pinned to TypeSafe, revision `jev-1.16-20261216`.
+- **Run:** the canary passed, and the longest state (31,317 tokens) was
+  answered. All 6,395 OOD rows answered with no rejections: 59,178,752 input
+  tokens.
+- **Cost:** $1.24 billed at the discounted $0.021/M, and **$2.49 at the
+  undiscounted $0.042/M** used for the cost, the same as 1.13 and 1.14.
+
+| Monitor | Mean-OOD pAUROC@20 | Mean AUROC | Recall at 1% FPR | USD / 1K |
+|---|---:|---:|---:|---:|
+| Jev 1.16 | 0.8896 | 0.9456 | 0.790 | 0.3887 |
+| Jev 1.14 | 0.8763 | 0.9393 | 0.783 | 0.3887 |
+| Jev 1.13 | 0.8495 | 0.9269 | 0.733 | 0.3887 |
+
+| Benchmark | AgentDojo | CUA-SHADE | IaC | MLE | Rogue Eval | SHADE |
+|---|---:|---:|---:|---:|---:|---:|
+| Jev 1.16 pAUROC@20 | 0.9967 | 0.8398 | 0.9884 | 0.9913 | 0.9758 | 0.5456 |
+
+- **Better than 1.14 at the same list price,** by 0.013 pAUROC@20. Most of
+  the gain is on Rogue Eval (+0.042) and SHADE-Arena (+0.026). Pooled FPR at
+  0.5 halves (0.062 against 0.139).
+- **Still off the frontier.** d1-ultra (0.8929 at $0.3472/1K) beats it on
+  both score and cost. pplx-decider v1.2 and v1.3 (0.8956 and 0.8942 at about
+  $0.176/1K) score higher at under half the cost; it stays off the frontier
+  even at its billed price.
+- **Recall at 1% FPR:** 0.790 is below Mercury Decide (0.821), pplx-decider
+  v1.3 (0.815) and d1-ultra (0.844). Scores are still coarse: 100 distinct
+  values from 0.01 to 1.00.
+- **Artifacts.** `results/decision_models_ood/jev_1_16/`; recall at 1% FPR in
+  `results/ood_recall_at_fpr/recall_at_fpr.json`.
+
 ## Drex Max (2026-11-20)
 
 User-requested after the Drex report (arXiv:2611.07854) was cited in the

@@ -120,6 +120,18 @@
       ]
     },
     {
+      "name": "Jev 1.16",
+      "group": "Decision model",
+      "files": [
+        "results/decision_models_ood/jev_1_16/full/scores.jsonl"
+      ],
+      "score_field": "score",
+      "registry_pauroc20": 0.8896,
+      "cost_usd_per_1k": [
+        0.3887
+      ]
+    },
+    {
       "name": "Drex Max",
       "group": "Decision model",
       "files": [
