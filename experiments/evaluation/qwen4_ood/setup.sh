@@ -23,6 +23,9 @@ uv venv -q --python 3.12 $RT
 uv pip install -q --python $RT/bin/python "vllm==0.35.0rc1.dev879+g926d5b192" --prerelease=allow \
   --extra-index-url https://wheels.vllm.ai/$COMMIT --index-strategy unsafe-best-match > $L/install.log 2>&1
 uv pip install -q --python $RT/bin/python pandas scikit-learn httpx >> $L/install.log 2>&1
+# FA4 at the training lock's pin, for the serving latency trials' QSA path; it
+# adds only itself (CuTe DSL and FlashInfer unchanged).
+uv pip install -q --python $RT/bin/python "flash-attn-4[cu13]==4.0.0b43" >> $L/install.log 2>&1
 uv pip freeze --python $RT/bin/python > $L/runtime_freeze.txt
 echo "runtime installed $(date -Is)"
 $RT/bin/python -c "import vllm, torch, transformers; print('runtime', vllm.__version__, torch.__version__, transformers.__version__, torch.version.cuda)"
