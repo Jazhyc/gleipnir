@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# ID check of a latency configuration: the NVFP4-experts export served with
+# ID check of a latency configuration: MODEL (default the adopted NVFP4
+# projection export; the experts-only export was deleted 2026-12-17) served with
 # the NVFP4 KV cache, PATCHES applied, ENGINE (JSON LLM arguments merged into
 # the cache arguments), scored as the first round scored ID and compared with
 # its BF16 merge row by row ([`score_id.py`](../qwen4_nvfp4_experts/score_id.py)).
@@ -7,7 +8,7 @@
 set -euo pipefail
 cd /workspace/gleipnir
 NAME=${NAME:?name the check} PATCHES=${PATCHES:-} ENGINE=${ENGINE:-'{}'}
-MODEL=/root/merged/nvfp4-lr5e-5-s2-fp4experts
+MODEL=${MODEL:-/root/merged/nvfp4-lr5e-5-s2-fp4proj}
 REF=results/gleipnir2_first_round/nvfp4-lr5e-5-s2/predictions.jsonl
 R=results/qwen4_latency/id_$NAME L=logs/runpod/qwen4_latency/id_$NAME
 Q=experiments.serving.qwen4_latency
