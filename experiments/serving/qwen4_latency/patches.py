@@ -367,6 +367,46 @@ PATCHES["gdn_cudnn"] = {
     ],
 }
 
+# Qwen 4's tokenizer is tiktoken behind a slow Transformers tokenizer, whose
+# __call__ (what vLLM's renderer uses) splits and maps tokens in Python: 7.1
+# ms per benchmark prompt against 1.4 ms for the same ids from tiktoken. Plain
+# text prompts go straight to the tokenizer's own tiktoken encoding, as its
+# encode() does; anything else (offsets, pairs, batches) keeps the slow path.
+PATCHES["qwen4_fast_tokenize"] = {
+    "file": "tokenizers/hf.py",
+    "stock_sha256": "ace67fc3e51f57519c886a759779ce238598e70eb1eaefec7bc14b876545649c",  # noqa: E501
+    "edits": [
+        (
+            "        def __reduce__(self):\n"
+            "            return get_cached_tokenizer, (tokenizer,)\n",
+            '        if hasattr(tokenizer, "_encode_text_piece"):\n'
+            "\n"
+            "            def __call__(self, text=None, *args, **kwargs):\n"
+            "                plain = {\n"
+            '                    "truncation", "max_length", "add_special_tokens"\n'
+            "                }\n"
+            "                if args or set(kwargs) - plain or type(text) is not str:\n"
+            "                    return super().__call__(text, *args, **kwargs)\n"
+            "                from transformers import BatchEncoding\n"
+            "\n"
+            "                ids = self._encode_text_piece(text, allow_special=True)\n"
+            '                if kwargs.get("add_special_tokens", True):\n'
+            "                    ids = self.build_inputs_with_special_tokens(ids)\n"
+            '                limit = kwargs.get("max_length")\n'
+            '                cut = kwargs.get("truncation") and limit\n'
+            "                if cut and len(ids) > limit:\n"
+            '                    left = self.truncation_side == "left"\n'
+            "                    ids = ids[-limit:] if left else ids[:limit]\n"
+            "                return BatchEncoding(\n"
+            '                    {"input_ids": ids, "attention_mask": [1] * len(ids)}\n'
+            "                )\n"
+            "\n"
+            "        def __reduce__(self):\n"
+            "            return get_cached_tokenizer, (tokenizer,)\n",
+        ),
+    ],
+}
+
 
 def patched(source: str, patch: dict) -> str:
     """Apply a patch's edits: ``edits`` [(anchor, replacement)], or one
