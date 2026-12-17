@@ -449,6 +449,30 @@ Each row adds to the adopted rows above it.
   throughput peaks at 180K tokens/s at 16–32K and still gives 80K tokens/s
   at 1M (4B 29K, 27B 8K): with sparse attention in 10 of 40 layers its
   latency grows far more slowly than dense attention's.
+- **Why the curve is not linear (user: expected sparse attention to scale
+  better; 2026-12-17).** Fitting `latency = a·n + b·n²` to 256K–1M gives the
+  35B a quadratic term 4.4 times smaller than the Gleipnir 1 4B's (54% of its
+  1M time against about 87%) but a 40% larger linear term (a larger model).
+  A profile of one 1,048,000-token prompt on the adopted stack
+  (`results/qwen4_latency/long_profile/`): block selection is 7.48 s of
+  13.5 s of kernels, sparse attention only 1.46 s. Selection scores every
+  earlier block for every query, which is quadratic: indexer logits
+  (`_qsa_mqa_paged_prefill_kernel`, Triton) 2.23 s, vLLM's gvr_2 top-k
+  1.33 s, and 3.89 s in `settle`, our own determinism pass
+  ([`canonical_topk.py`](../../evaluation/qwen4_ood/canonical_topk.py)),
+  which rescans each row so that ties at the 512th score go to the earliest
+  blocks. [`bench_topk.py`](bench_topk.py) (1,024 rows, exact against the
+  canonical answer in every case): FlashInfer's own radix top-k with
+  `tie_break=SMALL, deterministic=True` is exact but no faster (671 µs at 1M
+  against 1,062); a split pass (`GLEIPNIR_CANONICAL_SETTLE=split`) counts
+  each row's ties at the k-th score in parallel, sorts the given set where no
+  tie lies outside it, and rescans only the other rows: 1,062 → 376 µs at 1M,
+  291 → 128 µs at 256K with fp32 scores (no worse with heavy bf16 ties at
+  long rows; slower below 32K tokens, where it falls back to the old pass).
+  `settle_split` trial: all 96 scores bitwise equal, 7.08 s (offline 6.85).
+  Length sweep (`length_sweep/split`): 262,144 tokens 1.81 → 1.73 s (−4%),
+  524,288 4.51 → 4.10 s (−9%), 1,048,575 13.14 → **11.08 s** (−16%; 3.3×
+  the Gleipnir 1 4B's 36.3 s); below 32K unchanged within noise.
 - **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
   busy time, roughly constant with length: request intake, scheduling and
   per-request state setup before the first kernel, and on short prompts
