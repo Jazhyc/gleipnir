@@ -229,6 +229,10 @@ def main() -> None:
     parser.add_argument("--cache", choices=sorted(CACHE_FLAGS), default="bf16")
     parser.add_argument("--long", action="store_true")
     parser.add_argument(
+        "--engram-config",
+        help="JSON passed to vllm serve --engram-config (e.g. the PLE table's place)",
+    )
+    parser.add_argument(
         "--single",
         action="store_true",
         help="one request at a time only (warmup included), no 8-concurrent passes",
@@ -252,6 +256,8 @@ def main() -> None:
         sys.executable, "-m", "vllm.entrypoints.cli.main", "serve", snapshot,
         *server_args(args.cache, args.long),
     ]  # fmt: skip
+    if args.engram_config:
+        command += ["--engram-config", args.engram_config]
     log = (args.output / "server.log").open("w")
     started = time.time()
     server = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)

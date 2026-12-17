@@ -5,11 +5,12 @@
 # against the baseline profile's (bitwise for exact patches). CACHE is the KV
 # cache: nvfp4 (default, user 2026-12-17: the serving recipe, needed for
 # prefix caching), fp8 or bf16; nvfp4 and fp8 add an FP8 indexer cache.
-# BASE defaults to the unpatched NVFP4-cache trial, base_nvfp4.
+# BASE defaults to the unpatched NVFP4-cache trial, base_nvfp4. ENGRAM is a
+# JSON engram config, e.g. '{"cpu_offload": false}' keeps the PLE table in HBM.
 #   TRIAL=gated_norm PATCHES="gated_norm_strided_gate" bash trial.sh
 set -euo pipefail
 cd /workspace/gleipnir
-TRIAL=${TRIAL:?name the trial} PATCHES=${PATCHES:-} SUBSET=${SUBSET:-4} CACHE=${CACHE:-nvfp4}
+TRIAL=${TRIAL:?name the trial} PATCHES=${PATCHES:-} SUBSET=${SUBSET:-4} CACHE=${CACHE:-nvfp4} ENGRAM=${ENGRAM:-}
 BASE=${BASE:-results/qwen4_latency/base_nvfp4/profile/scores.json}
 MODEL=/root/merged/nvfp4-lr5e-5-s2-fp4experts
 R=results/qwen4_latency/$TRIAL L=logs/runpod/qwen4_latency/$TRIAL
@@ -28,9 +29,13 @@ trap '$RT/bin/python -m $Q.patches revert >> $L/patches.txt' EXIT
 cat > $R/profile.json <<JSON
 {"model": {"path": "$MODEL", "dtype": "bfloat16"},
  "engine": {"max_model_len": 32768, "gpu_memory_utilization": 0.9, "max_num_batched_tokens": 32768, "seed": 20260830,
-  "cache_args": $(case $CACHE in fp8|nvfp4) echo "{\"kv_cache_dtype\": \"$CACHE\", \"attention_config\": {\"indexer_kv_dtype\": \"fp8\"}}";; *) echo '{}';; esac)}}
+  "cache_args": $(python3 -c 'import json, sys
+cache, engram = sys.argv[1:3]
+a = {"kv_cache_dtype": cache, "attention_config": {"indexer_kv_dtype": "fp8"}} if cache in ("fp8", "nvfp4") else {}
+if engram: a["engram_config"] = json.loads(engram)
+print(json.dumps(a))' "$CACHE" "$ENGRAM")}}
 JSON
-$RT/bin/python -m $M.agent_bench --output $R/agent_bench --model-dir $MODEL --cache $CACHE --single > $L/agent_bench.log 2>&1
+$RT/bin/python -m $M.agent_bench --output $R/agent_bench --model-dir $MODEL --cache $CACHE --single ${ENGRAM:+--engram-config "$ENGRAM"} > $L/agent_bench.log 2>&1
 $RT/bin/python -m $M.profile_prefill run --scores --subset $SUBSET --config $R/profile.json --output $R/profile > $L/profile.log 2>&1
 $RT/bin/python -m $M.profile_prefill summarize --output $R/profile > $L/profile_summary.txt 2>&1
 python3 - $R $BASE <<'PY' | tee $R/trial.json
