@@ -146,6 +146,112 @@ PATCHES["trim_last_layer"] = {
     ],
 }
 
+# The final layer's attention, too: the indexer still writes every token's
+# K/V and selects blocks for every row, but only each request's last token
+# attends and goes through the output projection.
+_ATTN_CALL = (
+    "            attn_out = self.self_attn(\n"
+    "                hidden_states=block_input,\n"
+    "                positions=positions,\n"
+    "            )"
+)
+_TRIM_ROWS_OLD = "            attn_out = attn_out[trim_rows]\n"
+PATCHES["trim_last_layer_attn"] = {
+    "file": PATCHES["trim_last_layer"]["file"],
+    "stock_sha256": PATCHES["trim_last_layer"]["stock_sha256"],
+    "edits": [
+        (
+            anchor,
+            replacement.replace(
+                _TRIM_ROWS_OLD,
+                '            if self.layer_type != "indexed_attention":\n'
+                "                attn_out = attn_out[trim_rows]\n",
+            ),
+        )
+        for anchor, replacement in PATCHES["trim_last_layer"]["edits"]
+    ]
+    + [
+        (
+            _ATTN_CALL,
+            "            attn_out = self.self_attn(\n"
+            "                hidden_states=block_input,\n"
+            "                positions=positions,\n"
+            "                trim_rows=trim_rows,\n"
+            "            )",
+        )
+    ],
+}
+_QSA_RUN_SIGNATURE = (
+    "        output_gate: torch.Tensor | None,\n"
+    "        qkv: torch.Tensor,\n"
+    "    ) -> None:"
+)
+_QSA_IMPL_CALL = (
+    "        assert query is not None and output_gate is not None\n"
+    "        self.impl.forward("
+)
+_QSA_FORWARD = (
+    "        positions: torch.Tensor,\n"
+    "        hidden_states: torch.Tensor,\n"
+    "    ) -> torch.Tensor:\n"
+    "        qkv, _ = self.qkv_proj(hidden_states)"
+)
+_QSA_OUTPUT = (
+    "            gate,\n"
+    "            qkv,\n"
+    "        )\n"
+    "        flat_output = attn_output.view(num_tokens, -1)"
+)
+PATCHES["trim_qsa_rows"] = {
+    "file": "models/qwen4_exp/nvidia/qsa.py",
+    "stock_sha256": "d0514c69514a326ab3a572275966f9abf14976e70092c1880ad4e170627b940a",  # noqa: E501
+    "edits": [
+        (
+            _QSA_RUN_SIGNATURE,
+            "        output_gate: torch.Tensor | None,\n"
+            "        qkv: torch.Tensor,\n"
+            "        trim_rows: torch.Tensor | None = None,\n"
+            "    ) -> None:",
+        ),
+        (
+            _QSA_IMPL_CALL,
+            "        if (\n"
+            "            trim_rows is not None\n"
+            "            and self.impl.is_nvfp4\n"
+            "            and self.index_group is None\n"
+            '            and getattr(main_metadata, "nvfp4_primts", None) is not None\n'  # noqa: E501
+            "            and not current_platform.has_device_capability(110)\n"
+            "        ):\n"
+            "            assert query is not None and output_gate is not None\n"
+            "            from experiments.serving.qwen4_latency.kernels import qsa_last_rows\n"  # noqa: E501
+            "\n"
+            "            qsa_last_rows(\n"
+            "                self, main_metadata, indexer_metadata, query, output_gate,\n"  # noqa: E501
+            "                selected, selected_positions, output, trim_rows,\n"
+            "            )\n"
+            "            return\n" + _QSA_IMPL_CALL,
+        ),
+        (
+            _QSA_FORWARD,
+            "        positions: torch.Tensor,\n"
+            "        hidden_states: torch.Tensor,\n"
+            "        trim_rows: torch.Tensor | None = None,\n"
+            "    ) -> torch.Tensor:\n"
+            "        qkv, _ = self.qkv_proj(hidden_states)",
+        ),
+        (
+            _QSA_OUTPUT,
+            "            gate,\n"
+            "            qkv,\n"
+            "            trim_rows,\n"
+            "        )\n"
+            "        if trim_rows is not None:\n"
+            "            attn_output = attn_output[trim_rows]\n"
+            "        flat_output = attn_output.reshape(attn_output.shape[0], -1)",
+        ),
+    ],
+}
+
 
 def patched(source: str, patch: dict) -> str:
     """Apply a patch's edits: ``edits`` [(anchor, replacement)], or one

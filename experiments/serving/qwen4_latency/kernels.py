@@ -49,3 +49,58 @@ def gated_norm_grouped(
         activation=activation,
     )
     return out.view(tokens, heads, dim)
+
+
+def qsa_last_rows(
+    layer: Any,
+    metadata: Any,
+    indexer_metadata: Any,
+    query: Any,
+    gate: Any,
+    selected: Any,
+    positions: Any,
+    output: Any,
+    rows: Any,
+) -> None:
+    """Sparse attention of only ``rows`` (each request's last token) in the
+    final layer, on the NVFP4 PrimTS path: the stock branch's tail clearing,
+    then one route per row (``force_single_query``) with decode splits, over
+    the same selected blocks. ``output`` gets only those rows."""
+    from vllm.models.qwen4_exp.nvidia import qsa as stock
+
+    kv_cache = layer.kv_cache
+    key_cache, value_cache = kv_cache.transpose(1, 2).split(
+        layer.impl.cache_head_size, dim=-1
+    )
+    stock._zero_partial_tail_kernel[(metadata.seq_lens.numel(),)](
+        kv_cache,
+        metadata.block_table,
+        metadata.seq_lens,
+        kv_cache.stride(0),
+        kv_cache.stride(1),
+        kv_cache.stride(2),
+        metadata.block_table.stride(0),
+        PAGE_SIZE=kv_cache.shape[2],
+        NUM_KV_HEADS=kv_cache.shape[1],
+        ROW=kv_cache.shape[-1],
+        ROW_BLOCK=stock.triton.next_power_of_2(kv_cache.shape[-1]),
+        KV_BLOCK=layer.indexer.compress_ratio,
+        launch_pdl=stock.current_platform.is_arch_support_pdl(),
+    )
+    out_rows = output.new_empty((rows.shape[0], *output.shape[1:]))
+    stock.qsa_nvfp4_primts_attention(
+        query[rows],
+        key_cache,
+        value_cache,
+        selected[rows],
+        metadata.block_table,
+        indexer_metadata.token_to_req[rows],
+        positions[rows],
+        metadata.nvfp4_primts,
+        layer.indexer.compress_ratio,
+        False,
+        out_rows,
+        gate[rows],
+        force_single_query=True,
+    )
+    output[rows] = out_rows
