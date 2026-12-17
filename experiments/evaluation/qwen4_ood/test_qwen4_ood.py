@@ -432,3 +432,13 @@ def test_triton_tie_settlement_equals_the_stable_sort():
         timeout=1200,
     )
     assert result.returncode == 0 and "ok" in result.stdout, result.stderr[-3000:]
+
+
+def test_traced_rows_spread_over_lengths():
+    from experiments.evaluation.qwen4_ood.profile_prefill import traced_rows
+
+    rows = [{"prompt_tokens": t} for t in (50, 10, 40, 20, 30, 60, 70)]
+    picked = traced_rows(rows, 3)
+    assert [row["prompt_tokens"] for _, row in picked] == [10, 40, 70]
+    assert [index for index, _ in picked] == [1, 2, 6]
+    assert len(traced_rows(rows, 0)) == len(rows) == len(traced_rows(rows, 99))

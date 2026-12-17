@@ -239,7 +239,25 @@ def summarize(directory: Path) -> None:
     (directory / "summary.json").write_text(json.dumps(report, indent=1) + "\n")
 
 
-def run(config_path: Path, output: Path, scores: bool = False, long: int = 0) -> None:
+def traced_rows(rows: list[dict], subset: int) -> list[tuple[int, dict]]:
+    """``(index, row)`` to trace: all rows, or ``subset`` spread evenly over
+    the rows sorted by prompt length (shortest and longest included)."""
+    indexed = list(enumerate(rows))
+    if not subset or subset >= len(rows):
+        return indexed
+    by_length = sorted(indexed, key=lambda item: (item[1]["prompt_tokens"], item[0]))
+    step = (len(rows) - 1) / (subset - 1) if subset > 1 else 0
+    picks = sorted({round(i * step) for i in range(subset)})
+    return sorted((by_length[i] for i in picks), key=lambda item: item[0])
+
+
+def run(
+    config_path: Path,
+    output: Path,
+    scores: bool = False,
+    long: int = 0,
+    subset: int = 0,
+) -> None:
     """``long``: profile one prompt of that many tokens, joined from the
     trajectories as in ``agent_bench.py --long``, instead of the 96."""
     from huggingface_hub import snapshot_download
@@ -335,7 +353,9 @@ def run(config_path: Path, output: Path, scores: bool = False, long: int = 0) ->
                 values[row["id"]].append(1.0 / (1.0 + math.exp(zero - one)))
         (output / "scores.json").write_text(json.dumps(values, indent=1) + "\n")
         print("SCORES_DONE", flush=True)
-    for index, row in enumerate(rows):
+    # Writing a trace takes seconds, far longer than the prompt: ``subset``
+    # traces a length-stratified sample instead of every row.
+    for index, row in traced_rows(rows, subset):
         llm.start_profile(f"prefill_{index:02d}_{row['prompt_tokens']}")
         once(row)
         llm.stop_profile()
@@ -351,9 +371,15 @@ def main() -> None:
         "--scores", action="store_true", help="also save two passes of 0/1 scores"
     )
     parser.add_argument("--long", type=int, default=0, help="one prompt of N tokens")
+    parser.add_argument(
+        "--subset",
+        type=int,
+        default=0,
+        help="trace N rows spread over the prompt lengths instead of all",
+    )
     args = parser.parse_args()
     if args.mode == "run":
-        run(args.config, args.output, args.scores, args.long)
+        run(args.config, args.output, args.scores, args.long, args.subset)
     else:
         summarize(args.output)
 
