@@ -40,6 +40,17 @@ PATCHES = {
     },
 }
 
+# vLLM calls FlashInfer's CuTe DSL NVFP4 MoE with its default atomic fused
+# finalize, so repeated scores differ; ask for the deterministic two-stage one.
+PATCHES["cutedsl_deterministic_finalize"] = {
+    "file": "model_executor/layers/fused_moe/experts/flashinfer_cutedsl_moe.py",
+    "stock_sha256": "1099280e510b4eaff067c95a151ca0d7d071aaa64194cea47d0293e8069dc520",  # noqa: E501
+    "anchor": "            moe_output=output,\n",
+    "replace": (
+        "            moe_output=output,\n            use_fused_finalize=False,\n"
+    ),
+}
+
 # FlashInfer QSA prefill groups GROUP_SIZE query rows per route; vLLM tuned 8
 # on another model. Grouping changes accumulation order, so not bit-exact.
 for _group in (4, 16):
