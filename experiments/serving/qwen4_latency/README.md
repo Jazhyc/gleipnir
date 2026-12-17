@@ -38,6 +38,7 @@ Each row adds to the adopted rows above it.
 | MoE backend `flashinfer_b12x` | does not start on SM103 | | |
 | `moe_cutedsl_det`: CuTe DSL MoE with its deterministic two-stage finalize (adopted) | 8.86 s | 134.9K | max diff 0.12, repeats equal |
 | `fp4proj`: NVFP4 Gated DeltaNet and attention projections, on the adopted stack (adopted, user) | 7.71 s | 155.0K | mean diff 0.033, max 0.30, 2 of 96 flip at 0.5; repeats equal |
+| `trim_last`: last layer's MoE, hyper-connections and final mixer on sampled rows only | 7.80 s (repeats 7.67–7.90; offline 7.42 vs 7.47) | 153.2K | mean diff 0.0025, max 0.025, no flips; repeats equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
@@ -102,6 +103,17 @@ Each row adds to the adopted rows above it.
   move more than for any other change (against the adopted stack: mean
   0.033, median 0.010, 90th percentile 0.093, max 0.30, 2 of 96 decisions
   flip at 0.5); training never saw these projections quantized.
+- **Last-layer trim (`trim_last_layer`, user: compute only what the
+  decision needs).** After layer 39's attention, which still writes every
+  token's K/V (prefix caching needs them), its MoE block, hyper-connections
+  and the final mixer run only on each request's last token, gathered from
+  the fixed-size PLE `query_start_loc` buffer so CUDA-graph shapes stay
+  static. Kernel time −1.2%, offline −0.05 s, within the server benchmark's
+  noise. The larger part of the layer, its queries, block selection and
+  sparse attention over every token (about 2.5% of GPU time), is untouched:
+  vLLM's indexer launch fuses the K/V writes with the query-side work, so
+  trimming it means splitting that launch and rebuilding the attention
+  metadata for the sampled rows.
 - **Lower-precision dense projections, microbenchmark**
   ([`bench_projections.py`](bench_projections.py), activation quantization
   included, unfused). Per request at 12,000 / 3,000 tokens, all dense
