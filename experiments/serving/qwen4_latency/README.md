@@ -365,6 +365,31 @@ Each row adds to the adopted rows above it.
   tiktoken): 7.13 ms median per prompt, 833 ms over the 96, where calling its
   tiktoken encoding directly (`allowed_special="all"`) gives the same ids
   in 1.40 ms median, 159 ms in all.
+- **Faster Qwen 4 tokenization (user: patch, then Gigatoken; 2026-12-17).**
+  `qwen4_fast_tokenize` sends plain text prompts in vLLM's cached tokenizer
+  straight to Qwen 4's tiktoken encoding (`allowed_special="all"`, as the
+  tokenizer's own `encode`), keeping the slow path for offsets, pairs and
+  batches: 1.36 ms median per prompt against 7.11 ms, ids equal to the slow
+  path and the reference on all 96, with and without truncation. With
+  `GLEIPNIR_GIGATOKEN_JSON` set it uses Gigatoken 0.11.0 instead, on a Qwen 4
+  `tokenizer.json` built and checked by [`gigatoken_json.py`](gigatoken_json.py)
+  (Gigatoken fails to load `tiktoken.model` itself, a Rust assertion; the
+  file is Qwen 3.5's, revision `851bf6e8`, whose BPE vocabulary and split
+  pattern equal Qwen 4's token for token, without its NFC normalizer and
+  with Qwen 4's 276 special tokens; Gigatoken then matches tiktoken on the
+  96 prompts, every special token and 514 varied texts, including
+  decomposed Unicode and reserved-token literals): 0.118 ms median. Server,
+  text requests, one run each (`results/qwen4_latency/interactive/`):
+
+  | Tokenization | 96 trajectories | p50 | Over token ids, paired median (<4K / 4–8K / 8–16K / >16K) |
+  |---|---:|---:|---|
+  | stock (slow Transformers) | 7.95 s | 67.9 ms | +2.8 / +4.6 / +8.3 / +15.7 ms |
+  | `qwen4_fast_tokenize` (tiktoken) | 7.27 s | 61.7 ms | +0.2 / +0.5 / +1.3 / +2.4 ms |
+  | with Gigatoken | **7.03 s** | 60.0 ms | −0.4 / −0.4 / −0.5 / −1.2 ms |
+  | token ids (no tokenization) | 7.12 s | 60.5 ms | |
+
+  With Gigatoken, text requests beat token ids: the JSON list of ids is
+  larger to send and parse than the text.
 - **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
   busy time, roughly constant with length: request intake, scheduling and
   per-request state setup before the first kernel, and on short prompts
