@@ -19,5 +19,18 @@ on the same nightly, about 80% of it from the NVFP4 expert GEMMs
   NVFP4 *base* weights; the export quantizes base plus update, so the receipt
   records, per layer, how much of the update survives (`kept`: 1 all, 0 none)
   and the reconstruction error.
+- **Export result (2026-12-17, B300 Pod `5efmk41r6ij9pr`, commit
+  `597fca49`).** 78 s, 62 GB (from 106 GB). Expert 0's reconstruction error
+  is 8.7% in every layer and projection, as NVFP4 with Four Over Six gives
+  (a wrong scale layout would give errors near 100%). The LoRA updates are
+  tiny against the weights (RMS 0.09% of the weights for gate/up, 0.2% for
+  down) and far below the 4-bit rounding step, so quantizing base plus
+  update keeps only part of them: on average 55% of the gate/up update
+  (0.48–0.60 by layer) and 82% of the down update (0.75–0.87), with a
+  cosine of only 0.05 / 0.09 between the quantized change and the update
+  (the change is mostly rounding flips, and the update survives only on
+  average). Whether that costs quality is for the ID check; an export that
+  matches training exactly would keep the base weights in NVFP4 and serve
+  the expert LoRA in BF16 beside them.
 - **Next, one step at a time with the user:** ID quality against the BF16
   merge's predictions, and speed on the 96 trajectories.
