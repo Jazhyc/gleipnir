@@ -69,9 +69,9 @@ Each row adds to the adopted rows above it.
 - **Gated DeltaNet switch point.** vLLM runs the chunked recurrence below
   8,192 tokens and FlashInfer's context-parallel one above. In the 96 traces
   the chunked path costs about 30 µs per 1K tokens per layer and the CP path
-  19–23 µs, so CP would likely also win somewhat below 8,192; at most about
-  30 ms over the benchmark, and the two paths are not bit-identical. Not
-  tried.
+  19–23 µs, which suggested CP would also win below 8,192. Switching at 4,096
+  or 2,048 tokens measured within noise (8.98 / 8.93 s), so the stock point
+  stays.
 - **ID check** ([`id_check.sh`](id_check.sh), the first round's ID rows and
   settings, against its BF16 merge; 3,012 rows).
 
