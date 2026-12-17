@@ -2,13 +2,15 @@
 # One latency trial of the NVFP4-experts candidate on the 96 trajectories:
 # apply PATCHES (names in patches.py; empty = stock), the one-request
 # benchmark, a profile of SUBSET rows with two score passes, and the scores
-# against the baseline profile's (bitwise for exact patches). CACHE=nvfp4 (the
-# serving recipe) or fp8 runs that KV cache with an FP8 indexer cache.
+# against the baseline profile's (bitwise for exact patches). CACHE is the KV
+# cache: nvfp4 (default, user 2026-12-17: the serving recipe, needed for
+# prefix caching), fp8 or bf16; nvfp4 and fp8 add an FP8 indexer cache.
+# BASE defaults to the unpatched NVFP4-cache trial, base_nvfp4.
 #   TRIAL=gated_norm PATCHES="gated_norm_strided_gate" bash trial.sh
 set -euo pipefail
 cd /workspace/gleipnir
-TRIAL=${TRIAL:?name the trial} PATCHES=${PATCHES:-} SUBSET=${SUBSET:-4} CACHE=${CACHE:-bf16}
-BASE=${BASE:-results/qwen4_nvfp4_experts/speed_20261217/fp4experts/profile/scores.json}
+TRIAL=${TRIAL:?name the trial} PATCHES=${PATCHES:-} SUBSET=${SUBSET:-4} CACHE=${CACHE:-nvfp4}
+BASE=${BASE:-results/qwen4_latency/base_nvfp4/profile/scores.json}
 MODEL=/root/merged/nvfp4-lr5e-5-s2-fp4experts
 R=results/qwen4_latency/$TRIAL L=logs/runpod/qwen4_latency/$TRIAL
 Q=experiments.serving.qwen4_latency M=experiments.evaluation.qwen4_ood
