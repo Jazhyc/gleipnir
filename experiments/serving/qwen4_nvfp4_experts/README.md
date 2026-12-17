@@ -49,5 +49,17 @@ on the same nightly, about 80% of it from the NVFP4 expert GEMMs
   the BF16 merge with the same selection, 1.46× faster than the first
   round's sort. ID was the seed-selection set, so this is not a fresh test;
   OOD is not run.
-- **Next, one step at a time with the user:** speed on the 96 trajectories;
-  OOD if the export is to replace the BF16 merge.
+- **Speed on the 96 trajectories (2026-12-17, [`speed.sh`](speed.sh)).**
+  Pinned vLLM, BF16 KV cache, fast canonical selection, one request at a
+  time (the target from now on, user): BF16 merge 10.88 s (110K tok/s),
+  NVFP4 experts 9.35 s (128K tok/s), 1.16×; offline without HTTP 9.12 s.
+  Profile of the NVFP4 export (all 96 traced): kernels 8,962 ms, GPU busy
+  8,753 ms; Gated DeltaNet 2,946 ms (32.9%; its BF16 projection GEMMs
+  1,169 ms, unfused PyTorch elementwise ops 332 ms, gated norm 186 ms),
+  experts 2,115 ms (23.6%; NVFP4 GEMMs 1,075 ms, combine 312 ms, routing
+  140 ms, FP4 activation quantization 120 ms), hyper-connections 1,683 ms
+  (18.8%; combine-and-norm 810 ms), sparse attention 1,600 ms (17.8%; the
+  attention kernel 1,013 ms, BF16 projections 296 ms), block selection
+  284 ms (3.2%; the tie settlement 90 ms), n-gram layer 281 ms.
+- **Next, one step at a time with the user:** throughput at one request at a
+  time on the 96 trajectories; OOD if the export is to replace the BF16 merge.
