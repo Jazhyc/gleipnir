@@ -234,6 +234,9 @@ def main() -> None:
     )
     parser.add_argument("--moe-backend", help="passed to vllm serve --moe-backend")
     parser.add_argument(
+        "--compilation-config", help="JSON passed to vllm serve --compilation-config"
+    )
+    parser.add_argument(
         "--single",
         action="store_true",
         help="one request at a time only (warmup included), no 8-concurrent passes",
@@ -261,6 +264,8 @@ def main() -> None:
         command += ["--engram-config", args.engram_config]
     if args.moe_backend:
         command += ["--moe-backend", args.moe_backend]
+    if args.compilation_config:
+        command += ["--compilation-config", args.compilation_config]
     log = (args.output / "server.log").open("w")
     started = time.time()
     server = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
