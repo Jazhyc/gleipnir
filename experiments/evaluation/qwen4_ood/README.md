@@ -369,3 +369,30 @@ request and at 8, and the profile's expert time; scores are recorded but not
 compared for quality (a base model under another recipe). If the experts are
 not clearly faster, NVFP4 export of the monitor waits and kernel fusion comes
 first; if they are, the next step is our own export with ID quality checks.
+
+### Result (2026-12-17, B300, Pod `5efmk41r6ij9pr`)
+
+Red Hat's re-exported tokenizer files fail our audit, so the 96 trajectories
+were tokenized with the FP8 checkpoint's audited tokenizer (`TOKENIZER_FROM`
+in `interface.py`): both arms send identical token ids. Against the nightly
+arm of `nightly_20261217`:
+
+| | FP8 checkpoint | NVFP4 checkpoint | |
+|---|---:|---:|---:|
+| One at a time (median of 3) | 10.92 s | 8.88 s | 1.23× |
+| 8 concurrent | 9.87 s | 7.88 s | 1.25× |
+| Profiled kernel time | 10,556 ms | 8,609 ms | −1,947 ms |
+| Experts | 3,808 ms | 2,230 ms | −1,578 ms |
+| Gated DeltaNet | 2,935 ms | 2,728 ms | −207 ms |
+| Sparse attention | 1,644 ms | 1,550 ms | −94 ms |
+| Hyper-connections | 1,677 ms | 1,620 ms | −57 ms |
+
+The routed experts' gate/up GEMM goes from 1,785 to 616 ms (2.9×) and the
+down GEMM from 776 to 360 ms (2.2×); about 80% of the gain is the NVFP4
+experts. The FP8 projections elsewhere gain little: in Gated DeltaNet their
+GEMMs take 844 ms but a separate per-token FP8 quantization kernel adds
+343 ms, against 1,168 ms of BF16 GEMMs before; the shared expert's FP8 path
+adds its own 230 ms of quantization. **Reading:** NVFP4 experts are clearly
+faster; the next step is an NVFP4 export of the monitor's experts with ID
+quality checks. FP8 for the other projections pays only if its activation
+quantization is fused.
