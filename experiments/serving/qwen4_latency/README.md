@@ -87,6 +87,19 @@ Each row adds to the adopted rows above it.
   The NVFP4 KV cache costs nothing measurable on ID, and the deterministic
   CuTe DSL MoE scores at least as well as the default backend. ID was the
   seed-selection set, so neither is a fresh test; OOD is not run.
+- **Lower-precision dense projections, measured, not adopted**
+  ([`bench_projections.py`](bench_projections.py), activation quantization
+  included, unfused). Per request at 12,000 / 3,000 tokens, all dense
+  projections (Gated DeltaNet in/out, attention QKV/O, shared expert) take
+  20.9 / 5.2 ms in BF16, 20.4 / 5.7 ms in FP8 with dynamic per-token
+  activations (the stock recipe's choice; no gain, as Red Hat's build showed),
+  16.6 / 5.1 ms in FP8 with a static activation scale and 13.3 / 4.9 ms in
+  NVFP4. Nearly all of the gain is in the Gated DeltaNet and attention
+  projections (the shared expert's small GEMMs get slower): NVFP4 there
+  would save about 0.6 ms per 1K prompt tokens, roughly 0.7 s of the 96
+  trajectories. Training kept these projections in BF16 (only the routed
+  experts were NVFP4), so serving them quantized is a quality question for
+  the user.
 - **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
   busy time, roughly constant with length: request intake, scheduling and
   per-request state setup before the first kernel, and on short prompts
