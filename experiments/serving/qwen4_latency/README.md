@@ -231,6 +231,20 @@ Each row adds to the adopted rows above it.
   prompts, 7.37 → 7.15 s, deterministic; a precision change, scores move as
   much as for the NVFP4 projections' smaller half (mean 0.020, max 0.20,
   no flips).
+- **Kernels elsewhere (user: check online and cuDNN frontend; 2026-12-17).**
+  cuDNN frontend's Gated Attention Block (experimental) has a QSA mode
+  (`QsaSpec`: 4-token blocks, top-k ≤ 512, caller block lists, d256, the
+  whole gated attention sub-layer) but serves it on Rubin (SM107) only:
+  block-sparse forms are declined on SM100 and SM103 (B300) by name, and its
+  K/V caches are BF16 or FP8, not NVFP4
+  ([docs](https://docs.nvidia.com/cudnn/operations/Attention/gated_attention_block)).
+  FlashInfer's merged `mhc_fused_post_pre` (SM103) fuses GLM-5.3-style mHC
+  (dense 24-coefficient mix, Sinkhorn, hidden 4096, one norm), not Qwen 4's
+  per-stream norm and rank-256 projections
+  ([PR 6789](https://github.com/flashinfer-ai/flashinfer/pull/6789)); vLLM's
+  Qwen 4 up + gate mix kernel ([PR 64898](https://github.com/vllm-project/vllm/pull/64898))
+  is the one already in this pin. ZenQSA's NVFP4 QSA prefill kernels target
+  SM120/121 only.
 - **Lower-precision dense projections, microbenchmark**
   ([`bench_projections.py`](bench_projections.py), activation quantization
   included, unfused). Per request at 12,000 / 3,000 tokens, all dense
