@@ -159,10 +159,12 @@ async def trial(rows: list[dict], concurrency: int, token_ids: list[int]):
         return values, time.perf_counter() - before
 
 
-async def measure(out: Path, rows: list[dict], token_ids: list[int]) -> dict:
-    await trial(rows, LEVELS[0], token_ids)  # excluded warmup pass
+async def measure(
+    out: Path, rows: list[dict], token_ids: list[int], levels: tuple[int, ...] = LEVELS
+) -> dict:
+    await trial(rows, levels[0], token_ids)  # excluded warmup pass
     summary = {}
-    for concurrency in LEVELS:
+    for concurrency in levels:
         passes = []
         for repeat in range(REPEATS):
             values, seconds = await trial(rows, concurrency, token_ids)
@@ -222,6 +224,11 @@ def main() -> None:
     )
     parser.add_argument("--cache", choices=sorted(CACHE_FLAGS), default="bf16")
     parser.add_argument("--long", action="store_true")
+    parser.add_argument(
+        "--single",
+        action="store_true",
+        help="one request at a time only (warmup included), no 8-concurrent passes",
+    )
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
 
@@ -256,8 +263,11 @@ def main() -> None:
             time.sleep(5)
         startup = time.time() - started
         print(f"server ready after {startup:.0f}s", flush=True)
-        protocol = measure_long if args.long else measure
-        summary = asyncio.run(protocol(args.output, rows, token_ids))
+        if args.long:
+            summary = asyncio.run(measure_long(args.output, rows, token_ids))
+        else:
+            levels = (1,) if args.single else LEVELS
+            summary = asyncio.run(measure(args.output, rows, token_ids, levels))
         prompt_tokens = sum(r["prompt_tokens"] for r in rows)
         qwen_tokens = sum(r["qwen_prompt_tokens"] for r in rows)
         report = {

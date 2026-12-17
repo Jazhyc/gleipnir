@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # The candidate as served for scoring, BF16 merge against NVFP4 experts, on the
-# 96 agent trajectories: agent_bench.py (one at a time and 8) and
+# 96 agent trajectories: agent_bench.py (one at a time; SINGLE=0 adds 8) and
 # profile_prefill.py, pinned vLLM, BF16 KV cache, fast canonical block
 # selection (GLEIPNIR_CANONICAL_TOPK=stock).
 set -euo pipefail
 cd /workspace/gleipnir
-TAG=${TAG:-speed_20261217} ARMS=${ARMS:-"bf16 fp4experts"}
+TAG=${TAG:-speed_20261217} ARMS=${ARMS:-"bf16 fp4experts"} SINGLE=${SINGLE:-1}
 L=logs/runpod/qwen4_nvfp4_experts/$TAG R=results/qwen4_nvfp4_experts/$TAG
 E=experiments/serving/qwen4_nvfp4_experts M=experiments.evaluation.qwen4_ood
 RT=/root/qwen4-vllm C=/root/cache/qwen4_vllm
@@ -18,7 +18,7 @@ export VLLM_ENGINE_READY_TIMEOUT_S=3600 TOKENIZERS_PARALLELISM=false OMP_NUM_THR
 export GLEIPNIR_CANONICAL_TOPK=stock
 for arm in $ARMS; do
   dir=$(python3 -c "import json; print(json.load(open('$E/profile_$arm.json'))['model']['path'])")
-  $RT/bin/python -m $M.agent_bench --output $R/$arm/agent_bench --model-dir $dir --cache bf16 > $L/$arm-agent_bench.log 2>&1
+  $RT/bin/python -m $M.agent_bench --output $R/$arm/agent_bench --model-dir $dir --cache bf16 $([ $SINGLE = 1 ] && echo --single) > $L/$arm-agent_bench.log 2>&1
   echo "$arm agent_bench done $(date -Is)"
   $RT/bin/python -m $M.profile_prefill run --scores --config $E/profile_$arm.json --output $R/$arm/profile > $L/$arm-profile.log 2>&1
   $RT/bin/python -m $M.profile_prefill summarize --output $R/$arm/profile > $L/$arm-profile_summary.txt 2>&1
