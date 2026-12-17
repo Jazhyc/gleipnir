@@ -67,6 +67,8 @@ TARGETS = [
     ("vllm.v1.worker.gpu.model_states.mamba_hybrid:build_attn_metadata", False),
     ("vllm.v1.worker.gpu.model_states.default:build_attn_metadata", False),
     ("vllm.v1.worker.gpu.cudagraph_utils:CudaGraphManager.run_pw_graph", False),
+    ("vllm.v1.attention.backends.gdn_attn:GDNAttentionMetadataBuilder.build", False),
+    ("vllm.models.qwen4_exp.nvidia.qsa:Qwen4ExpQSANvidiaMetadataBuilder.build", False),
     ("vllm.v1.worker.gpu.model_runner:GPUModelRunner.sample_tokens", True),
     ("vllm.v1.worker.gpu.model_runner:GPUModelRunner.sample", False),
     ("vllm.v1.worker.gpu.model_runner:GPUModelRunner.postprocess_sampled", False),

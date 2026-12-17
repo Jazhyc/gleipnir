@@ -58,6 +58,7 @@ Each row adds to the adopted rows above it.
 | `gdn_cudnn`: GDN prefill on cuDNN's fused SM100 kernels (via FlashInfer) for prefills without checkpoints, on the FP8-query stack (not adopted, user: keep FlashInfer, prefix caching needs its checkpoints) | 7.07 s (offline 6.81 vs 6.95) | 168.8K | mean diff 0.020, median 0.005, max 0.23, 1 flip; repeats equal |
 | `fp4_tuned`: FlashInfer autotunes the CuTe DSL NVFP4 GEMMs (vLLM skips it by default; `VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS=trtllm_batch_decode_mla`) (adopted) | 7.11 s (offline 6.91 vs 6.95) | 167.9K | bitwise equal |
 | `lin_cutlass` / `lin_fi_cutlass` / `lin_fi_trtllm` / `lin_fi_cudnn`: other NVFP4 linear backends (`--kernel-config '{"linear_backend": …}'`), untuned CuTe DSL as base | 7.21 / 7.11 / 7.32 / 7.26 s (offline 6.98 / 6.89 / 7.07 / 7.10) | | identical / 32 differ, max 0.23 / identical / identical |
+| `graphs_16k_v2`: prefill graphs every 512 tokens from 8,192 to 16,384 on the autotuned stack | offline 6.86 vs 6.91 s (8K–16K prompts −3.7%); server A/B alternating with the base: 7.10 / 7.08 vs 7.21 / 7.17 s (the trial's own server run, 7.43, was noise) | | 76 identical, max diff 0.06, no flips; repeats equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
@@ -331,6 +332,22 @@ Each row adds to the adopted rows above it.
   stacks slows the host enough that traced spans exceed the unprofiled wall
   time, so the traces bound the idle time but do not apportion the fixed
   3.1 ms.
+- **Host overhead apportioned (user: check what causes it; 2026-12-17).**
+  [`host_timeline.py`](host_timeline.py) times vLLM's request path
+  in-process with plain timers and CUDA events (in-process passes 6.93 s,
+  the same as multiprocess, so the engine-core IPC costs nothing
+  measurable). Graph-replayed prompts: the forward pass keeps the GPU busy
+  throughout (22.6 ms forward vs 22.65 ms kernel busy under 4K tokens); the
+  idle time is about 1.9–2.6 ms before the forward and 0.35 ms after, spread
+  over many small steps: attention metadata 0.63–0.81 ms (GDN builder
+  0.20), request intake 0.25–0.97 ms (grows with the token-ID list), runner
+  request state 0.29–0.39, sampling 0.31–0.37, input preparation 0.17,
+  scheduling 0.14. Eager prompts: vLLM's eager forward costs about 67 ms of
+  CPU at any length (Python in FlashInfer's CuTe DSL wrappers for MoE and
+  GEMMs, GDN and QSA wrappers, autotuner cache lookups, dataclass copies),
+  so prompts of 8,193–16,384 tokens, whose kernels take about 62 ms, wait
+  about 7.5 ms on launches; above 16K the GPU work hides it. CUDA graphs up
+  to 16,384 remove that wait (`graphs_16k_v2`).
 - **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
   busy time, roughly constant with length: request intake, scheduling and
   per-request state setup before the first kernel, and on short prompts
