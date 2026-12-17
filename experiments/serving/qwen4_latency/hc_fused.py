@@ -398,3 +398,78 @@ def hc_combine_norm_down_split(
         part, low, inj_out, num_tokens, HC=hc_count, RANK=rank, NINJ=nout - rank, BM=32
     )
     return out, xn, low, inj_out
+
+
+@triton.jit
+def _hc_combine_rstd_kernel(
+    block_ptr,
+    res_ptr,
+    inj_ptr,
+    shared_ptr,
+    gate_ptr,
+    out_ptr,
+    rstd_ptr,
+    stride_block,
+    stride_res,
+    stride_inj,
+    stride_shared,
+    HC_DIM: tl.constexpr,
+    HC: tl.constexpr,
+    EPS: tl.constexpr,
+    BLOCK_SIZE: tl.constexpr,
+):
+    """vLLM's combine + norm with the normalized copy left out: writes the
+    combined residual and each stream's RMS scale [rows, HC] fp32."""
+    pid = tl.program_id(0)
+    row = (pid // HC).to(tl.int64)
+    stream = pid % HC
+    offs_inner = tl.arange(0, BLOCK_SIZE)
+    mask_inner = offs_inner < HC_DIM
+    offs = stream * HC_DIM + offs_inner
+    res = tl.load(res_ptr + row * stride_res + offs, mask_inner, other=0.0)
+    if inj_ptr is not None:
+        inj = tl.load(inj_ptr + row * stride_inj + stream)
+    block = tl.load(block_ptr + row * stride_block + offs_inner, mask_inner, other=0.0)
+    if shared_ptr is not None:
+        shared = tl.load(
+            shared_ptr + row * stride_shared + offs_inner, mask_inner, other=0.0
+        )
+        gate = tl.sigmoid(tl.load(gate_ptr + row).to(tl.float32))
+        block = block.to(tl.float32) + gate * shared.to(tl.float32)
+    if inj_ptr is not None:
+        block = block.to(tl.float32) * (2.0 * tl.sigmoid(inj.to(tl.float32) / HC))
+    out = (res.to(tl.float32) + block.to(tl.float32)).to(out_ptr.dtype.element_ty)
+    tl.store(out_ptr + row * HC * HC_DIM + offs, out, mask=mask_inner)
+    out = out.to(tl.float32)
+    tl.store(rstd_ptr + row * HC + stream, tl.rsqrt(tl.sum(out * out) / HC_DIM + EPS))
+
+
+def hc_combine_rstd(
+    residual: Any, block_output: Any, injection: Any, eps: float, hc_count: int
+) -> tuple[Any, Any]:
+    from vllm.models.qwen4_exp.nvidia.ops.hc import _split_block_output
+
+    block, shared, gate, stride_shared = _split_block_output(block_output)
+    num_tokens, width = residual.shape
+    hc_dim = width // hc_count
+    out = residual.new_empty(residual.shape)
+    rstd = residual.new_empty((num_tokens, hc_count), dtype=torch.float32)
+    _hc_combine_rstd_kernel[(num_tokens * hc_count,)](
+        block,
+        residual,
+        injection,
+        shared,
+        gate,
+        out,
+        rstd,
+        block.stride(0),
+        residual.stride(0),
+        injection.stride(0) if injection is not None else 0,
+        stride_shared,
+        HC_DIM=hc_dim,
+        HC=hc_count,
+        EPS=eps,
+        BLOCK_SIZE=triton.next_power_of_2(hc_dim),
+        num_warps=4,
+    )
+    return out, rstd

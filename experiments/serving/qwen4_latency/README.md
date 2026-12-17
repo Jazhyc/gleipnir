@@ -254,6 +254,21 @@ Each row adds to the adopted rows above it.
   porting over FlashInfer's G16 with FP8 queries on NVFP4. FlashInfer's mHC
   kernel computes its small mix on FP32/TF32 CUDA cores; Qwen 4's rank-256
   projections need tensor cores, so only its boundary idea carries over.
+- **Hyper-connections without the normalized copy: ceiling (user: rework the
+  HC kernels; 2026-12-17).** The plan: the combine writes the residual and
+  each stream's RMS scale instead of the normalized streams; vLLM's up +
+  gate mix kernel applies the scale and `(1 + w)` in its epilogue, where it
+  reads the streams; its down kernel (prefill: 2-SM tiles of 256 rows × 144
+  columns, so it walks the streams twice) gets a transform stage scaling each
+  shared-memory input tile by its stream's scale, `(1 + w)` folded into the
+  weight. A traffic proxy measures the ceiling before any CUDA work: the
+  combine without the copy ([`hc_fused.py`](hc_fused.py)
+  `hc_combine_rstd`, 94.6 → 66.6 µs at 12K tokens) with the stock down and
+  up kernels reading the residual in its place. The sublayer's chain drops
+  14% at 3K–12K tokens and 11% at 26K (12K: 198.8 → 171.8 µs); the down and
+  up kernels run no faster on the residual, so the whole gain is the
+  skipped write, before any cost of the transform stage. Hyper-connections
+  are 22% of GPU time, so at most about 3% (0.2 s) end to end.
 - **Lower-precision dense projections, microbenchmark**
   ([`bench_projections.py`](bench_projections.py), activation quantization
   included, unfused). Per request at 12,000 / 3,000 tokens, all dense
