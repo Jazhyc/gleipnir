@@ -25,6 +25,13 @@ fast canonical block selection (`GLEIPNIR_CANONICAL_TOPK=stock`), one B300.
 
 ## Results (2026-12-17, B300 Pod `5efmk41r6ij9pr`)
 
+**Adopted stack (9.43 → 7.15 s, −24%):** the NVFP4 dense-projection export
+(`/root/merged/nvfp4-lr5e-5-s2-fp4proj`, [`export_projections.py`](export_projections.py)),
+`--moe-backend flashinfer_cutedsl`, `--engram-config '{"cpu_offload": false}'`,
+default CUDA graphs, and the patches `gated_norm_strided_gate
+cutedsl_deterministic_finalize trim_last_layer_attn trim_qsa_rows
+qsa_nvfp4_g16 qsa_fp8_query`.
+
 Each row adds to the adopted rows above it.
 
 | Trial | One request at a time | Prompt tok/s | Scores vs previous |
@@ -46,7 +53,7 @@ Each row adds to the adopted rows above it.
 | `graphs_32k`: prefill graphs up to 32,768 tokens (no gain) | 7.49 s (offline 7.29) | 159.5K | max diff 0.15; repeats equal |
 | `qsa_g16`: QSA query groups of 16 instead of FlashInfer's 8, on the adopted stack (adopted, user) | 7.37 s (offline 7.25 vs 7.29) | 162.1K | mean diff 0.017, median 0.005, max 0.17, 1 flip; repeats equal |
 | `qsa_fa4`: QSA prefill on FA4 with the selection bitmask up to 16K keys, else G16 (not adopted) | 7.82 s (offline 7.59–7.65) | 152.7K | mean diff small, max 0.17; prompts above 16K bitwise; repeats equal |
-| `qsa_fp8q`: FP8 QSA queries on the NVFP4 cache (FP8 QK and PV), on the G16 stack | 7.15 s (offline 6.95 vs 7.25) | 166.9K | mean diff 0.020, median 0.007, 90th pct 0.060, max 0.20, no flips; repeats equal |
+| `qsa_fp8q`: FP8 QSA queries on the NVFP4 cache (FP8 QK and PV), on the G16 stack (adopted, user) | 7.15 s (offline 6.95 vs 7.25) | 166.9K | mean diff 0.020, median 0.007, 90th pct 0.060, max 0.20, no flips; repeats equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
