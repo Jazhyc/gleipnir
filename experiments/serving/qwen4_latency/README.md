@@ -131,7 +131,10 @@ Each row adds to the adopted rows above it.
   all flips toward negative) while keeping the ranking within 0.001 AUROC
   and 0.003 pAUROC@20; the later kernel changes add −0.002. The 96
   synthetic trajectories showed only a mean change of 0.033 for the
-  projections. A threshold fitted on another stack would not transfer.
+  projections. A threshold fitted on another stack would not transfer. The
+  user keeps the projections (2026-12-17): fit thresholds on the deployed
+  stack, and train later monitors with FP4 projections too, so training
+  sees serving's quantization.
 
   The NVFP4 KV cache costs nothing measurable on ID, and the deterministic
   CuTe DSL MoE scores at least as well as the default backend. ID was the
