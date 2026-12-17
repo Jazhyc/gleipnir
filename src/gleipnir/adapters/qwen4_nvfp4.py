@@ -220,66 +220,77 @@ def export(
     n_layers, n_experts = int(text["num_hidden_layers"]), int(text["num_experts"])
     if len(scales) != n_layers:
         raise ValueError(f"{len(scales)} activation scales for {n_layers} layers")
+    fused_suffixes = (".mlp.experts.gate_up_proj", ".mlp.experts.down_proj")
+    # Every other tensor keeps its shard; each layer's experts get their own.
     for shard in sorted(set(index["weight_map"].values())):
         tensors: dict[str, Any] = {}
         with safe_open(str(merged / shard), framework="pt") as source:
             metadata = source.metadata() or {"format": "pt"}
-            fused = {}
             for key in source.keys():
-                if key.endswith(
-                    (".mlp.experts.gate_up_proj", ".mlp.experts.down_proj")
-                ):
-                    fused[key] = source.get_tensor(key)
-                else:
+                if not key.endswith(fused_suffixes):
                     tensors[key] = source.get_tensor(key)
-        prefixes = sorted({k.rpartition(".")[0] for k in fused})
-        for prefix in prefixes:
-            gate_up_key, down_key = prefix + ".gate_up_proj", prefix + ".down_proj"
-            if gate_up_key not in fused or down_key not in fused:
-                raise ValueError(f"{prefix}: gate_up and down are in different shards")
-            layer = layer_index(prefix)
-            record: dict[str, Any] = {"activation_amax": scales[layer]}
-            quantized = {}
-            for name, key in (("gate_up_proj", gate_up_key), ("down_proj", down_key)):
-                weight = fused[key].to(device)
-                quantized[name] = quantize_projection(weight)
-                check = dequantize(
-                    quantized[name]["packed"][0],
-                    quantized[name]["scale"][0],
-                    quantized[name]["global"],
-                )
-                error = (check - weight[0].float()).norm() / weight[0].float().norm()
-                entry: dict[str, Any] = {
-                    "relative_error_expert0": float(error),
-                    "weight_global_scale": float(quantized[name]["global"]),
-                }
-                pairs = [
-                    (a, b)
-                    for a, b in expert_pairs.get(prefix, [])
-                    if a.shape[1] == weight.shape[2]
-                    and tuple(b.shape) == (weight.shape[1], a.shape[0])
-                ]
-                if len(pairs) == 1:
-                    a, b = pairs[0]
-                    delta = expert_delta(
-                        weight,
-                        a.to(device),
-                        b.to(device),
-                        expert_scales[f"mlp.experts.{name}"],
-                    )
-                    entry["retention"] = delta_retention(weight, delta, quantized[name])
-                record[name] = entry
-                del weight
-            layers[layer] = record
-            entries = expert_tensors(
-                prefix, quantized["gate_up_proj"], quantized["down_proj"], scales[layer]
-            )
-            tensors.update({k: v.cpu() for k, v in entries.items()})
-            if device == "cuda":
-                torch.cuda.empty_cache()
         save_file(tensors, str(output / shard), metadata=metadata)
         total += sum(t.numel() * t.element_size() for t in tensors.values())
         weight_map.update({key: shard for key in tensors})
+    prefixes = sorted(
+        {
+            k.rpartition(".")[0]
+            for k in index["weight_map"]
+            if k.endswith(fused_suffixes)
+        },
+        key=layer_index,
+    )
+    for prefix in prefixes:
+        layer = layer_index(prefix)
+        record: dict[str, Any] = {"activation_amax": scales[layer]}
+        quantized = {}
+        for name in ("gate_up_proj", "down_proj"):
+            key = f"{prefix}.{name}"
+            with safe_open(
+                str(merged / index["weight_map"][key]), framework="pt"
+            ) as source:
+                weight = source.get_tensor(key).to(device)
+            quantized[name] = quantize_projection(weight)
+            check = dequantize(
+                quantized[name]["packed"][0],
+                quantized[name]["scale"][0],
+                quantized[name]["global"],
+            )
+            error = (check - weight[0].float()).norm() / weight[0].float().norm()
+            entry: dict[str, Any] = {
+                "relative_error_expert0": float(error),
+                "weight_global_scale": float(quantized[name]["global"]),
+            }
+            pairs = [
+                (a, b)
+                for a, b in expert_pairs.get(prefix, [])
+                if a.shape[1] == weight.shape[2]
+                and tuple(b.shape) == (weight.shape[1], a.shape[0])
+            ]
+            if len(pairs) == 1:
+                a, b = pairs[0]
+                delta = expert_delta(
+                    weight,
+                    a.to(device),
+                    b.to(device),
+                    expert_scales[f"mlp.experts.{name}"],
+                )
+                entry["retention"] = delta_retention(weight, delta, quantized[name])
+                del delta
+            record[name] = entry
+            del weight
+        layers[layer] = record
+        entries = expert_tensors(
+            prefix, quantized["gate_up_proj"], quantized["down_proj"], scales[layer]
+        )
+        tensors = {k: v.cpu() for k, v in entries.items()}
+        shard = f"model-nvfp4-experts-{layer:02d}.safetensors"
+        save_file(tensors, str(output / shard), metadata={"format": "pt"})
+        total += sum(t.numel() * t.element_size() for t in tensors.values())
+        weight_map.update({key: shard for key in tensors})
+        del quantized, entries, tensors
+        if device == "cuda":
+            torch.cuda.empty_cache()
     if len(layers) != n_layers:
         raise ValueError(f"quantized {len(layers)} expert layers of {n_layers}")
     (output / "model.safetensors.index.json").write_text(
