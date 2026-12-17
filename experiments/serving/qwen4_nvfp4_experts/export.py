@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -29,6 +30,18 @@ def sha256(path: Path) -> str:
         for block in iter(lambda: handle.read(1 << 24), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def git_commit() -> str | None:
+    """HEAD of the checkout, or None where git is absent (synced Pods: pass
+    ``GLEIPNIR_COMMIT`` there)."""
+    try:
+        done = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
+        )
+    except FileNotFoundError:
+        return None
+    return done.stdout.strip() or None
 
 
 def main() -> None:
@@ -55,9 +68,7 @@ def main() -> None:
             "shards_sha256": {
                 p.name: sha256(p) for p in sorted(args.output.glob("*.safetensors"))
             },
-            "git_commit": subprocess.run(
-                ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
-            ).stdout.strip(),
+            "git_commit": os.environ.get("GLEIPNIR_COMMIT") or git_commit(),
             "seconds": time.time() - started,
         }
     )
