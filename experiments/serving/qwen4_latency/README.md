@@ -40,6 +40,8 @@ Each row adds to the adopted rows above it.
 | `fp4proj`: NVFP4 Gated DeltaNet and attention projections, on the adopted stack (adopted, user) | 7.71 s | 155.0K | mean diff 0.033, max 0.30, 2 of 96 flip at 0.5; repeats equal |
 | `trim_last`: last layer's MoE, hyper-connections and final mixer on sampled rows only | 7.80 s (repeats 7.67–7.90; offline 7.42 vs 7.47) | 153.2K | mean diff 0.0025, max 0.025, no flips; repeats equal |
 | `trim_last_attn`: also the last layer's attention and output projection on sampled rows only (adopted) | 7.50 s | 159.3K | mean diff 0.0025, max 0.025, no flips; repeats equal |
+| `graphs_off`: no prefill CUDA graphs (`FULL_DECODE_ONLY`) | 8.39 s | 142.3K | max diff 0.063; repeats equal |
+| `graphs_fine`: prefill graph sizes every 64 tokens up to 8,192 (no gain) | 7.49 s | 159.5K | bitwise equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
@@ -125,6 +127,13 @@ Each row adds to the adopted rows above it.
   stage 1's (max 0.025 against the untrimmed stack). The saving grows with
   context, as the last layer's attention does. Block selection for the
   other rows (about 0.4% of GPU time here) still runs.
+- **CUDA graphs.** vLLM captures piecewise prefill graphs up to 8,192
+  tokens (every 256 from 2K). Without them a forward takes at least about
+  60 ms of host time whatever the length, so prompts under 8K lose 18–39 ms
+  each (0.89 s over the 96, +12%); prompts above 8K already run without
+  graphs and are GPU-bound or nearly so. Padding to the captured sizes costs
+  nothing measurable: capturing every 64 tokens gave bitwise-equal scores
+  and the same time.
 - **Lower-precision dense projections, microbenchmark**
   ([`bench_projections.py`](bench_projections.py), activation quantization
   included, unfused). Per request at 12,000 / 3,000 tokens, all dense
