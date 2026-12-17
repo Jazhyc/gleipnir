@@ -245,6 +245,15 @@ Each row adds to the adopted rows above it.
   Qwen 4 up + gate mix kernel ([PR 64898](https://github.com/vllm-project/vllm/pull/64898))
   is the one already in this pin. ZenQSA's NVFP4 QSA prefill kernels target
   SM120/121 only.
+  Porting either (user asked): cuDNN's QSA prefill tile
+  (`sdpa/fwd/kernels/sm107/sparse_d256_f16.py` in cudnn-frontend 1.35.1) is
+  built from its SM100 swap-AB decode tile with `tma_gather4` loads, so it is
+  likely portable to SM103, but its work item is one query token × one KV
+  head (the 8 heads as the MMA's N), each token gathering its own keys: the
+  G1 case, without the group key reuse, BF16/FP16 K/V only. Not worth
+  porting over FlashInfer's G16 with FP8 queries on NVFP4. FlashInfer's mHC
+  kernel computes its small mix on FP32/TF32 CUDA cores; Qwen 4's rank-256
+  projections need tensor cores, so only its boundary idea carries over.
 - **Lower-precision dense projections, microbenchmark**
   ([`bench_projections.py`](bench_projections.py), activation quantization
   included, unfused). Per request at 12,000 / 3,000 tokens, all dense
