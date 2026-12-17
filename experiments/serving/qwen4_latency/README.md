@@ -45,6 +45,7 @@ Each row adds to the adopted rows above it.
 | `graphs_16k`: prefill graphs up to 16,384 tokens (no gain) | 7.70 s (repeats 7.45–7.70; offline 7.25 vs 7.29) | 155.2K | max diff 0.12; repeats equal |
 | `graphs_32k`: prefill graphs up to 32,768 tokens (no gain) | 7.49 s (offline 7.29) | 159.5K | max diff 0.15; repeats equal |
 | `qsa_g16`: QSA query groups of 16 instead of FlashInfer's 8, on the adopted stack (adopted, user) | 7.37 s (offline 7.25 vs 7.29) | 162.1K | mean diff 0.017, median 0.005, max 0.17, 1 flip; repeats equal |
+| `qsa_fa4`: QSA prefill on FA4 with the selection bitmask up to 16K keys, else G16 (not adopted) | 7.82 s (offline 7.59–7.65) | 152.7K | mean diff small, max 0.17; prompts above 16K bitwise; repeats equal |
 | `gdn_cp_from_4096` / `gdn_cp_from_2048`: earlier GDN context-parallel switch (no gain) | 8.98 / 8.93 s | 133.0K / 133.8K | max diff 0.12 |
 | `qsa_group_16` / `qsa_group_4`: vLLM's prefill group size (no effect) | 8.94 / 8.93 s | 133.6K / 133.8K | bitwise equal |
 
@@ -189,6 +190,25 @@ Each row adds to the adopted rows above it.
   per-query selection bitmask over 128-query tiles (rows up to 16K keys) and
   a query-blocked kernel above
   ([recipe](../../../docs/decisions/systems/qwen4_training_speed_recipe.md)).
+- **QSA on FA4 (user: training runs QSA on FA4; 2026-12-17, negative).**
+  [`qsa_fa4.py`](qsa_fa4.py) sends a single request's QSA prefill up to
+  `GLEIPNIR_QSA_FA4_MAX` keys (16,384) to training's masked kernel
+  (`gleipnir.kernels.fa4_qsa`, forward block lists only): vLLM's expansion
+  of the selected blocks and causal tail becomes the packed bitmask, K/V come
+  back from the NVFP4 cache as BF16 (bitwise equal to a torch decode of the
+  bytes, [`check_qsa_fa4.py`](check_qsa_fa4.py); FA4 within BF16 noise of
+  fp32 masked attention), and the gate is applied after. FA4 was added to
+  the serving runtime at training's pin (`setup.sh`; it installs only
+  itself). Dense causal FA4 alone (BF16, [`bench_fa4.py`](bench_fa4.py))
+  beats FlashInfer's sparse kernel on mid-length prompts (7.1K: 247 µs
+  against 473 µs per layer; 16.3K: 1.21 against 1.47 ms; 28.7K: 4.3 against
+  3.0 ms), but with the mask it is slower: 574 µs per layer at 7.1K, since
+  per-token picks of scattered 4-token blocks leave nearly every 128×128
+  tile partial, plus 0.25 ms per layer of index expansion, bitmask and gate.
+  7.37 → 7.82 s. Masked attention only pays here if a kernel skips work
+  inside partial tiles (gather), which is what FlashInfer's already does.
+  Gleipnir 1's MXFP8 attention (cuDNN, D256, dense causal) is exact for QSA
+  only up to 2,051 tokens (1 of the 96 prompts).
 - **Lower-precision dense projections, microbenchmark**
   ([`bench_projections.py`](bench_projections.py), activation quantization
   included, unfused). Per request at 12,000 / 3,000 tokens, all dense
