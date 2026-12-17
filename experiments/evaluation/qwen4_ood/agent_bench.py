@@ -7,8 +7,8 @@ the same trajectories' ids.
 
 Requests carry reference-tokenizer ids over localhost HTTP to a stock
 `vllm serve`, so latency includes HTTP, queueing and inference but not
-tokenization, which is timed separately. ``--text`` sends the rendered prompt
-text instead, so latency also covers server-side tokenization, as an
+tokenization, which is timed separately. ``--text`` sends the Qwen 4-rendered
+prompt text instead, so latency also covers server-side tokenization, as an
 interactive client would see it; a first pass checks that the server's ids
 equal the reference tokenizer's for every row. Scores are timing payloads."""
 
@@ -31,6 +31,7 @@ from experiments.evaluation.qwen4_ood.interface import (
     RECIPE_CACHE,
     load_reference_tokenizer,
     render_ids,
+    render_text,
     tokenizer_snapshot,
 )
 from gleipnir.serving.agent_benchmark import agent_only
@@ -114,7 +115,9 @@ def agent_rows(tokenizer) -> list[dict]:
             {
                 "id": row["id"],
                 "prompt": ids,
-                "text": row["prompt"],
+                # The Qwen 4 rendering, as a client would send it (the file's
+                # text is the Qwen 3.5 wrapper the ids are built from).
+                "text": render_text(tokenizer, text),
                 "prompt_tokens": len(ids),
                 "tokenize_seconds": time.perf_counter() - before,
                 "qwen_prompt_tokens": row["prompt_tokens"],

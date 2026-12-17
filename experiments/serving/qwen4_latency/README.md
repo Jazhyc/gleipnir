@@ -349,6 +349,22 @@ Each row adds to the adopted rows above it.
   so prompts of 8,193–16,384 tokens, whose kernels take about 62 ms, wait
   about 7.5 ms on launches; above 16K the GPU work hides it. CUDA graphs up
   to 16,384 remove that wait (`graphs_16k_v2`).
+- **Interactive latency: text requests (user: what a user would feel;
+  2026-12-17).** The paper's serving client
+  ([`agent_benchmark.py`](../../../src/gleipnir/serving/agent_benchmark.py))
+  sends rendered prompt text, so its latency includes server tokenization;
+  this benchmark had sent token ids. `agent_bench.py --text` sends the Qwen 4
+  rendering of each prompt (`render_text`; the data file's text is the Qwen
+  3.5 wrapper, without Qwen 4's reasoning-effort header) after checking that
+  the server's ids equal the reference ids for all 96 (they do). Adopted
+  stack, one server run each (`results/qwen4_latency/interactive/`): ids
+  7.12 s (repeats 7.09–7.35), p50 60.5 ms; text **7.95 s**, p50 67.9 ms.
+  Paired per prompt, text adds a median 2.8 ms under 4K tokens, 4.6 ms at
+  4K–8K, 8.3 ms at 8K–16K and 15.7 ms above. That is vLLM's Qwen 4
+  tokenizer (`tokenizer_mode='qwen4'`, a slow Transformers tokenizer around
+  tiktoken): 7.13 ms median per prompt, 833 ms over the 96, where calling its
+  tiktoken encoding directly (`allowed_special="all"`) gives the same ids
+  in 1.40 ms median, 159 ms in all.
 - **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
   busy time, roughly constant with length: request intake, scheduling and
   per-request state setup before the first kernel, and on short prompts
