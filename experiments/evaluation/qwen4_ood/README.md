@@ -326,3 +326,27 @@ to 0.7.7.
   pre-registration on the new build.
 
 Earlier numbers in this README are on a B200; only the two arms here compare.
+
+### Result: 96 trajectories, pin against nightly (2026-12-17, B300)
+
+Run one step at a time at the user's request: only the 96-trajectory benchmark
+and profile (`LONG=0 RETRIEVAL=0`, tag `nightly_20261217`, Pod
+`5efmk41r6ij9pr`); the long prompts, the 1M profile and retrieval wait. Pin
+`0.35.0rc1.dev879+g926d5b192` against nightly `0.36.0rc1.dev228+gda61df22d`
+(FlashInfer 0.7.7), official FP8 checkpoint, NVFP4 KV cache, stock block
+selection, 1,194,381 prompt tokens.
+
+| | Pin | Nightly |
+|---|---:|---:|
+| One at a time (median of 3) | 11.06 s, 108K tok/s | 10.92 s, 109K tok/s |
+| 8 concurrent | 9.89 s, 121K tok/s | 9.87 s, 121K tok/s |
+| Profiled kernel time | 10,586 ms | 10,556 ms |
+| Experts / Gated DeltaNet / hyper-connections | 36.0 / 27.7 / 15.9% | 36.1 / 27.8 / 15.9% |
+| Sparse attention / block selection | 15.7 / 1.5% | 15.6 / 1.6% |
+
+The nightly is 1.3% faster one at a time and unchanged at 8; every large
+kernel is the same within 2.5%. Scores differ by 0.0085 on average (max
+0.24), within each build's own run-to-run spread under stock block selection
+(max 0.24 pin, 0.21 nightly). No reason to move the pin for speed. The FP8
+experts include a BF16-activation GEMM (`bmm_Bf16_E4m3…`, 7.4%) beside the
+FP8 one (16.9%).
