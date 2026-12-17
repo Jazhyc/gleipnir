@@ -881,3 +881,27 @@ and vLLM caches are in
 `quack-configs-v2-NVIDIA_B300_SXM6_PC.json` beside it. The nightly
 environment and FP8 checkpoint were not kept: `nightly.sh setup` rebuilds them,
 after `data/b200_inference_benchmark` is copied to the new Pod.
+
+## B300 for Gleipnir 2 serving speed and the NemoChonk screen, 2026-12-17
+
+At the user's instruction (evaluation speed and the nightly re-profile),
+`5efmk41r6ij9pr` (`gleipnir2-eval-speed`, `NVIDIA B300 SXM6 AC`, machine
+`eh8lfre1pwb7`, 16 vCPU, 377 GB RAM, image `1.3`, 400 GB container disk, no
+volume, $9.29/hour, snapshot `.runpod/gleipnir2-eval-speed.json`) was rented at
+08:48 UTC on 2026-12-17. It ran the Gleipnir 2 serving optimization
+([`qwen4_latency`](../../experiments/serving/qwen4_latency/README.md): the
+adopted stack, interactive text latency with Gigatoken, the ID-set drift check,
+the length sweep to 1M tokens, split tie settling and the fused-selection
+negative result) and the unadapted
+[NemoChonk Nano OOD screen](../../experiments/evaluation/nemochonk_ood/README.md).
+At the user's instruction it was terminated at 18:38 UTC (`podTerminate`;
+`myself.pods` then empty), about 9.8 h and $91, after its results and logs
+(including the `/workspace` run scripts, under
+`logs/runpod/qwen4_latency/pod_workspace_2026-12-17/`) were copied to the box.
+Its compiler and runtime caches (Triton, FlashInfer, FA4 CuTe DSL, cuDNN,
+vLLM, `/root/cache` with the Gigatoken tokenizer JSON) are in
+`research/gleipnir/.runpod/caches/gleipnir2-serving-b300-caches-2026-12-17.tar.zst`
+(sha256 `cd686098…`, checked on the box). Not kept, as they are rebuilt by
+script: the BF16 merge and NVFP4 export of the seed-2 monitor (from its adapter
+on the box), the NemoChonk weights (Hugging Face, pinned revision) and the
+fork runtime (`nemochonk_ood/setup.sh`).
