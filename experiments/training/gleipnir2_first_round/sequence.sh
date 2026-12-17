@@ -2,6 +2,7 @@
 # Train, merge, reference-score and serve-score each named arm in turn; the
 # first failure stops the sequence. Progress lines go to the status file.
 #   sequence.sh fast-lr5e-5 bringup-lr5e-5
+# SPLITS="id ood" scores OOD after ID on the same engine and merge.
 set -uo pipefail
 cd /workspace/gleipnir
 L=logs/runpod/gleipnir2_first_round STATUS=$L/sequence.status
@@ -27,8 +28,9 @@ for arm in "$@"; do
   step $arm score env HF_HOME=/root/hf-qwen4 HF_HUB_OFFLINE=1 PATH=/root/qwen4-vllm/bin:/usr/local/cuda/bin:$PATH \
     CUDA_HOME=/usr/local/cuda VLLM_CACHE_ROOT=$C/vllm TORCHINDUCTOR_CACHE_DIR=$C/inductor TRITON_CACHE_DIR=$C/triton \
     FLASHINFER_WORKSPACE_BASE=$C/flashinfer VLLM_WORKER_MULTIPROC_METHOD=spawn VLLM_ENGINE_READY_TIMEOUT_S=3600 \
-    TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4 $VP -m $M.score $arm
-  # The merge is reconstructable from the master and the pinned base.
+    TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4 $VP -m $M.score $arm $(for x in ${SPLITS:-id}; do printf -- '--split %s ' $x; done)
+  # The merge is reconstructable from the master and the pinned base; it
+  # stays until every split in SPLITS is scored.
   rm -rf /root/merged/$arm
 done
 echo "sequence done $(date -Is)" >> $STATUS

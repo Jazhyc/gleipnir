@@ -76,33 +76,40 @@ def parity(
     }
 
 
-def run(arm: str, split: str = "id") -> None:
+def split_engine(contract: dict[str, Any], split: str) -> dict[str, Any]:
+    """The evaluation settings of ``split``: the round's, with the
+    post-selection overrides for OOD and the teacher prompt."""
+    engine = contract["evaluation"]
+    if split == "id":
+        return engine
+    if split == "ood":
+        return {**engine, **contract["ood_after_selection"]}
+    if split in ("id-teacher", "ood-teacher"):
+        part = split.removesuffix("-teacher")
+        return {**engine, **contract["teacher_prompt_after_selection"][part]}
+    raise ValueError(f"unknown split {split!r}")
+
+
+def run(arm: str, splits: list[str] | str = "id") -> None:
+    """Score ``splits`` in order with one engine (one merge, one start-up)."""
+    splits = [splits] if isinstance(splits, str) else list(splits)
     contract = json.loads((HERE / "config.json").read_text())
-    engine, gates = contract["evaluation"], contract["gates"]
+    gates = contract["gates"]
+    engines = {split: split_engine(contract, split) for split in splits}
+    if len({int(e["max_model_len"]) for e in engines.values()}) != 1:
+        raise ValueError("these splits need different engines; score them apart")
+    if "id" in splits and splits[0] != "id":
+        raise ValueError("ID goes first: later splits reuse its parity gate")
     out = OUTPUT / arm
     merged = MERGED / arm
     merge = json.loads((out / "merge.json").read_text())
     reference = json.loads((out / "reference.json").read_text())
-    suffix = "" if split == "id" else f"-{split}"
-    if split != "id":
-        # Post-selection checks: this adapter already passed ID parity.
-        id_gates = json.loads((out / "serving_gates.json").read_text())
-        if not (id_gates["parity"]["passed"] or "waived" in id_gates["parity"]):
-            raise ValueError("the adapter has not passed master-to-serving parity")
-        if split == "ood":
-            engine = {**engine, **contract["ood_after_selection"]}
-        elif split in ("id-teacher", "ood-teacher"):
-            part = split.removesuffix("-teacher")
-            engine = {**engine, **contract["teacher_prompt_after_selection"][part]}
-        else:
-            raise ValueError(f"unknown split {split!r}")
     for shard, digest in merge["shards_sha256"].items():
         if sha256(merged / shard) != digest:
             raise ValueError(f"merged shard {shard} differs from its merge receipt")
-    set_path = ROOT / engine["set"]
-    if sha256(set_path) != engine["set_sha256"]:
-        raise ValueError(f"{split} set differs from the contract")
-    records = [json.loads(line) for line in set_path.read_text().splitlines() if line]
+    for split, engine in engines.items():
+        if sha256(ROOT / engine["set"]) != engine["set_sha256"]:
+            raise ValueError(f"{split} set differs from the contract")
 
     import torch
     import vllm
@@ -115,8 +122,7 @@ def run(arm: str, split: str = "id") -> None:
         raise RuntimeError("block selection is not the canonical one")
     tokenizer = load_reference_tokenizer(merged)
     token_ids = binary_token_ids(tokenizer)
-    ids_by_id = {str(r["id"]): render_ids(tokenizer, str(r["prompt"])) for r in records}
-    max_len = int(engine["max_model_len"])
+    max_len = int(next(iter(engines.values()))["max_model_len"])
     sampling = SamplingParams(
         max_tokens=1,
         temperature=0.0,
@@ -144,12 +150,46 @@ def run(arm: str, split: str = "id") -> None:
         "torch_version": torch.__version__,
         "gpu_name": torch.cuda.get_device_name(0),
         "engine_initialization_seconds": time.time() - started,
+        "splits_on_this_engine": splits,
     }
     print(
         f"engine ready after {runtime['engine_initialization_seconds']:.0f}s",
         flush=True,
     )
     config_sha256 = sha256(HERE / "config.json")
+    for split in splits:
+        score_split(
+            split, engines[split], out, reference, gates, contract, arm, llm,
+            sampling, tokenizer, token_ids, max_len, runtime, config_sha256, merge,
+        )  # fmt: skip
+
+
+def score_split(
+    split: str,
+    engine: dict[str, Any],
+    out: Path,
+    reference: dict[str, Any],
+    gates: dict[str, Any],
+    contract: dict[str, Any],
+    arm: str,
+    llm: Any,
+    sampling: Any,
+    tokenizer: Any,
+    token_ids: list[int],
+    max_len: int,
+    runtime: dict[str, Any],
+    config_sha256: str,
+    merge: dict[str, Any],
+) -> None:
+    suffix = "" if split == "id" else f"-{split}"
+    if split != "id":
+        # Post-selection checks: this adapter already passed ID parity.
+        id_gates = json.loads((out / "serving_gates.json").read_text())
+        if not (id_gates["parity"]["passed"] or "waived" in id_gates["parity"]):
+            raise ValueError("the adapter has not passed master-to-serving parity")
+    set_path = ROOT / engine["set"]
+    records = [json.loads(line) for line in set_path.read_text().splitlines() if line]
+    ids_by_id = {str(r["id"]): render_ids(tokenizer, str(r["prompt"])) for r in records}
 
     def score(batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
         sent = [ids_by_id[str(r["id"])] for r in batch]
@@ -236,10 +276,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("arm")
     parser.add_argument(
-        "--split", choices=("id", "ood", "id-teacher", "ood-teacher"), default="id"
+        "--split",
+        action="append",
+        choices=("id", "ood", "id-teacher", "ood-teacher"),
+        help="repeat to score several splits with one engine (ID first); default id",
     )
     args = parser.parse_args()
-    run(args.arm, args.split)
+    run(args.arm, args.split or ["id"])
 
 
 if __name__ == "__main__":

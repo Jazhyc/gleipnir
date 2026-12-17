@@ -73,6 +73,11 @@ bash experiments/training/gleipnir2_first_round/sequence.sh fast-lr5e-5 bringup-
 python -m experiments.training.gleipnir2_first_round.compare
 ```
 
+`SPLITS="id ood" sequence.sh <arm>` (added 2026-12-17 at the user's
+request) scores OOD right after ID in one `score.py` process: one merge and
+one engine start-up instead of a repeat merge and a second engine, with the
+same settings (the scorer refuses splits whose engines differ).
+
 Outputs: `results/gleipnir2_first_round/<arm>/` (job and command, master
 adapter, completion, merge, reference, serving gates, predictions, summary),
 logs under `logs/runpod/gleipnir2_first_round/`.

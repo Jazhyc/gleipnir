@@ -172,3 +172,17 @@ def test_seed_average_rule():
     below = compare.stage_4(seeds, _summary(0.905, 0.95, 0.86))
     assert below["release_candidate"] == "nvfp4-lr5e-5-s2"
     assert abs(below["seed_spread"] - 0.02) < 1e-12
+
+
+def test_splits_share_one_engine_only_when_settings_match():
+    import json
+
+    from experiments.training.gleipnir2_first_round import score
+
+    contract = json.loads((score.HERE / "config.json").read_text())
+    id_engine = score.split_engine(contract, "id")
+    ood_engine = score.split_engine(contract, "ood")
+    assert id_engine["max_model_len"] == ood_engine["max_model_len"]
+    assert ood_engine["set"] != id_engine["set"]
+    with pytest.raises(ValueError):
+        score.split_engine(contract, "test")
