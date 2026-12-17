@@ -63,6 +63,21 @@ Each row adds to the adopted rows above it.
   19–23 µs, so CP would likely also win somewhat below 8,192; at most about
   30 ms over the benchmark, and the two paths are not bit-identical. Not
   tried.
+- **ID check** ([`id_check.sh`](id_check.sh), the first round's ID rows and
+  settings, against its BF16 merge; 3,012 rows).
+
+  | | BF16 merge, BF16 cache (first round) | NVFP4 experts, BF16 cache | Recipe: NVFP4 experts and KV cache, PLE in HBM, gated norm | Recipe with deterministic CuTe DSL MoE |
+  |---|---:|---:|---:|---:|
+  | Macro pAUROC@20 | 0.9207 | 0.9249 | 0.9248 | 0.9260 |
+  | Macro AUROC | 0.9812 | 0.9822 | 0.9821 | 0.9824 |
+  | Mean / max score diff vs BF16 merge | | 0.018 / 0.27 | 0.021 / 0.33 | 0.018 / 0.27 |
+  | Decisions flipped at 0.5 | | 43 | 50 | 38 |
+  | Repeat difference (16 rows) | | 0 | 0 | 0 |
+  | Scoring seconds | 305 | 262 | 250 | 246 |
+
+  The NVFP4 KV cache costs nothing measurable on ID, and the deterministic
+  CuTe DSL MoE scores at least as well as the default backend. ID was the
+  seed-selection set, so neither is a fresh test; OOD is not run.
 - **Where the rest goes.** Per request, the host adds about 3.8 ms beyond GPU
   busy time, roughly constant with length: request intake, scheduling and
   per-request state setup before the first kernel, and on short prompts
