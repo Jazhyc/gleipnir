@@ -93,6 +93,9 @@ for step in ${*:-check calibrate base hc fp4 select fold all}; do
     # The residual written every second sublayer: the selected new stack.
     regular_defer) regular regular_defer "${NEW/trim_last_layer_attn_fold_shared/defer_residual} $META" graphs_32k_fine.json 1 ;;
     host_meta) EXTRA=$META host r2_host_meta --prefix-caching ;;
+    # Combine + norm + down in one kernel; first check it is exact and faster.
+    fuse_check) runtime -m $Q.check_fuse || exit 1 ;;
+    regular_fuse) GLEIPNIR_HC_FUSE=1 regular regular_fuse "${NEW/trim_last_layer_attn_fold_shared/defer_residual} $META" graphs_32k_fine.json 1 ;;
     host_profile) EXTRA=$META host r2_host_profile --prefix-caching --cprofile ;;
     server_profile) SERVE="--only text --profile-server" regular r2_server_profile "$NEW $META" graphs_32k_fine.json 1 ;;
     # Prompts of 40K to 1M tokens, where the new kernels hand over to vLLM's.

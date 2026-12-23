@@ -1,5 +1,6 @@
 """CPU tests of the 200K-tokens/s kernels' Python side (no library, no vLLM)."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -130,3 +131,22 @@ def test_long_prompts_have_the_length_and_the_question():
     prompts = long_prompts(rows, (100, 333))
     assert [len(p) for p in prompts] == [100, 333]
     assert all(p[-5:] == tail and 901 not in p[:-5] for p in prompts)
+
+
+def test_native_signatures_match_the_c_interface():
+    """ctypes passes a wrong argument list silently."""
+    import re
+
+    folder = Path(__file__).parent
+    declared = {
+        name: len(args.split(","))
+        for source in (folder / "csrc").glob("*.cu")
+        for name, args in re.findall(
+            r'extern "C" int (gleipnir_\w+)\(([^)]+)\)', source.read_text()
+        )
+    }
+    native = (folder / "native.py").read_text()
+    pointer = dict.fromkeys(("ptr", "i64", "f32"), 0)
+    for name, args in re.findall(r"lib\.(\w+)\.argtypes = (.+?\])\n", native, re.S):
+        types = eval(args.split("#")[0], {"ctypes": __import__("ctypes")} | pointer)
+        assert len(types) == declared[name], name

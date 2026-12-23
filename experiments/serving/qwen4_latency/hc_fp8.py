@@ -26,6 +26,8 @@ HC, HIDDEN, RANK = 4, 2048, 256
 E4M3_MAX = 448.0
 # Below this, vLLM's kernels (split-K, small-M) are used unchanged.
 MIN_TOKENS = int(os.environ.get("GLEIPNIR_HC_FP8_MIN_TOKENS", "1024"))
+# From here, combine + norm + down run as one kernel (``GLEIPNIR_HC_FUSE=1``).
+FUSE_MIN_TOKENS = int(os.environ.get("GLEIPNIR_HC_FUSE_MIN_TOKENS", "4096"))
 SWIZZLED, LINEAR = 1, 2  # NVFP4 scale layouts of csrc/hc_fp8.cu
 
 
@@ -288,6 +290,41 @@ def combine_step(
     return combine_norm_fp8(residual, block_output, *args)
 
 
+def fused_combine_down(
+    module: Any, residual: Any, block_output: Any, injection: Any, state: Any
+) -> tuple[Any, Any, Any, Any] | None:
+    """``combine_step`` and ``down_fp8`` in one kernel, which multiplies the
+    streams on chip as it makes them: (residual, xn, low rank, injection), or
+    None for a block output with a separate shared expert."""
+    import torch
+    from vllm.models.qwen4_exp.nvidia.ops.hc import _split_block_output
+
+    block, shared, _, _ = _split_block_output(block_output)
+    if shared is not None:
+        return None
+    weight, alpha, xn_scale = state
+    norm = module.hc_norm.weight
+    first = residual if isinstance(residual, DeferredResidual) else None
+    source = first.residual if first else residual
+    defer = first is None and getattr(module, "_gleipnir_defer", False)
+    tokens, device = source.shape[0], source.device
+    out = None if defer else torch.empty_like(source)
+    xn = torch.empty(source.shape, dtype=torch.float8_e4m3fn, device=device)
+    low = torch.empty(tokens, RANK, dtype=torch.bfloat16, device=device)
+    inject = torch.empty(tokens, HC, dtype=torch.bfloat16, device=device)
+    call(
+        "gleipnir_hc_fuse_fp8", source,
+        first.block if first else None, first.injection if first else None,
+        first.block.stride(0) if first else 0,
+        block, injection, block.stride(0),
+        norm, 0 if norm.numel() == HIDDEN else HIDDEN, module.config.rms_norm_eps,
+        xn_scale, weight, alpha, out, xn, low, inject, tokens,
+    )  # fmt: skip
+    if defer:
+        out = DeferredResidual(residual, block, injection)
+    return out, xn, low, inject
+
+
 def applies(module: Any, residual: Any, block_output: Any, injection: Any) -> bool:
     """Whether this sublayer is a long prefill of the shape the kernels take."""
     block = getattr(block_output, "routed", block_output)
@@ -334,8 +371,14 @@ def combine_and_mix_fp8(
             raise RuntimeError("a deferred residual reached a sublayer without FP8")
         return None
     weight, alpha, xn_scale = state
-    residual, xn = combine_step(module, residual, block_output, injection, xn_scale)
-    low, injection = down_fp8(xn, weight, alpha)
+    fused = None
+    if fuse_enabled() and injection.shape[0] >= FUSE_MIN_TOKENS:
+        fused = fused_combine_down(module, residual, block_output, injection, state)
+    if fused:
+        residual, xn, low, injection = fused
+    else:
+        residual, xn = combine_step(module, residual, block_output, injection, xn_scale)
+        low, injection = down_fp8(xn, weight, alpha)
     target = FP4_TARGETS.get(id(module)) if fp4_enabled() else None
     out, copy = up_mix_fp8(
         low, xn, module.input_mix_weight_up.weight, xn_scale,
@@ -354,6 +397,10 @@ FP4_TARGETS: dict[int, tuple[int, float, int]] = {}
 # The last mix: (module id, output, copy or None, target). Holding the output
 # keeps its address from being reused, so an equal address is the same data.
 _LAST: tuple[int, Any, Any, Any] | None = None
+
+
+def fuse_enabled() -> bool:
+    return os.environ.get("GLEIPNIR_HC_FUSE", "0") == "1"
 
 
 def fp4_enabled() -> bool:

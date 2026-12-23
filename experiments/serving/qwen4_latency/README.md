@@ -681,3 +681,40 @@ fitted with caching as deployed.
 **Where this leaves 200K** (5.97 s, one at a time, caching on): 0.93 s short,
 with no identified change worth more than about 0.1 s (a gated norm that writes
 NVFP4, about 0.09 s; trimming CPU steps one by one, perhaps 0.1 s).
+
+### Round 3, designed (2026-12-23): combine, norm and down in one kernel
+
+**Written and compiled without a GPU; nothing here is measured yet.**
+
+- **Why not one kernel for the model.** Kernels keep the GPU busy through the
+  forward pass, and its cost per token is flat from about 12K tokens (5.0 µs,
+  4.9 at 28.7K, against 11.2 at 1.7K). Paying the flat rate at every length
+  would take 5.85 s instead of 6.11 s, so removing all fixed launch cost is
+  worth about 0.3 s at most.
+- **Why not all three hyper-connection steps.** The up projection needs a
+  token's low rank, which sums over all four streams, so its 8 KB of normalized
+  streams would have to stay on chip: 1 MB for 128 tokens, against 227 KB.
+- **What is fused** (`GLEIPNIR_HC_FUSE=1`, `hc_fuse_fp8_kernel` in
+  [`csrc/hc_fp8.cu`](csrc/hc_fp8.cu)). One CTA combines and norms up to 64
+  tokens of one stream, stores the residual and streams as before, and keeps the
+  E4M3 rows in shared memory (128 KB) as the operand of the down projection's
+  MMAs, stream after stream into one accumulator. The down kernel's 8 KB read
+  per token (twice, once per weight tile) goes, and its multiplications run
+  while other CTAs load. It covers the plain, deferred and twice-combined
+  residual. Rows are shared out evenly between CTAs; whole 64-row tiles would
+  leave a quarter of the GPU idle in the last round at 28.7K tokens.
+- **Same bytes intended.** The arithmetic follows the Triton kernel's PTX from
+  the B300, down to the order of the norm's sum, and the MMAs keep their K
+  order. The PTX instruction counts agree; only a GPU can confirm the bytes.
+- **Expected saving.** The down kernel is 187 ns of 4,900 per token at 28.7K,
+  0.22 s over the 96 prompts, and that is the ceiling. Likely 0.1–0.2 s: weight
+  traffic rises to 24–35 KB per token (about 10 now), and a CTA pauses its loads
+  while its operand is multiplied. Below 4,096 tokens
+  (`GLEIPNIR_HC_FUSE_MIN_TOKENS`) the separate kernels stay.
+- **Accepted when** `fuse_check` ([`check_fuse.py`](check_fuse.py)) finds equal
+  bytes at every length and mode, and `regular_fuse` gives scores identical to
+  `regular_defer` and is faster on the server, however little. The threshold is
+  set from `fuse_check`'s times, by length. **Stop** if it is slower at every
+  length, or if a byte difference cannot be explained.
+- **To run:** `pod_200k.sh fuse_check regular_fuse` after the usual setup, with
+  the library rebuilt by `csrc/build.sh` (interface version 2).

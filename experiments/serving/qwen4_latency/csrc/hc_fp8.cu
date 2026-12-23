@@ -927,6 +927,375 @@ __global__ void __launch_bounds__(Cfg::kThreads, 1)
 #endif
 }
 
+// ---- Combine + norm + down, fused ----
+//
+// hc_fp8.py's combine writes the normalized streams and the down kernel reads
+// them back (8 KB per token, once per weight tile). Here one CTA combines and
+// norms 64 tokens of one stream, stores what later kernels read, and leaves the
+// E4M3 rows in shared memory (128 KB) as the A operand of the down MMAs, stream
+// after stream into one accumulator. The arithmetic is that of the two kernels:
+// the Triton one's PTX, down to the order of the norm's sum, and the same MMAs
+// in the same K order.
+//
+// All rows are shared out evenly between CTAs (memory bandwidth is the limit),
+// so tiles hold up to 64 rows; the pair only splits the weight.
+
+// What a sublayer does with the residual: add one block and store it; add one
+// and store only the streams; or add the deferred one and this one, and store.
+enum : int { kPlain = 0, kDefer = 1, kTwice = 2 };
+
+struct FuseCfg {
+  static constexpr int BM = 64, BK = 64, STAGES = 5, kGroups = 4;
+  static constexpr int BN0 = 160, BN1 = 128;  // cover DN = 260 columns
+  static constexpr int KB = H / 2 / BK;       // K blocks per stream
+  static constexpr int kB0 = BN0 / 2 * BK, kB1 = BN1 / 2 * BK;
+  // Warps 0-3: epilogue; 4: MMA; 5: TMA weight; then groups of 4 that combine
+  // one row at a time, 16 columns per thread.
+  static constexpr int kGroupWarp0 = 6;
+  static constexpr int kThreads = (kGroupWarp0 + 4 * kGroups) * 32;
+  static constexpr int kTmemCols = 256;
+  static_assert(BN0 + BN1 >= DN && (BN0 + BN1) / 2 <= kTmemCols);
+
+  struct SharedStorage {
+    alignas(1024) uint8_t a[KB][BM * 2 * BK];
+    alignas(1024) uint16_t b[STAGES][kB0 + kB1];
+    alignas(16) float sums[kGroups][2][4];
+    alignas(8) uint64_t a_full, a_empty, tmem_full, tmem_empty;
+    alignas(8) uint64_t b_full[STAGES], b_empty[STAGES];
+    int tmem_base;
+  };
+};
+static_assert(FuseCfg::kB0 * 2 % 1024 == 0, "swizzled tiles start on 1 KB");
+
+__device__ __forceinline__ void fence_proxy_async_cluster() {
+  asm volatile("fence.proxy.async.shared::cluster;" : : : "memory");
+}
+
+// Release across the pair: the leader's MMA reads both CTAs' rows.
+__device__ __forceinline__ void mbarrier_arrive_leader(uint64_t* bar) {
+  asm volatile("mbarrier.arrive.release.cluster.shared::cluster.b64 _, [%0];"
+               :
+               : "r"(leader_cta_addr<2>(bar))
+               : "memory");
+}
+
+// 2 * sigmoid(x / HC) as Triton compiles it.
+__device__ __forceinline__ float inject_gate(__nv_bfloat16 x) {
+  float e, s;
+  asm("ex2.approx.f32 %0, %1;"
+      : "=f"(e)
+      : "f"(__fmul_rn(__fmul_rn(__bfloat162float(x), 1.f / HC),
+                      -0x1.715476p+0f)));
+  asm("div.full.f32 %0, %1, %2;" : "=f"(s) : "f"(1.f), "f"(__fadd_rn(e, 1.f)));
+  return __fadd_rn(s, s);
+}
+
+__device__ __forceinline__ float rsqrt_approx_ftz(float x) {
+  float r;
+  asm("rsqrt.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x));
+  return r;
+}
+
+__device__ __forceinline__ uint32_t to_e4m3x4(float a, float b, float c,
+                                              float d) {
+  uint32_t r;
+  asm("{\n"
+      ".reg .b16 lo, hi;\n"
+      "cvt.rn.satfinite.e4m3x2.f32 lo, %2, %1;\n"
+      "cvt.rn.satfinite.e4m3x2.f32 hi, %4, %3;\n"
+      "mov.b32 %0, {lo, hi};\n"
+      "}\n"
+      : "=r"(r)
+      : "f"(a), "f"(b), "f"(c), "f"(d));
+  return r;
+}
+
+// 16 consecutive BF16 columns, one thread's share of a row.
+struct Bf16x16 {
+  uint4 v[2];
+  __device__ __forceinline__ void load(const __nv_bfloat16* p) {
+    v[0] = reinterpret_cast<const uint4*>(p)[0];
+    v[1] = reinterpret_cast<const uint4*>(p)[1];
+  }
+  __device__ __forceinline__ float2 pair(int i) const {
+    const uint4& q = v[i / 4];
+    const uint32_t w[4] = {q.x, q.y, q.z, q.w};
+    return __bfloat1622float2(
+        reinterpret_cast<const __nv_bfloat162&>(w[i % 4]));
+  }
+};
+
+struct FuseArgs {
+  const __nv_bfloat16 *residual, *first, *first_inj, *block, *inj, *norm_w;
+  __nv_bfloat16 *out, *lowrank, *inj_out;
+  uint8_t* xn;
+  int64_t stride_first, stride_block;
+  int M, rows_per_cta, tiles, tile_rows, norm_w_stride;
+  float eps, xn_scale, alpha;
+};
+
+template <int kMode>
+__global__ void __launch_bounds__(FuseCfg::kThreads, 1)
+    hc_fuse_fp8_kernel(const __grid_constant__ CUtensorMap tm_w0,
+                       const __grid_constant__ CUtensorMap tm_w1,
+                       const __grid_constant__ FuseArgs p) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1100
+  using C = FuseCfg;
+  constexpr int kCombine = 128 * C::kGroups;
+  extern __shared__ __align__(1024) uint8_t smem_raw[];
+  auto& sm = *reinterpret_cast<C::SharedStorage*>(smem_raw);
+
+  const int warp = __shfl_sync(0xffffffffu, int(threadIdx.x) >> 5, 0);
+  const int lane = int(threadIdx.x) & 31;
+  const int rank = int(blockIdx.x) % 2;
+  const int64_t row0 = int64_t(blockIdx.x) * p.rows_per_cta;
+  const int row_end =
+      int(min(int64_t(p.M), row0 + p.rows_per_cta));  // may be <= row0
+
+  if (warp == 4 && elect_sync()) {
+    mbarrier_init(&sm.a_full, 2 * kCombine);
+    mbarrier_init(&sm.a_empty, 1);
+    mbarrier_init(&sm.tmem_full, 1);
+    mbarrier_init(&sm.tmem_empty, 2 * 128);
+    for (int i = 0; i < C::STAGES; ++i) {
+      mbarrier_init(&sm.b_full[i], 2);
+      mbarrier_init(&sm.b_empty[i], 1);
+    }
+    asm volatile("fence.mbarrier_init.release.cluster;" : : : "memory");
+  }
+  cluster_sync();
+
+  constexpr int BAR_TMEM_ALLOC = 1, BAR_GROUP0 = 2;
+  if (warp >= C::kGroupWarp0) {
+    cudaGridDependencySynchronize();
+    const int group = (warp - C::kGroupWarp0) / 4;
+    const int part = (warp - C::kGroupWarp0) % 4;
+    const int col16 = part * 32 + lane, col = col16 * 16;
+    constexpr int kRows = C::BM / C::kGroups;  // per group and stream
+    const int steps = p.tiles * HC * kRows;
+
+    struct Row {
+      Bf16x16 res, first, block;
+      float gate, first_gate;
+    };
+    // Step i: tile, stream, then every kGroups-th row of the tile.
+    auto row_of = [&](int i, int& s, int& r) {
+      s = (i / kRows) % HC;
+      r = (i % kRows) * C::kGroups + group;
+      const int m = int(row0) + (i / (kRows * HC)) * p.tile_rows + r;
+      return r < p.tile_rows && m < row_end ? m : -1;
+    };
+    auto fetch = [&](int i, Row& x) {
+      int s, r;
+      const int64_t m = i < steps ? row_of(i, s, r) : -1;
+      if (m < 0) return;
+      x.res.load(p.residual + m * (HC * H) + s * H + col);
+      x.block.load(p.block + m * p.stride_block + col);
+      x.gate = inject_gate(p.inj[m * HC + s]);
+      if constexpr (kMode == kTwice) {
+        x.first.load(p.first + m * p.stride_first + col);
+        x.first_gate = inject_gate(p.first_inj[m * HC + s]);
+      }
+    };
+
+    Row now, next;
+    Bf16x16 w;
+    int live_rows = 0;
+    fetch(0, next);
+    for (int i = 0; i < steps; ++i) {
+      int s, r;
+      const int64_t m = row_of(i, s, r);
+      now = next;
+      fetch(i + 1, next);  // in flight while this row is worked on
+      if (i % kRows == 0) w.load(p.norm_w + s * p.norm_w_stride + col);
+
+      uint4 codes = make_uint4(0, 0, 0, 0);
+      if (m >= 0) {
+        float v[16];
+        uint4 sum[2];
+        auto* rounded = reinterpret_cast<__nv_bfloat162*>(sum);
+        float2 square[8];
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+          float2 res = now.res.pair(j);
+          if constexpr (kMode == kTwice) {
+            const float2 f = now.first.pair(j);
+            res = __bfloat1622float2(
+                __floats2bfloat162_rn(fmaf(now.first_gate, f.x, res.x),
+                                      fmaf(now.first_gate, f.y, res.y)));
+          }
+          const float2 b = now.block.pair(j);
+          // Rounded before the norm, as in vLLM.
+          rounded[j] = __floats2bfloat162_rn(fmaf(now.gate, b.x, res.x),
+                                             fmaf(now.gate, b.y, res.y));
+          const float2 o = __bfloat1622float2(rounded[j]);
+          v[2 * j] = o.x;
+          v[2 * j + 1] = o.y;
+          square[j] = make_float2(__fmul_rn(o.x, o.x), __fmul_rn(o.y, o.y));
+        }
+        if constexpr (kMode != kDefer) {
+          __nv_bfloat16* out = p.out + m * (HC * H) + s * H + col;
+          stg_l1na_b32x4(out, sum[0]);
+          stg_l1na_b32x4(out + 8, sum[1]);
+        }
+        // Triton's reduction: even and odd columns in a tree, the two halves,
+        // lanes 16, 8, 4, 2, 1 apart, then warps 2 and 1 apart.
+#pragma unroll
+        for (int n = 4; n > 0; n /= 2) {
+#pragma unroll
+          for (int j = 0; j < n; ++j) {
+            square[j].x = __fadd_rn(square[2 * j].x, square[2 * j + 1].x);
+            square[j].y = __fadd_rn(square[2 * j].y, square[2 * j + 1].y);
+          }
+        }
+        float total = __fadd_rn(square[0].x, square[0].y);
+#pragma unroll
+        for (int d = 16; d > 0; d /= 2) {
+          total = __fadd_rn(total, __shfl_xor_sync(0xffffffffu, total, d));
+        }
+        // Two buffers, alternating over the rows that exist (missing ones skip
+        // the barrier): the next row's barrier orders this row's reads.
+        float* sums = sm.sums[group][live_rows++ & 1];
+        if (lane == 0) sums[part] = total;
+        bar_sync(BAR_GROUP0 + group, 128);
+        const uint4 bits = ld_shared_v4(smem_addr(sums));
+        total = __fadd_rn(
+            __fadd_rn(__uint_as_float(bits.x), __uint_as_float(bits.z)),
+            __fadd_rn(__uint_as_float(bits.y), __uint_as_float(bits.w)));
+        const float rrms =
+            rsqrt_approx_ftz(__fadd_rn(__fmul_rn(total, 1.f / H), p.eps));
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+          const float2 g = w.pair(j);
+          const float x = __fmul_rn(rrms, v[2 * j]);
+          const float y = __fmul_rn(rrms, v[2 * j + 1]);
+          v[2 * j] = __fmul_rn(fmaf(x, g.x, x), p.xn_scale);
+          v[2 * j + 1] = __fmul_rn(fmaf(y, g.y, y), p.xn_scale);
+        }
+        codes = make_uint4(to_e4m3x4(v[0], v[1], v[2], v[3]),
+                           to_e4m3x4(v[4], v[5], v[6], v[7]),
+                           to_e4m3x4(v[8], v[9], v[10], v[11]),
+                           to_e4m3x4(v[12], v[13], v[14], v[15]));
+        stg_l1na_b32x4(p.xn + m * (HC * H) + s * H + col, codes);
+      }
+      // Fill number n of the operand waits for the MMAs of fill n - 1.
+      const int fill = i / kRows;
+      if (i % kRows == 0) mbarrier_wait(&sm.a_empty, (fill & 1) ^ 1);
+      // As CU_TENSOR_MAP_SWIZZLE_128B places it.
+      st_shared_v4(smem_addr(sm.a[col16 >> 3]) + r * 128 +
+                       ((col16 ^ r) & 7) * 16,
+                   codes);
+      if (i % kRows == kRows - 1) {
+        fence_proxy_async_cluster();
+        mbarrier_arrive_leader(&sm.a_full);
+      }
+    }
+    // Drain: no MMA commit may be in flight to this CTA when it exits.
+    mbarrier_wait(&sm.a_empty, ((p.tiles * HC) & 1) ^ 1);
+  } else if (warp == 5) {
+    const int leader = elect_sync();
+    int stage = 0, phase = 0;
+    for (int t = 0; t < p.tiles; ++t) {
+      for (int kb = 0; kb < HC * C::KB; ++kb) {
+        mbarrier_wait(&sm.b_empty[stage], phase ^ 1);
+        __syncwarp();
+        mbarrier_expect_tx<2>(&sm.b_full[stage], int(sizeof(sm.b[0])), leader);
+        tma_load_2d<2>(sm.b[stage], &tm_w0, kb * C::BK, rank * (C::BN0 / 2),
+                       &sm.b_full[stage], kEvictNormal, leader);
+        tma_load_2d<2>(sm.b[stage] + C::kB0, &tm_w1, kb * C::BK,
+                       C::BN0 + rank * (C::BN1 / 2), &sm.b_full[stage],
+                       kEvictNormal, leader);
+        advance(stage, phase, C::STAGES);
+      }
+    }
+    for (int i = 0; i < C::STAGES; ++i) {
+      mbarrier_wait(&sm.b_empty[stage], phase ^ 1);
+      advance(stage, phase, C::STAGES);
+    }
+  } else if (warp == 4) {
+    bar_sync(BAR_TMEM_ALLOC, 5 * 32);
+    tcgen05_after_thread_sync();
+    const int tmem = sm.tmem_base;
+    if (rank == 0) {
+      constexpr int idesc0 = make_idesc(2 * C::BM, C::BN0, true);
+      constexpr int idesc1 = make_idesc(2 * C::BM, C::BN1, true);
+      const int leader = elect_sync();
+      int stage = 0, phase = 0;
+      for (int t = 0; t < p.tiles; ++t) {
+        mbarrier_wait(&sm.tmem_empty, (t & 1) ^ 1);
+        __syncwarp();
+        tcgen05_after_thread_sync();
+        for (int s = 0; s < HC; ++s) {
+          mbarrier_wait(&sm.a_full, (t * HC + s) & 1);
+          for (int kb = 0; kb < C::KB; ++kb) {
+            mbarrier_wait(&sm.b_full[stage], phase);
+            __syncwarp();
+            tcgen05_after_thread_sync();
+            const int a = smem_addr(sm.a[kb]), b = smem_addr(sm.b[stage]);
+#pragma unroll
+            for (int k = 0; k < 4; ++k) {
+              const int accum = (s | kb | k) > 0;
+              const long ad = make_sw128_desc(a + 32 * k);
+              tcgen05_mma<2, true>(tmem, ad, make_sw128_desc(b + 32 * k),
+                                   idesc0, accum, leader);
+              tcgen05_mma<2, true>(tmem + C::BN0 / 2, ad,
+                                   make_sw128_desc(b + 2 * C::kB0 + 32 * k),
+                                   idesc1, accum, leader);
+            }
+            tcgen05_commit<2>(&sm.b_empty[stage], leader);
+            advance(stage, phase, C::STAGES);
+          }
+          tcgen05_commit<2>(&sm.a_empty, leader);
+        }
+        tcgen05_commit<2>(&sm.tmem_full, leader);
+      }
+      mbarrier_wait(&sm.tmem_empty, (p.tiles & 1) ^ 1);
+    }
+  } else {
+    if (warp == 0) {
+      cudaGridDependencySynchronize();
+      tmem_alloc<2>(&sm.tmem_base, C::kTmemCols);
+    }
+    tcgen05_before_thread_sync();
+    bar_sync(BAR_TMEM_ALLOC, 5 * 32);
+    tcgen05_after_thread_sync();
+    const int tmem = sm.tmem_base + ((warp * 32) << 16);
+    // 64 rows per CTA: lanes 64-127 hold the upper half of each N tile.
+    const int row = (warp & 1) * 32 + lane, half = warp >> 1;
+    for (int t = 0; t < p.tiles; ++t) {
+      const int m = int(row0) + t * p.tile_rows + row;
+      const bool live = row < p.tile_rows && m < row_end;
+      mbarrier_wait(&sm.tmem_full, t & 1);
+      __syncwarp();
+      tcgen05_after_thread_sync();
+      auto chunk = [&](int tmem_col, int n) {
+        float v[16];
+        tmem_load<16>(tmem + tmem_col, v);
+        tmem_load_wait();
+#pragma unroll
+        for (int j = 0; j < 16; ++j) v[j] *= p.alpha;
+        if (live) store_silu_chunk<16>(p.lowrank, p.inj_out, m, n, v);
+        __syncwarp();
+      };
+#pragma unroll
+      for (int c = 0; c < C::BN0 / 2; c += 16) {
+        chunk(c, half * (C::BN0 / 2) + c);
+      }
+#pragma unroll
+      for (int c = 0; c < C::BN1 / 2; c += 16) {
+        chunk(C::BN0 / 2 + c, C::BN0 + half * (C::BN1 / 2) + c);
+      }
+      tcgen05_before_thread_sync();
+      mbarrier_arrive_relaxed<2>(&sm.tmem_empty);
+    }
+  }
+  tcgen05_before_thread_sync();
+  cluster_sync();
+  tcgen05_after_thread_sync();
+  if (warp == 0) tmem_free<2>(sm.tmem_base, C::kTmemCols);
+#endif
+}
+
 // ---- Host ----
 
 // Row-major tensor of `rows` x `cols` elements, `stride` bytes apart.
@@ -1084,13 +1453,42 @@ int dispatch_up(const UpArgs& a) {
   return launch_up<UpCfg<32, 4, 4, 2, 1>, kFp4>(a);
 }
 
+int launch_fuse(FuseArgs a, const void* w, int mode, int sms, void* stream) {
+  CUtensorMap w0, w1;
+  const auto type = CU_TENSOR_MAP_DATA_TYPE_UINT16;
+  constexpr int KU = HC * H / 2;
+  int err = make_map(&w0, w, type, DN, KU, HC * H, FuseCfg::BK,
+                     FuseCfg::BN0 / 2, CU_TENSOR_MAP_SWIZZLE_128B);
+  if (!err)
+    err = make_map(&w1, w, type, DN, KU, HC * H, FuseCfg::BK, FuseCfg::BN1 / 2,
+                   CU_TENSOR_MAP_SWIZZLE_128B);
+  if (err) return 1000 + err;
+  static_assert(sizeof(FuseCfg::SharedStorage) <= kMaxSmem);
+  // Every CTA gets an equal share of the rows, and at least half a tile.
+  const int half_tile = FuseCfg::BM / 2;
+  const int pairs = std::max(
+      1, std::min(sms / 2, (a.M + 2 * half_tile - 1) / (2 * half_tile)));
+  a.rows_per_cta = (a.M + 2 * pairs - 1) / (2 * pairs);
+  a.tiles = (a.rows_per_cta + FuseCfg::BM - 1) / FuseCfg::BM;
+  a.tile_rows = (a.rows_per_cta + a.tiles - 1) / a.tiles;
+  auto* kernel = mode == kPlain   ? hc_fuse_fp8_kernel<kPlain>
+                 : mode == kDefer ? hc_fuse_fp8_kernel<kDefer>
+                                  : hc_fuse_fp8_kernel<kTwice>;
+  cudaLaunchConfig_t config = {};
+  cudaLaunchAttribute attrs[2];
+  err = configure(&config, attrs, kernel, 2 * pairs, FuseCfg::kThreads,
+                  sizeof(FuseCfg::SharedStorage), 2, stream);
+  if (err) return 2000 + err;
+  return cudaLaunchKernelEx(&config, kernel, w0, w1, a);
+}
+
 bool aligned(const void* p, uintptr_t bytes) {
   return reinterpret_cast<uintptr_t>(p) % bytes == 0;
 }
 
 }  // namespace
 
-// Both return 0, a cudaError_t, 1000 + a CUresult (tensor maps), 2000 + a
+// All return 0, a cudaError_t, 1000 + a CUresult (tensor maps), 2000 + a
 // cudaError_t (kernel attributes) or -1 (bad arguments or not SM100 family).
 // All tensors are contiguous on the current device; `stream` is a
 // cudaStream_t.
@@ -1126,4 +1524,37 @@ extern "C" int gleipnir_hc_up_fp8(void* out, const void* lowrank,
   return dispatch_up<kNoFp4>(args);
 }
 
-extern "C" int gleipnir_hc_fp8_abi() { return 1; }
+// Combine, norm and down in one kernel. `first`/`first_inj` (a deferred block
+// output) and `out` (the stored residual) may be null, not both missing: with
+// `first`, both blocks are added; without `out`, only the streams are stored.
+extern "C" int gleipnir_hc_fuse_fp8(
+    const void* residual, const void* first, const void* first_inj,
+    int64_t stride_first, const void* block, const void* inj,
+    int64_t stride_block, const void* norm_w, int64_t norm_w_stride, float eps,
+    float xn_scale, const void* w, float alpha, void* out, void* xn,
+    void* lowrank, void* inj_out, int64_t M, void* stream) {
+  int major = 0;
+  const int sms = sm_count(&major);
+  const void* all[] = {residual, first, block, norm_w, w, out, xn, lowrank};
+  for (const void* p : all) {
+    if (!aligned(p, 16)) return -1;
+  }
+  if (major != 10 || sms < 2 || M <= 0 || M > INT32_MAX / 2 || !residual ||
+      !block || !inj || !norm_w || !w || !xn || !lowrank || !inj_out ||
+      (first && (!first_inj || !out)) || stride_first % 8 || stride_block % 8 ||
+      (norm_w_stride != 0 && norm_w_stride != H))
+    return -1;
+  using In = const __nv_bfloat16*;
+  using Out = __nv_bfloat16*;
+  FuseArgs a = {};
+  a.residual = In(residual), a.first = In(first), a.first_inj = In(first_inj);
+  a.block = In(block), a.inj = In(inj), a.norm_w = In(norm_w);
+  a.out = Out(out), a.lowrank = Out(lowrank), a.inj_out = Out(inj_out);
+  a.xn = static_cast<uint8_t*>(xn);
+  a.stride_first = stride_first, a.stride_block = stride_block;
+  a.M = static_cast<int>(M), a.norm_w_stride = static_cast<int>(norm_w_stride);
+  a.eps = eps, a.xn_scale = xn_scale, a.alpha = alpha;
+  return launch_fuse(a, w, first ? kTwice : out ? kPlain : kDefer, sms, stream);
+}
+
+extern "C" int gleipnir_hc_fp8_abi() { return 2; }
