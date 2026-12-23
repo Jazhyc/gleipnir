@@ -871,7 +871,7 @@ selections in `r3_selections/`).
 
 ### Round 4, designed (2026-12-23): the direct attention kernel again
 
-Written and compiled without a GPU; nothing here is measured.
+Written without a GPU; results are in the next section.
 
 - **Hypothesis.** The round 3 kernel loses to vLLM's on work per tile, not on
   geometry: both use groups of 16, 128-row tiles and the same split of threads.
@@ -924,3 +924,54 @@ Written and compiled without a GPU; nothing here is measured.
 - **Not done.** Groups of 32 would decode about 40% less per query but score
   21 to 25% more keys and need two CTAs per tile; it does not pay once decoding
   is cheap.
+
+### Round 4, measured (2026-12-23)
+
+One B300, another host than round 3's, so compare only within this table.
+Prefix caching on, one request at a time, seconds; a range spans every pass of
+every server start. All arms include round 3's stack (`r4_expert8`).
+
+| Arm | Text prompts | Cached turns | One-at-a-time scores |
+|---|---|---|---|
+| `r4_expert8`: vLLM's attention | 6.58–6.64 | 3.39 | the reference |
+| `round3`, `packed` | 6.69–6.73 | 3.25 | max diff 0.21, 3 flips; the two are equal |
+| `defer` | 6.64–6.66 | 3.24 | 0.18, 3 flips |
+| `fp8v`, `deep` | 6.58–6.62 | 3.20 | 0.18, 2 flips; the two are equal |
+| `round4` (2 starts) | 6.53–6.55 | 3.21–3.22 | 0.16, 1 flip |
+| **`lean`** (2 starts): `fp8v`, rescaling at 2^3-fold growth | 6.52–6.56 | 3.18–3.19 | equal to `round4` |
+| `lean5`: the same at 2^5 | 6.51–6.55 | 3.18 | 0.24, 3 flips |
+| `path_*` (3 starts): below, first set | 6.46–6.50 | 3.14–3.16 | equal to the same kernel |
+| `path2_lean` (2 starts): both sets | **6.44–6.52** | **3.12–3.14** | equal to the same kernel |
+
+- **Kernel: `lean`.** As fast as `round4` with half the loads in flight. The
+  cheaper decode and rare rescaling both count; deeper loading does not. It gains
+  about 1% on fresh prompts and 6% on cached turns.
+- **40K to 1M tokens** (`r4_long_*`): `lean` is 1 to 1.5% faster than vLLM's
+  attention, 10.46 s against 10.55 s at 1M. That one 1M prompt's score moved
+  from 0.29 to 0.53, more than any of the 96; repeats are equal. Not examined.
+- **Bug found.** Our metadata builder shared C++ symbols with vLLM's, so the
+  second of the two to launch lacked its launch settings and failed. Renamed.
+- **Batches of eight** change scores between identical runs (up to 0.28), so
+  exactness is judged one at a time.
+
+**Request path.** [`request_timeline.py`](request_timeline.py) (`STAMPS=1`) times
+one request across client, API server and engine. Over the 96 text prompts,
+0.65 s passes before the first graph and 0.14 s after the answer is ready; the
+model takes 5.73 s. All changes below are exact.
+
+- First set (`PATHWAY`), about 0.06 s: prefix hashes over packed ids (0.025 s);
+  sampling settings and attention metadata after the launch (0.017 s); no sleeping
+  threads for requests and answers, and a polled output event
+  ([`engine_io.py`](engine_io.py)), which show no saving of their own.
+- Second set (`PATHWAY2`): token ids packed once; Triton launches in 8.1 µs
+  instead of 11.1 ([`triton_launch.py`](triton_launch.py), `launch_check`). Its
+  timeline is 0.06 s shorter before the first graph, but the totals overlap the
+  first set's. cProfile had shown five times the real launch cost.
+- What is left is many small steps, no single large one.
+
+**Where the GPU's time goes now** (`r4_trace`, six prompts, `round4`):
+hyper-connections 23%, MoE about 21% (multiply 16%), Gated DeltaNet 18%, sparse
+attention 17%, projections 15%.
+
+**Result:** 183–186K tokens/s for text prompts, one at a time, against 180–182K
+for round 3's stack on this host. The target needs 5.97 s, about 0.5 s less.

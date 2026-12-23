@@ -26,6 +26,11 @@ def plain(launcher: Any) -> bool:
     )
 
 
+def hooked(hook: Any) -> bool:
+    """Whether a launch hook does anything: Triton's is an empty chain."""
+    return hook is not None and bool(getattr(hook, "calls", True))
+
+
 def install() -> None:
     from triton import knobs
     from triton.runtime import driver, jit
@@ -39,8 +44,8 @@ def install() -> None:
         if (
             warmup
             or self.pre_run_hooks
-            or runtime.launch_enter_hook is not None
-            or runtime.launch_exit_hook is not None
+            or hooked(runtime.launch_enter_hook)
+            or hooked(runtime.launch_exit_hook)
             or runtime.add_stages_inspection_hook is not None
         ):
             return stock(self, *args, grid=grid, warmup=warmup, **kwargs)
@@ -133,7 +138,7 @@ def check() -> None:
     install()
     assert jit.JITFunction.run.gleipnir_stock is not None
     same = all(torch.equal(a, b) for a, b in zip(expected, results(), strict=True))
-    used = len(add.gleipnir_launches)
+    used = len(add.__dict__.get("gleipnir_launches", {}))
     print({"same": same, "kernels": used, "us_stock": before, "us_short": per_launch()})
     raise SystemExit(not (same and used))
 
