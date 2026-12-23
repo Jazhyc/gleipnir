@@ -1,7 +1,8 @@
 """Single-request latency by prompt length: Gleipnir 1 (released 4B and 27B,
-B200, `results/serving_concurrency/giga01`) against Gleipnir 2 35B on the
-adopted stack (B300, `results/qwen4_latency/length_sweep/adopted`). Same
-synthetic text and lengths, text requests, medians of the timed repeats.
+B200, `results/serving_concurrency/giga01`) against Gleipnir 2 35B on the round 4
+kernels (B300, `r4_sweep_lean`) and on the adopted stack of 2026-12-17
+(`length_sweep/split`). Same synthetic text and lengths, text requests, prefix
+caching off, medians of the timed repeats.
 
     python -m experiments.serving.qwen4_latency.plot_length_sweep
 """
@@ -9,14 +10,17 @@ synthetic text and lengths, text requests, medians of the timed repeats.
 from __future__ import annotations
 
 import json
+import math
 import statistics
+from pathlib import Path
 
 from gleipnir.repository import repo_root
 
 ROOT = repo_root(__file__)
 G1 = ROOT / "results/serving_concurrency/giga01"
-OURS = ROOT / "results/qwen4_latency/length_sweep/adopted/lengths.json"
-OUT = ROOT / "results/qwen4_latency/length_sweep"
+EARLIER = ROOT / "results/qwen4_latency/length_sweep/split/lengths.json"
+OURS = ROOT / "results/qwen4_latency/r4_sweep_lean/lengths.json"
+OUT = OURS.parent
 NATIVE_G1 = 262_144
 
 
@@ -32,20 +36,27 @@ def gleipnir1(name: str) -> dict[int, float]:
     return out
 
 
+def gleipnir2(path: Path) -> dict[int, float]:
+    return {
+        row["prompt_tokens"]: statistics.median(row["latency_seconds"])
+        for row in json.loads(path.read_text())["measurements"]
+    }
+
+
 def main() -> None:
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    ours = {
-        row["prompt_tokens"]: statistics.median(row["latency_seconds"])
-        for row in json.loads(OURS.read_text())["measurements"]
-    }
+    ours = gleipnir2(OURS)
+    small, large = gleipnir1("4b_fast_g2048e_giga"), gleipnir1("27b_fast_giga")
+    top = max(ours)
     series = [
-        ("Gleipnir 1 4B (B200)", gleipnir1("4b_fast_g2048e_giga"), "#8c8c8c", "o"),
-        ("Gleipnir 1 27B (B200)", gleipnir1("27b_fast_giga"), "#4d4d4d", "s"),
-        ("Gleipnir 2 35B (B300)", ours, "#d1495b", "D"),
+        ("Gleipnir 1 4B (B200)", small, "#8c8c8c", "o"),
+        ("Gleipnir 1 27B (B200)", large, "#4d4d4d", "s"),
+        ("Gleipnir 2 35B, 17 Dec (B300)", gleipnir2(EARLIER), "#e8a5ad", "d"),
+        ("Gleipnir 2 35B, new kernels (B300)", ours, "#d1495b", "D"),
     ]
     plt.rcParams.update({"font.size": 10, "svg.fonttype": "none"})
     fig, (left, right) = plt.subplots(1, 2, figsize=(10, 4))
@@ -70,8 +81,9 @@ def main() -> None:
     right.set_ylabel("prompt tokens/s (thousands)")
     left.legend(frameon=False, loc="upper left")
     fig.suptitle(
-        "Gleipnir 2 35B scores a 1M-token prompt in 13 s: 2.8× faster than "
-        "Gleipnir 1 4B, 9.6× faster than 27B",
+        f"Gleipnir 2 35B scores a 1M-token prompt in {ours[top]:.1f} s: "
+        f"{small[max(small)] / ours[top]:.1f}× faster than Gleipnir 1 4B, "
+        f"{large[max(large)] / ours[top]:.0f}× faster than 27B",
         fontsize=11,
     )
     fig.text(
@@ -85,6 +97,11 @@ def main() -> None:
     fig.tight_layout(rect=(0, 0.07, 1, 0.95))
     for suffix in ("svg", "png"):
         fig.savefig(OUT / f"length_sweep_vs_gleipnir1.{suffix}", dpi=150)
+    earlier = gleipnir2(EARLIER)
+    for t in sorted(ours):
+        g1 = 2 ** round(math.log2(t))
+        print(t, *(f"{d.get(k, float('nan')):.4f}" for d, k in (
+            (small, g1), (large, g1), (earlier, t), (ours, t))))  # fmt: skip
     print(OUT / "length_sweep_vs_gleipnir1.svg")
 
 

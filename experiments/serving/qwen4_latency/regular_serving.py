@@ -140,7 +140,9 @@ def score_gap(a: list[dict], b: list[dict]) -> dict:
     return {"max": max(gaps), "mean": statistics.mean(gaps), "flips": flips}
 
 
-async def measure(rows: list[dict], allowed: list[int], only: str = "") -> dict:
+async def measure(
+    rows: list[dict], allowed: list[int], only: str = "", passes: int = 0
+) -> dict:
     import httpx
 
     single = [[r["prompt"]] for r in rows]
@@ -163,6 +165,7 @@ async def measure(rows: list[dict], allowed: list[int], only: str = "") -> dict:
             # What a client sees: prompt text, tokenized by the server.
             ("text_c1", texts, 1, False),
             ("text_c1_repeat", texts, 1, False),
+            *((f"text_c1_pass{i}", texts, 1, False) for i in range(passes)),
         ):
             if only and not name.startswith(only):
                 continue
@@ -218,6 +221,12 @@ def main() -> None:
         action="store_true",
         help="cProfile the API server's main thread (slows it)",
     )
+    parser.add_argument(
+        "--text-passes", type=int, default=0, help="extra text passes, one at a time"
+    )
+    parser.add_argument(
+        "--no-caching", action="store_true", help="serve without prefix caching"
+    )
     parser.add_argument("--long", action="store_true", help="40K to 1M tokens")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
@@ -230,7 +239,8 @@ def main() -> None:
     command = [
         sys.executable, "-m", "vllm.entrypoints.cli.main", "serve",
         str(args.model_dir), *flags,
-        "--enable-prefix-caching", "--enable-prompt-tokens-details",
+        f"--{'no-' if args.no_caching else ''}enable-prefix-caching",
+        "--enable-prompt-tokens-details",
         "--engram-config", '{"cpu_offload": false}',
         "--moe-backend", "flashinfer_cutedsl",
         "--compilation-config", args.compilation_config,
@@ -254,7 +264,7 @@ def main() -> None:
             report = asyncio.run(
                 measure_long(rows, allowed)
                 if args.long
-                else measure(rows, allowed, args.only)
+                else measure(rows, allowed, args.only, args.text_passes)
             )
         finally:
             server.terminate()

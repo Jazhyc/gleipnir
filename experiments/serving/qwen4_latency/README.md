@@ -1077,5 +1077,38 @@ the 96 trajectories over HTTP, one at a time, median of three passes.
   per-token and per-trajectory costs compare alike.
 - The GPUs differ, and this stack has not run on a B200. The Gleipnir 1 rate is
   the one the decision fixed; Runpod charged $8.99/h for a B200 on 2026-12-08.
-- Turning prefix caching off gave no measurable gain: 187.7K tokens/s against
-  186.5–187.2K with it on, within the spread of the passes.
+- **Prefix caching costs about 1.8%** (`caching_{off,on,on_b,off_b}`: one client,
+  ten text passes per server start, run in that order). Off: median 6.30 and
+  6.26 s (about 190K tokens/s, $0.0136 per million); on: 6.37 and 6.38 s
+  (187.4K). By per-prompt medians, off saves 0.12 s, about 1.2 ms on each prompt,
+  and is faster on all 96. Scores are identical. The table keeps the
+  three-pass figure, measured as Gleipnir 1's was. An earlier reading of "no
+  gain" compared passes from differently used servers.
+- The first passes of the pricing run were slower (6.48, 6.36, 6.23 s) mostly
+  through 10–20 ms stalls on a few prompts, cause unknown. No kernel compiled
+  during the timed passes.
+
+**Length sweep against Gleipnir 1, updated** (`r4_sweep_lean`; the protocol of the
+2026-12-17 sweep, prefix caching off; figure from
+[`plot_length_sweep.py`](plot_length_sweep.py)). Gleipnir 1 ran on a B200,
+Gleipnir 2 on a B300; "17 Dec" is the adopted stack with split settling.
+
+| Tokens | Gleipnir 1 4B | Gleipnir 1 27B | 35B, 17 Dec | 35B, new kernels | Against 17 Dec |
+|---:|---:|---:|---:|---:|---:|
+| 256 | 10.3 ms | 16.7 ms | 11.4 ms | 17.3 ms | +52% |
+| 1,024 | 10.7 ms | 26.3 ms | 16.0 ms | 16.7 ms | +4% |
+| 4,096 | 26.3 ms | 77.7 ms | 29.5 ms | 28.4 ms | −4% |
+| 16,384 | 73.6 ms | 313.8 ms | 91.0 ms | 79.5 ms | −13% |
+| 32,768 | 157.3 ms | 668.4 ms | 181.8 ms | 155.9 ms | −14% |
+| 65,536 | 375.7 ms | 1.52 s | 375.1 ms | 325.9 ms | −13% |
+| 262,144 | 2.93 s | 10.71 s | 1.73 s | 1.55 s | −10% |
+| 524,288 | 9.79 s | 34.68 s | 4.10 s | 3.74 s | −9% |
+| 1,048,575 | 36.33 s | 125.90 s | 11.08 s | **10.35 s** | −7% |
+
+- At 1M tokens the 35B is 3.5 times as fast as the 4B and 12 times as fast as the
+  27B. It now matches the 4B from 32K tokens (was 64K) and peaks at 210K tokens/s
+  at 32K.
+- **Slower below about 2K tokens** (256: 17.3 against 11.4 ms; 512: 16.6 against
+  13.5; 2,048: 21.2 against 19.7). Latency no longer falls below about 16.5 ms.
+  Cause unknown: both runs capture the same graph sizes there and compiled no
+  extra kernel. The shortest of the 96 trajectories (1,716 tokens) is not slower.
