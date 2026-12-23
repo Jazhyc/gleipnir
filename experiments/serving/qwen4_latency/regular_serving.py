@@ -69,7 +69,7 @@ def score(body: dict) -> float:
     return 1.0 / (1.0 + math.exp(top["0"] - top["1"]))
 
 
-async def send(client, ids: list[int], salt: str, allowed: list[int]) -> dict:
+async def send(client, ids: list[int] | str, salt: str, allowed: list[int]) -> dict:
     before = time.perf_counter()
     response = await client.post(
         "/v1/completions",
@@ -83,7 +83,7 @@ async def send(client, ids: list[int], salt: str, allowed: list[int]) -> dict:
     body = response.json()
     details = body["usage"].get("prompt_tokens_details") or {}
     return {
-        "tokens": len(ids),
+        "tokens": body["usage"]["prompt_tokens"],
         "cached": details.get("cached_tokens") or 0,
         "seconds": elapsed,
         "score": score(body),
@@ -130,6 +130,7 @@ async def measure(rows: list[dict], allowed: list[int]) -> dict:
     import httpx
 
     single = [[r["prompt"]] for r in rows]
+    texts = [[r["text"]] for r in rows]
     talks = conversations(rows)
     async with httpx.AsyncClient(
         base_url=f"http://127.0.0.1:{PORT}", trust_env=False, timeout=600
@@ -145,6 +146,9 @@ async def measure(rows: list[dict], allowed: list[int]) -> dict:
             ("turns_fresh", talks, 1, False),
             ("turns_cached", talks, 1, True),
             ("turns_cached_c8", talks, 8, True),
+            # What a client sees: prompt text, tokenized by the server.
+            ("text_c1", texts, 1, False),
+            ("text_c1_repeat", texts, 1, False),
         ):
             runs[name] = await run(client, groups, flight, reuse, allowed)
             print(name, json.dumps(summary(*runs[name])), flush=True)
@@ -153,7 +157,7 @@ async def measure(rows: list[dict], allowed: list[int]) -> dict:
         for a, b in (
             ("fresh_c1", "fresh_c1_repeat"), ("fresh_c1", "fresh_c2"),
             ("fresh_c1", "fresh_c8"), ("turns_fresh", "turns_cached"),
-            ("turns_fresh", "turns_cached_c8"),
+            ("turns_fresh", "turns_cached_c8"), ("fresh_c1", "text_c1"),
         )
     }  # fmt: skip
     return {

@@ -528,13 +528,14 @@ Each row adds to the adopted rows above it.
   from the sparse-attention kernel (about 24% of BF16 peak at 11K tokens) and
   the NVFP4 expert GEMMs.
 
-## Round 2: toward 200K tokens/s (kernels written 2026-12-23, not yet run on a GPU)
+## Round 2: toward 200K tokens/s (2026-12-23)
 
 **Target (user).** 200K prompt tokens/s one request at a time: the 96
 trajectories in 5.97 s, from 7.03 s with text requests. The kernels were
 written, compiled and reviewed without a GPU so that Pod time goes to
-measuring. **No kernel below has executed yet**; every saving is an estimate
-from the recorded profile (6.56 s of busy GPU time over the 96 prompts).
+measuring. The savings below were estimated from the recorded profile (6.56 s
+of busy GPU time over the 96 prompts); [measured results](#round-2-measured-2026-12-23)
+follow.
 
 | Arm | What changes | GPU time it touches | Expected saving |
 |---|---|---:|---:|
@@ -585,3 +586,69 @@ bash experiments/serving/qwen4_latency/pod_200k.sh        # on the Pod
 
 `check` runs first and stops the script if a kernel is wrong. Trials took 4–5
 minutes each in the first round.
+
+### Round 2, measured (2026-12-23)
+
+One B300, the user's rules: 200K counts only with one request at a time (low
+latency matters too), gains must carry over to regular serving, and from the
+caching work on, **prefix caching is on**. The arms were measured together, not
+one by one. `check_200k.py` passed (selection identical in 12 layouts, NVFP4
+output byte-identical, FP8 error 1.8–3.8%).
+
+| Stack, token-id requests, one at a time | Server | Offline |
+|---|---:|---:|
+| Adopted stack, caching off (17 Dec, another B300) | 7.03 s | 6.86 s |
+| New kernels, graphs to 16K (`r2_all`) | 7.29 s | 6.96 s |
+| + graphs to 32K in steps of 512 (`graphs_32k_fine.json`) | 6.92 s | |
+| + CPU pinning to the GPU's socket | 6.84 s | 6.60 s |
+| + fused selection taking vLLM's cache pages (`r2_all_sel2`) | **6.80 s, 175.6K tokens/s** | 6.54 s |
+
+Eager prompts of 16–22K tokens waited on kernel launches, hence the larger
+graphs. Scores against the adopted stack: repeats identical, largest shift
+0.138. Summed kernel time fell from 7.17 to 6.63 s.
+
+**Regular serving, prefix caching on** ([`regular_serving.py`](regular_serving.py),
+every prompt under its own cache salt unless reuse is the point):
+
+| Scenario | Adopted | New | New + shared metadata |
+|---|---:|---:|---:|
+| Fresh, one at a time (two passes) | 8.33, 8.12 s | 7.28, 7.15 s | 7.14, 7.04 s |
+| Fresh, two at a time | 7.49 s | 6.57 s | 6.47 s |
+| Fresh, eight at a time | 6.31 s | 5.78 s | 5.77 s |
+| 24 conversations of 4 growing turns, no reuse | 6.70 s | 5.97 s | 5.85 s |
+| The same, reusing earlier turns (59% cached) | 3.88 s | 3.64 s | 3.54 s |
+| The same, eight conversations at a time | 2.31 s | 2.06 s | 2.05 s |
+| Prompt text, one at a time (two passes) | | | **6.95, 6.95 s (171.9K tokens/s)** |
+
+Reusing a cached prefix moves scores by at most 0.086 with no flips on the new
+stack (0.117 on the adopted one). A first version of the test cut the closing
+question off the shorter turns and so reported large, meaningless gaps.
+
+**What caching costs** (`host_timeline.py --prefix-caching`, in-process, 96
+prompts): 6.50 s off, 6.74 s on, 6.60 s with the patches below. Kernels barely
+change; the cost was CPU time with the GPU idle. vLLM shares recurrent
+metadata between layer groups except when a prompt saves a checkpoint, and then
+rebuilt all of it per group, including per-token convolution tables that the
+fused prefill convolution never reads. `share_checkpoint_metadata`
+([`prefix_metadata.py`](prefix_metadata.py)) and `lazy_conv_tables` cut the
+builder from 211 to 24 ms. Scores are bit-identical
+to the run without them in every scenario except eight cached conversations at
+once (91 of 96; its batches depend on arrival timing, not repeated to confirm). What remains is mostly block
+hashing (35 ms), scheduling (16 ms) and checkpoint copies.
+
+**MoE finalize** ([`csrc/moe_finalize.cu`](csrc/moe_finalize.cu),
+[`check_finalize.py`](check_finalize.py)): byte-identical to FlashInfer's and
+faster up to about 7K tokens, but both are near memory bandwidth beyond that
+(about 0.03 s over the 96 prompts by estimate). Not wired in.
+
+**The server** adds 0.39 s over the 96 prompts with token-id requests, 3 ms for
+short prompts and 5.4 ms past 16K tokens, where encoding, decoding and
+validating the id list takes about 4 ms at 28.7K tokens. Text requests avoid most
+of that and score identically.
+
+**Where this leaves 200K** (5.97 s, one at a time, caching on): 0.98 s short.
+Known savings do not cover it: CPU time before the forward pass (0.45 s left),
+the server (about 0.35 s with text), a gated norm that writes NVFP4 (about
+0.09 s) and writing the hyper-connection residual every second sublayer,
+recomputed exactly in between (about 0.08 s by estimate).
+Prompts past 32K tokens are untested on this stack.

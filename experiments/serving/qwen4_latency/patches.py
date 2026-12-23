@@ -531,6 +531,80 @@ PATCHES["trim_last_layer_attn_fold_shared"] = {
 }
 
 
+# With prefix caching, a prompt that saves a checkpoint made every GDN layer
+# group rebuild the same metadata; share it (prefix_metadata.py).
+PATCHES["share_checkpoint_metadata"] = {
+    "file": "v1/worker/gpu/attn_utils.py",
+    "stock_sha256": "0ea3652e334080061fb130035ef7de621e84c2bb09526b8a251fbb77fab3f6ab",  # noqa: E501
+    "edits": [
+        (
+            "            if reuse_key in cached_metadata:\n",
+            "            shared = None\n"
+            "            if common_attn_metadata.mamba_prefill_checkpoints is not None:\n"  # noqa: E501
+            "                from experiments.serving.qwen4_latency import prefix_metadata\n"  # noqa: E501
+            "\n"
+            "                if attn_metadata_builder.supports_update_block_table:\n"
+            "                    shared = prefix_metadata.share(\n"
+            "                        cached_metadata, attn_group, attn_metadata_builder,\n"  # noqa: E501
+            "                        common_attn_metadata, slot_mapping,\n"
+            "                    )\n"
+            "            if shared is not None:\n"
+            "                metadata = shared\n"
+            "            elif reuse_key in cached_metadata:\n",
+        ),
+        (
+            "            if reuse_key is not None and reuse_key not in cached_metadata:\n",  # noqa: E501
+            "            if common_attn_metadata.mamba_prefill_checkpoints is not None:\n"  # noqa: E501
+            "                cached_metadata.setdefault(\n"
+            "                    prefix_metadata.key(attn_group, attn_metadata_builder),\n"  # noqa: E501
+            "                    metadata,\n"
+            "                )\n"
+            "            if reuse_key is not None and reuse_key not in cached_metadata:\n",  # noqa: E501
+        ),
+    ],
+}
+
+# Per-token tables for vLLM's Triton convolution, built and uploaded for every
+# prefill, although the fused prefill convolution never reads them. Batches
+# that also decode still build them; so does the Triton path if it is reached.
+PATCHES["lazy_conv_tables"] = {
+    "file": "v1/attention/backends/gdn_attn.py",
+    "stock_sha256": "d8d2003c8c9fef268d1cdfad7dbe0b4ab703463a0479a36962435f6a32366017",  # noqa: E501
+    "edits": [
+        (
+            "            nums_dict, batch_ptr, token_chunk_offset_ptr = (\n"
+            "                compute_causal_conv1d_metadata(\n"
+            "                    non_spec_query_start_loc_cpu,\n"
+            "                    device=query_start_loc.device,\n"
+            "                )\n"
+            "            )\n",
+            "            if (\n"
+            '                self.gdn_prefill_backend != "flashinfer"\n'
+            "                or spec_sequence_masks is not None\n"
+            "                or num_decodes > 0\n"
+            "            ):\n"
+            "                nums_dict, batch_ptr, token_chunk_offset_ptr = (\n"
+            "                    compute_causal_conv1d_metadata(\n"
+            "                        non_spec_query_start_loc_cpu,\n"
+            "                        device=query_start_loc.device,\n"
+            "                    )\n"
+            "                )\n",
+        )
+    ],
+}
+PATCHES["lazy_conv_tables_fallback"] = {
+    "file": "model_executor/layers/mamba/ops/causal_conv1d.py",
+    "stock_sha256": "cdb56a56fbe1ef8a642d767937c312374ad5d100d86fe5a64750ad963886838b",  # noqa: E501
+    "edits": [
+        (
+            "    if metadata is not None:\n        nums_dict = metadata.nums_dict\n",
+            "    if metadata is not None and metadata.nums_dict is not None:\n"
+            "        nums_dict = metadata.nums_dict\n",
+        )
+    ],
+}
+
+
 def patched(source: str, patch: dict) -> str:
     """Apply a patch's edits: ``edits`` [(anchor, replacement)], or one
     ``anchor`` with ``replace`` or ``insert_before``."""

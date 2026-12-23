@@ -92,3 +92,31 @@ def test_conversation_turns_keep_the_closing_question():
     assert lengths == sorted(set(lengths)) and lengths[-1] == 205
     assert all(turn[-5:] == tail for talk in talks for turn in talk)
     assert talks[2][-1] == rows[2]["prompt"]
+
+
+def test_checkpoint_metadata_is_shared_only_between_like_prefills():
+    from types import SimpleNamespace as NS
+
+    from experiments.serving.qwen4_latency.prefix_metadata import (
+        checkpoint_rows,
+        reusable,
+    )
+
+    offsets, slots = checkpoint_rows({1: (4224, 17)}, 3)
+    assert offsets == [0, 4224, 0] and slots == [0, 17, 0]
+
+    def metadata(**changes):
+        base = {
+            "checkpoint": NS(offsets=[0, 4224, 0]),
+            "flashinfer_checkpoint_plan": object(),
+            "num_decodes": 0,
+            "num_spec_decodes": 0,
+            "spec_sequence_masks_cpu": None,
+        }
+        return NS(**{**base, **changes})
+
+    assert reusable(metadata(), offsets)
+    assert not reusable(metadata(), [0, 2112, 0])
+    assert not reusable(metadata(checkpoint=None), offsets)
+    assert not reusable(metadata(num_decodes=1), offsets)
+    assert not reusable(metadata(flashinfer_checkpoint_plan=None), offsets)

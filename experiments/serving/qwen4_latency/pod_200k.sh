@@ -19,6 +19,9 @@ export COMPILATION=$(cat $E/graphs_16k.json)
 KEEP="gated_norm_strided_gate trim_qsa_rows qsa_nvfp4_g16 qsa_fp8_query qwen4_fast_tokenize"
 ADOPTED="$KEEP cutedsl_deterministic_finalize trim_last_layer_attn"
 FOLD="$KEEP cutedsl_fold_shared trim_last_layer_attn_fold_shared"
+NEW="$FOLD hc_fp8 nvfp4_from_mix qsa_fused_select"
+# CPU work prefix caching adds per prompt; no kernel or score may change.
+META="share_checkpoint_metadata lazy_conv_tables lazy_conv_tables_fallback"
 [ -f $E/csrc/libgleipnir_qwen4.so ] || { echo "build csrc first"; exit 1; }
 
 runtime() {
@@ -51,6 +54,15 @@ regular() { # name, patches, graph sizes, FP4 hand-over
   runtime -m $Q.patches revert >> $L/$1.patches; tail -45 $L/$1.log
 }
 
+host() { # name, options; the full stack, in-process
+  local name=$1; shift
+  runtime -m $Q.patches revert > $L/$name.patches
+  runtime -m $Q.patches apply $NEW ${EXTRA:-} >> $L/$name.patches
+  GLEIPNIR_HC_FP4=1 GLEIPNIR_GIGATOKEN_JSON=$C/gigatoken/qwen4-tokenizer.json TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4 \
+    runtime -m $Q.host_timeline --config $R/r2_all_sel2/profile.json --output $R/$name --trace 6 "$@" > $L/$name.log 2>&1 || echo "$name FAILED"
+  runtime -m $Q.patches revert >> $L/$name.patches; grep -A80 "in-process untimed" $L/$name.log
+}
+
 runtime -m experiments.evaluation.qwen4_ood.canonical_topk > $L/canonical_topk.txt
 for step in ${*:-check calibrate base hc fp4 select fold all}; do
   echo "== $step $(date -Is)"
@@ -74,6 +86,11 @@ for step in ${*:-check calibrate base hc fp4 select fold all}; do
     # adopted stack and on this one.
     regular_old) regular regular_old "$ADOPTED" graphs_16k.json 0 ;;
     regular_new) regular regular_new "$FOLD hc_fp8 nvfp4_from_mix qsa_fused_select" graphs_32k_fine.json 1 ;;
+    # Where a request's CPU time goes, without and with prefix caching.
+    host_off) host r2_host_off ;;
+    host_on) host r2_host_on --prefix-caching ;;
+    regular_meta) regular regular_meta "$NEW $META" graphs_32k_fine.json 1 ;;
+    host_meta) EXTRA=$META host r2_host_meta --prefix-caching ;;
     *) echo "unknown step $step"; exit 2 ;;
   esac
 done
