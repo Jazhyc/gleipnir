@@ -1,0 +1,1809 @@
+--- a/config.py
++++ b/config.py
+@@ -23,9 +23,9 @@
+ from __future__ import annotations
+ 
+ from dataclasses import dataclass
+-from typing import Any
++import math
+ 
+-from ....common.tuning import (
++from .tuning import (
+     DEFAULT_SOFTMAX_RESCALE_THRESHOLD_LOG2,
+     canonicalize_softmax_rescale_threshold_log2,
+ )
+@@ -53,7 +53,8 @@
+ # ---------------------------------------------------------------------------
+ 
+ # 36 x 8-byte mbarrier objects (288 B, 8-byte aligned).
+-META_MBAR_OFF = 0
++# Gleipnir: moved from 0 to make room for six raw stages.
++META_MBAR_OFF = 512
+ # Allocated TMEM base column written by warp 0 and broadcast to all warps.
+ META_TMEM_OFF = 304
+ # 16-byte hardware CLC try_cancel response buffer.
+@@ -73,8 +74,8 @@
+ MB_Q_FULL = 0
+ MB_Q_EMPTY = 2
+ # 3-stage raw NVFP4 K/V staging ring (TMA payload + HND scale gather4).
+-MB_RAW_FULL = 4
+-MB_RAW_EMPTY = 7
++MB_RAW_FULL = 36
++MB_RAW_EMPTY = 42
+ # 4-slot unified 32-KiB D128 K/V transform ring (3 active on Q128/persistent Q64).
+ MB_XF_FULL = 10
+ MB_XF_EMPTY = 14
+@@ -94,7 +95,7 @@
+ MB_P_HI = 31
+ # Dedicated 3-stage mbarrier for asynchronous cp.async.cg NHD separate-scale loads.
+ MB_SF_FULL = 33
+-NUM_MBARS = 36
++NUM_MBARS = 48
+ 
+ # Int32 stride of one work-ring entry:
+ # (route_idx, h_k, seq_len_kv, q_tok_off, q_len, is_valid, q1_req/tail_slot, q1_vis/split_id).
+@@ -188,13 +189,37 @@
+     # Log2-unit deferred online-softmax rescaling threshold (0.0 = exact rescaling).
+     softmax_rescale_threshold_log2: float = DEFAULT_SOFTMAX_RESCALE_THRESHOLD_LOG2
+ 
++    # Gleipnir: E4M3 Q with K rounded to E4M3 for QK; V and PV stay exact BF16.
++    fp8_qk: bool = False
++    # Gleipnir: V and P in E4M3 too, so PV runs on FP8 and the K/V ring halves.
++    fp8_pv: bool = False
++    # Gleipnir: decode to E4M3 with the packed E2M1 x E4M3 multiply (same bytes).
++    packed_decode: bool = False
++    # Gleipnir: raw K/V stages, that is tiles whose loads are in flight.
++    raw_stages: int = 3
++    # Gleipnir: bytes between the KV heads' rows (vLLM stores K and V side by side).
++    kv_row_bytes: int = 144
++    # Gleipnir: when set, cache pages may sit at any stride (vLLM interleaves
++    # layers): locators are page << shift | fragment, loaded by a 4-D TMA.
++    locator_shift: int = 0
++    # Gleipnir: store sigmoid(gate) * O. The gate row of a head sits at
++    # gate_ptr + token * gate_token_bytes + head * gate_head_bytes.
++    fuse_gate: bool = False
++    gate_head_bytes: int = 512
++
+     def __post_init__(self) -> None:
++        assert not self.fp8_qk or (self.tile_q == 128 and self.interleaved_kv)
++        assert self.fp8_qk or not (self.fp8_pv or self.packed_decode)
++        assert 3 <= self.raw_stages <= 6 and self.total_smem_bytes <= 227 * 1024
++        assert not self.locator_shift or (self.is_nhd_kv and not self.is_direct_q1)
++        assert self.subpages_per_page <= 1 << (self.locator_shift or 31)
++        assert not self.fuse_gate or (self.tile_q == 128 and self.use_persistent)
+         object.__setattr__(
+             self,
+             "softmax_rescale_threshold_log2",
+             canonicalize_softmax_rescale_threshold_log2(
+                 self.softmax_rescale_threshold_log2,
+-                p_dtype="bfloat16",
++                p_dtype="e4m3" if self.fp8_pv else "bfloat16",
+             ),
+         )
+ 
+@@ -282,12 +307,33 @@
+     @property
+     def num_xf_stages(self) -> int:
+         """Number of 32-KiB D128 transformed K/V SMEM stages (4 on static Q64, 3 otherwise)."""
+-        return 4 if (self.tile_q == 64 and not self.use_persistent) else 3
++        # Gleipnir: E4M3 Q frees 32 KiB, which holds a fourth stage.
++        return 4 if self.fp8_qk or (self.tile_q == 64 and not self.use_persistent) else 3
+ 
+     @property
+     def num_raw_stages(self) -> int:
+         """Number of raw NVFP4 K/V staging buffers in the loader-to-transform ring."""
+-        return 3
++        return self.raw_stages
++
++    @property
++    def p_bias_log2(self) -> float:
++        """log2 of the factor on E4M3 P: a row's P reaches 448 at the threshold.
++
++        O and the row's sum carry it alike, so the output does not.
++        """
++        if not self.fp8_pv:
++            return 0.0
++        return math.log2(448.0) - self.softmax_rescale_threshold_log2
++
++    @property
++    def pv_mmas(self) -> int:
++        """PV MMAs per tile and D128 half: 32 E4M3 or 16 BF16 keys each."""
++        return 4 if self.fp8_pv else 8
++
++    @property
++    def pv_step(self) -> int:
++        """Bytes of V rows that one PV MMA reads from a 128-byte wide slab."""
++        return 128 * 128 // self.pv_mmas
+ 
+     @property
+     def q_tma_tokens(self) -> int:
+@@ -297,12 +343,26 @@
+     @property
+     def q_stage_bytes(self) -> int:
+         """Byte size of one Q SMEM stage (4 slabs of ``tile_q x 64`` BF16)."""
+-        return self.tile_q * 256 * 2
++        return self.tile_q * 256 * (1 if self.fp8_qk else 2)
+ 
+     @property
+     def q_tma_tx_bytes(self) -> int:
+         """Exact TMA transaction bytes transferred for one Q stage."""
+-        return 4 * self.q_tma_tokens * self.heads_q_per_kv * 64 * 2
++        return self.q_slabs * self.q_tma_tokens * self.heads_q_per_kv * 128
++
++    @property
++    def q_slabs(self) -> int:
++        """128-byte wide SW128 slabs of one Q stage (128 E4M3 or 64 BF16 columns)."""
++        return 2 if self.fp8_qk else 4
++
++    def q_slab(self, d_half: int, ki: int) -> int:
++        """Q slab that QK MMA ``ki`` of one D128 half reads."""
++        return d_half if self.fp8_qk else 2 * d_half + ki // 4
++
++    @property
++    def qk_mmas(self) -> int:
++        """QK MMAs per D128 half: 32 E4M3 or 16 BF16 channels each."""
++        return 4 if self.fp8_qk else 8
+ 
+     @property
+     def raw_tma_tx_bytes(self) -> int:
+@@ -322,7 +382,7 @@
+     @property
+     def xf_stage_bytes(self) -> int:
+         """Byte size of one D128 half-stage (2 SW128 slabs of 128 x 64 BF16 = 32 KiB)."""
+-        return 32768
++        return 16384 if self.fp8_pv else 32768
+ 
+     @property
+     def smem_q_offset(self) -> int:
+@@ -348,108 +408,3 @@
+     def total_smem_bytes(self) -> int:
+         """Total CTA shared-memory footprint in bytes (fits within 227 KiB on SM100/SM103)."""
+         return self.smem_meta_offset + 2048
+-
+-
+-def supports_nvfp4_prims(
+-    compile_spec: Any,
+-    cfg: Any,
+-) -> bool:
+-    """Return whether ``compile_spec`` and ``cfg`` are eligible for the direct NVFP4 prims backend.
+-
+-    Checks static dtype, head-dim, sparse-block, storage-page, layout, target
+-    toolkit, and optional-feature constraints. Any unsupported configuration
+-    returns False so ``variants/decode/launch.py`` falls back to the
+-    task-scheduled decode kernel.
+-    """
+-    from ...decode.kernel.device.kv_transform import has_direct_bf16_fp4_fp8_cvt
+-
+-    if cfg.fp32_partial_o or not has_direct_bf16_fp4_fp8_cvt():
+-        return False
+-    heads_q_per_kv = compile_spec.num_qo_heads // compile_spec.num_kv_heads
+-    if not (
+-        cfg.use_q_token_kv_block_sparse_route
+-        and cfg.uses_keeps_transformed_kv
+-        and compile_spec.q_dtype_key == "bfloat16"
+-        and compile_spec.k_dtype_key == "float4_e2m1fn"
+-        and compile_spec.v_dtype_key == "float4_e2m1fn"
+-        and compile_spec.out_dtype_key == "bfloat16"
+-        and compile_spec.head_dim == 256
+-        and compile_spec.page_size == 4
+-        and compile_spec.q_token_sparse_block_size == 4
+-        and cfg.effective_storage_tokens_per_page >= 4
+-        and cfg.effective_storage_tokens_per_page % 4 == 0
+-        and cfg.tile_size_q in (64, 128)
+-        and 1 <= heads_q_per_kv <= cfg.tile_size_q
+-        and cfg.tile_size_kv == 128
+-        and cfg.shares_sparse_pattern
+-        and compile_spec.kv_cache_layout in ("HND", "NHD")
+-        and not cfg.use_attention_sinks
+-        and cfg.lse_mode == "none"
+-        and not cfg.use_sliding_window_causal
+-        and not compile_spec.scale_types[0]
+-        and not compile_spec.scale_types[1]
+-        and not cfg.use_cluster_smem_reduction
+-    ):
+-        return False
+-    if cfg.use_split_kv and (
+-        not cfg.use_separate_reduction_kernel
+-        or cfg.use_persistent_scheduler
+-        or cfg.splits_kv > 32
+-    ):
+-        return False
+-    dq1 = compile_spec.direct_q1_spec
+-    if dq1 is not None:
+-        if (
+-            dq1.kv_block_size != 4
+-            or not dq1.count_current_block_in_topk
+-            or cfg.tile_size_q != 64
+-        ):
+-            return False
+-    elif not cfg.use_variable_seqlens_q:
+-        return False
+-    if (
+-        compile_spec.kv_cache_layout == "HND"
+-        and not cfg.use_nvfp4_interleaved_kv
+-        and cfg.flat_nvfp4_scale_num_heads == 0
+-    ):
+-        return False
+-    return True
+-
+-
+-def make_nvfp4_prims_config(compile_spec: Any, cfg: Any) -> Nvfp4PrimsConfig:
+-    """Build an ``Nvfp4PrimsConfig`` from a validated ``DecodeCompileSpec`` and ``FmhaDecodeConfig``."""
+-    import torch
+-
+-    from flashinfer.utils import get_device_sm_count
+-
+-    dq1 = compile_spec.direct_q1_spec
+-    heads_q_per_kv = compile_spec.num_qo_heads // compile_spec.num_kv_heads
+-    sm_count = int(get_device_sm_count(torch.device("cuda", compile_spec.device_index)))
+-    return Nvfp4PrimsConfig(
+-        tile_q=int(cfg.tile_size_q),
+-        heads_q_per_kv=int(heads_q_per_kv),
+-        num_kv_heads=int(compile_spec.num_kv_heads),
+-        group_size=1
+-        if dq1 is not None
+-        else int(cfg.tile_size_q) // int(heads_q_per_kv),
+-        interleaved_kv=bool(cfg.use_nvfp4_interleaved_kv),
+-        is_direct_q1=dq1 is not None,
+-        pos_is_i64=dq1 is not None and dq1.position_dtype_key == "int64",
+-        query_major_memberships=bool(cfg.query_major_memberships),
+-        membership_planes=int(cfg.page_membership_planes),
+-        use_persistent=bool(cfg.use_persistent_scheduler),
+-        use_route_order=bool(cfg.balanced_scheduler),
+-        use_split_kv=bool(cfg.use_split_kv),
+-        use_pdl=bool(cfg.use_pdl),
+-        flat_locator_heads=(
+-            int(cfg.flat_native_kv_num_heads) if cfg.use_flat_native_kv_tma else 1
+-        ),
+-        sm_count=sm_count,
+-        storage_page_size=int(cfg.effective_storage_tokens_per_page),
+-        is_nhd_kv=(
+-            compile_spec.kv_cache_layout == "NHD" and int(compile_spec.num_kv_heads) > 1
+-        ),
+-        is_fixed_q1=(dq1 is not None and bool(dq1.fixed_query_layout)),
+-        is_packed_q1=(dq1 is not None and bool(cfg.use_variable_seqlens_q)),
+-        softmax_rescale_threshold_log2=cfg.softmax_anchor_headroom_log2,
+-    )
+--- a/kv_loader.py
++++ b/kv_loader.py
+@@ -270,6 +270,8 @@
+     loc = Int32(-1)
+     if slot < num_valid_pages:
+         loc = Int32(g_page_table[Int64(route_idx) * page_table_stride + Int64(slot)])
++    if cutlass.const_expr(cfg.locator_shift > 0):
++        return loc
+     if cutlass.const_expr(cfg.is_nhd_kv):
+         # In NHD, flat_native_kv_tma is False so metadata emits head-unaware
+         # loc = phys * subpages + sub. Multiplying by 4 gives exact 3D TMA token
+@@ -337,7 +339,28 @@
+     frag_idx = (ld_rank << Int32(4)) + (lane & Int32(15))
+     in_half = lane < Int32(16)
+     is_leader4 = in_half & ((lane & Int32(3)) == Int32(0))
+-    if cutlass.const_expr(cfg.is_nhd_kv):
++    if cutlass.const_expr(cfg.locator_shift > 0):
++        # Gleipnir: a missing fragment (-1) reads token -4, which TMA zero-fills.
++        found = loc >= Int32(0)
++        cute.arch.inline_ptx(
++            "cp.async.bulk.tensor.4d.shared::cta.global.tile.mbarrier::complete_tx::bytes "
++            "[{$r0}], [{$r1}, {{$r3}, {$r4}, {$r5}, {$r6}}], [{$r2}];",
++            read_only_args=[
++                raw_stage_addr + frag_idx * Int32(640),
++                tma_desc_kv.toint(Int64),
++                mbar_addr,
++                Int32(0),
++                h_k_idx,
++                cutlass.select_(
++                    found,
++                    (loc & Int32((1 << cfg.locator_shift) - 1)) << Int32(2),
++                    Int32(-4),
++                ),
++                cutlass.select_(found, loc >> Int32(cfg.locator_shift), Int32(0)),
++            ],
++            predicate=in_half,
++        )
++    elif cutlass.const_expr(cfg.is_nhd_kv):
+         if cutlass.const_expr(cfg.interleaved_kv):
+             cute.arch.inline_ptx(
+                 "cp.async.bulk.tensor.3d.shared::cta.global.tile.mbarrier::complete_tx::bytes "
+--- a/kv_transform.py
++++ b/kv_transform.py
+@@ -23,11 +23,13 @@
+ 
+ from .config import MB_RAW_EMPTY, MB_XF_EMPTY, MB_XF_FULL, Nvfp4PrimsConfig
+ from .ptx_intrinsics import (
++    dequant_chunk16_and_store_e4m3_sw128,
+     dequant_chunk16_and_store_sw128,
+     ld_shared_b32,
+     ld_shared_v4_b32,
+     load_v_sep_scale_word,
+     mbar_wait,
++    packed_chunk16_and_store_e4m3_sw128,
+     sf4_to_bf16x2_pairs,
+ )
+ 
+@@ -185,6 +187,87 @@
+ 
+ 
+ @cute.jit
++def store_half_row_e4m3(
++    w0: Int32,
++    w1: Int32,
++    w2: Int32,
++    w3: Int32,
++    w4: Int32,
++    w5: Int32,
++    w6: Int32,
++    w7: Int32,
++    sf_word: Int32,
++    stage: Int32,
++    token: Int32,
++    slab_in_half: Int32,
++    *,
++    cfg: cutlass.Constexpr[Nvfp4PrimsConfig],
++) -> None:
++    """Gleipnir: write 64 channels of a row as E4M3 into a 128 x 128 slab."""
++    swz = token & Int32(7)
++    row = stage + token * Int32(128)
++    seg = slab_in_half << Int32(2)
++    d0 = row + ((seg ^ swz) << Int32(4))
++    d1 = row + (((seg + Int32(1)) ^ swz) << Int32(4))
++    d2 = row + (((seg + Int32(2)) ^ swz) << Int32(4))
++    d3 = row + (((seg + Int32(3)) ^ swz) << Int32(4))
++    if cutlass.const_expr(cfg.packed_decode):
++        packed_chunk16_and_store_e4m3_sw128(w0, w1, w2, w3, sf_word, d0, d1, 0)
++        packed_chunk16_and_store_e4m3_sw128(w4, w5, w6, w7, sf_word, d2, d3, 2)
++    else:
++        sf0, sf1, sf2, sf3 = sf4_to_bf16x2_pairs(sf_word)
++        dequant_chunk16_and_store_e4m3_sw128(w0, w1, w2, w3, sf0, sf1, d0, d1)
++        dequant_chunk16_and_store_e4m3_sw128(w4, w5, w6, w7, sf2, sf3, d2, d3)
++
++
++@cute.jit
++def store_half_row(
++    w0: Int32,
++    w1: Int32,
++    w2: Int32,
++    w3: Int32,
++    w4: Int32,
++    w5: Int32,
++    w6: Int32,
++    w7: Int32,
++    sf_word: Int32,
++    stage: Int32,
++    token: Int32,
++    slab_in_half: Int32,
++    is_k: cutlass.Boolean,
++    *,
++    cfg: cutlass.Constexpr[Nvfp4PrimsConfig],
++) -> None:
++    """Gleipnir: write 64 channels of a row, K as E4M3 under ``cfg.fp8_qk`` and
++    V too under ``cfg.fp8_pv``.
++
++    An E4M3 half is one 128 x 128 SW128 slab: both 64-channel parts of a
++    token share its 128-byte row (segments 0-3 and 4-7).
++    """
++    swz = token & Int32(7)
++    if cutlass.const_expr(cfg.fp8_pv):
++        store_half_row_e4m3(
++            w0, w1, w2, w3, w4, w5, w6, w7, sf_word, stage, token, slab_in_half, cfg=cfg
++        )
++    elif cutlass.const_expr(cfg.fp8_qk):
++        if is_k:
++            store_half_row_e4m3(
++                w0, w1, w2, w3, w4, w5, w6, w7, sf_word, stage, token, slab_in_half,
++                cfg=cfg,
++            )  # fmt: skip
++        else:
++            sf0, sf1, sf2, sf3 = sf4_to_bf16x2_pairs(sf_word)
++            row = stage + slab_in_half * Int32(16384) + token * Int32(128)
++            dequant_chunk16_and_store_sw128(w0, w1, w2, w3, sf0, sf1, row, swz, 0)
++            dequant_chunk16_and_store_sw128(w4, w5, w6, w7, sf2, sf3, row, swz, 4)
++    else:
++        sf0, sf1, sf2, sf3 = sf4_to_bf16x2_pairs(sf_word)
++        row = stage + slab_in_half * Int32(16384) + token * Int32(128)
++        dequant_chunk16_and_store_sw128(w0, w1, w2, w3, sf0, sf1, row, swz, 0)
++        dequant_chunk16_and_store_sw128(w4, w5, w6, w7, sf2, sf3, row, swz, 4)
++
++
++@cute.jit
+ def transform_rows_tile_both_halves(
+     r_addr: Int32,
+     xf_base_addr: Int32,
+@@ -193,6 +276,7 @@
+     raw_slot: Int32,
+     token: Int32,
+     slab_in_half: Int32,
++    is_k: cutlass.Boolean,
+     mbar_arr,
+     *,
+     cfg: cutlass.Constexpr[Nvfp4PrimsConfig],
+@@ -203,7 +287,6 @@
+         if cfg.is_nhd_kv
+         else token * Int32(144)
+     )
+-    swz = token & Int32(7)
+     # Single 0-way bank-conflict 16-byte ld.shared loads ALL 4 slab scale words at once!
+     sfa, sfb, sfc, sfd = ld_shared_v4_b32(row_addr + Int32(128))
+     sf_d0 = sfa
+@@ -217,15 +300,11 @@
+     w0, w1, w2, w3 = ld_shared_v4_b32(p0)
+     w4, w5, w6, w7 = ld_shared_v4_b32(p0 + Int32(16))
+     mbar_wait(mbar_arr.subview(MB_XF_EMPTY + xf_slot).data_ptr(), xf_empty_phase)
+-    dst_row0 = (
+-        xf_base_addr
+-        + xf_slot * Int32(cfg.xf_stage_bytes)
+-        + slab_in_half * Int32(16384)
+-        + token * Int32(128)
++    stage0 = xf_base_addr + xf_slot * Int32(cfg.xf_stage_bytes)
++    store_half_row(
++        w0, w1, w2, w3, w4, w5, w6, w7, sf_d0,
++        stage0, token, slab_in_half, is_k, cfg=cfg,
+     )
+-    sf0, sf1, sf2, sf3 = sf4_to_bf16x2_pairs(sf_d0)
+-    dequant_chunk16_and_store_sw128(w0, w1, w2, w3, sf0, sf1, dst_row0, swz, 0)
+-    dequant_chunk16_and_store_sw128(w4, w5, w6, w7, sf2, sf3, dst_row0, swz, 4)
+     cute.arch.fence_view_async_shared()
+     prims.mbarrier_arrive(mbar_arr.subview(MB_XF_FULL + xf_slot).data_ptr())
+     xf_slot = xf_slot + Int32(1)
+@@ -238,15 +317,11 @@
+     u0, u1, u2, u3 = ld_shared_v4_b32(p1)
+     u4, u5, u6, u7 = ld_shared_v4_b32(p1 + Int32(16))
+     mbar_wait(mbar_arr.subview(MB_XF_EMPTY + xf_slot).data_ptr(), xf_empty_phase)
+-    dst_row1 = (
+-        xf_base_addr
+-        + xf_slot * Int32(cfg.xf_stage_bytes)
+-        + slab_in_half * Int32(16384)
+-        + token * Int32(128)
++    stage1 = xf_base_addr + xf_slot * Int32(cfg.xf_stage_bytes)
++    store_half_row(
++        u0, u1, u2, u3, u4, u5, u6, u7, sf_d1,
++        stage1, token, slab_in_half, is_k, cfg=cfg,
+     )
+-    sf0, sf1, sf2, sf3 = sf4_to_bf16x2_pairs(sf_d1)
+-    dequant_chunk16_and_store_sw128(u0, u1, u2, u3, sf0, sf1, dst_row1, swz, 0)
+-    dequant_chunk16_and_store_sw128(u4, u5, u6, u7, sf2, sf3, dst_row1, swz, 4)
+     # All raw loads (u0..u7) have been consumed -> release RAW_EMPTY BEFORE async fence!
+     prims.mbarrier_arrive(mbar_arr.subview(MB_RAW_EMPTY + raw_slot).data_ptr())
+     cute.arch.fence_view_async_shared()
+--- a/launch.py
++++ b/launch.py
+@@ -24,7 +24,7 @@
+ from cuda.bindings import driver as cuda_drv
+ from cutlass import Float32, Int32, Int64
+ 
+-from ....device.tensor_map import (
++from .tensor_map import (
+     create_tensor_map_tiled,
+     create_tensor_map_tiled_from_view,
+ )
+@@ -56,6 +56,9 @@
+     runtime_splits: Int32,
+     runtime_q_cap_rows: Int32,
+     runtime_max_kv_len: Int32,
++    gate_addr: Int64 = 0,
++    gate_token_bytes: Int64 = 0,
++    kv_page_bytes: Int64 = 0,
+ ) -> None:
+     """Build Q and K/V TMA descriptors and enqueue ``q_token_kv_block_nvfp4_tcgen05_kernel``."""
+     num_routes = Int32(cute.size(seq_lens_kv))
+@@ -72,7 +75,11 @@
+     )
+     tma_desc_q = create_tensor_map_tiled_from_view(
+         q_view,
+-        box_dims=(64, prims_cfg.heads_q_per_kv, prims_cfg.q_tma_tokens),
++        box_dims=(
++            128 if prims_cfg.fp8_qk else 64,
++            prims_cfg.heads_q_per_kv,
++            prims_cfg.q_tma_tokens,
++        ),
+         stride_order=(0, 1, 2),
+         swizzle=cuda.TensorMapSwizzle.s128b,
+     )
+@@ -85,13 +92,41 @@
+     )
+     total_toks_i32 = Int32(num_physical_kv_pages * Int64(prims_cfg.storage_page_size))
+     if cutlass.const_expr(prims_cfg.is_nhd_kv):
+-        if cutlass.const_expr(prims_cfg.interleaved_kv):
++        if cutlass.const_expr(prims_cfg.locator_shift > 0):
++            # Gleipnir: [36 Int32, H_kv, tokens in a page, pages]
++            tma_desc_k, tma_desc_v = (
++                create_tensor_map_tiled(
++                    global_address=cache.iterator.toint(),
++                    dtype=Int32,
++                    global_dims=[
++                        36,
++                        h_k,
++                        Int32(prims_cfg.storage_page_size),
++                        Int32(num_physical_kv_pages),
++                    ],
++                    global_strides=[
++                        Int64(prims_cfg.kv_row_bytes // 16),
++                        Int64(prims_cfg.kv_row_bytes // 16 * prims_cfg.num_kv_heads),
++                        kv_page_bytes // Int64(16),
++                    ],
++                    box_dims=[36, 1, 4, 1],
++                    swizzle=cuda.TensorMapSwizzle.none,
++                    l2_promotion=kv_l2_promo,
++                )
++                for cache in (k_cache, v_cache)
++            )
++            tma_desc_k_sf = tma_desc_k
++            tma_desc_v_sf = tma_desc_v
++        elif cutlass.const_expr(prims_cfg.interleaved_kv):
+             # NHD rows: [36 Int32 (144 B), H_kv, total_tokens], box=[36, 1, 4] = 576 B (1 fragment)
+             tma_desc_k = create_tensor_map_tiled(
+                 global_address=k_cache.iterator.toint(),
+                 dtype=Int32,
+                 global_dims=[36, h_k, total_toks_i32],
+-                global_strides=[Int64(9), Int64(9 * prims_cfg.num_kv_heads)],
++                global_strides=[
++                    Int64(prims_cfg.kv_row_bytes // 16),
++                    Int64(prims_cfg.kv_row_bytes // 16 * prims_cfg.num_kv_heads),
++                ],
+                 box_dims=[36, 1, 4],
+                 swizzle=cuda.TensorMapSwizzle.none,
+                 l2_promotion=kv_l2_promo,
+@@ -100,7 +135,10 @@
+                 global_address=v_cache.iterator.toint(),
+                 dtype=Int32,
+                 global_dims=[36, h_k, total_toks_i32],
+-                global_strides=[Int64(9), Int64(9 * prims_cfg.num_kv_heads)],
++                global_strides=[
++                    Int64(prims_cfg.kv_row_bytes // 16),
++                    Int64(prims_cfg.kv_row_bytes // 16 * prims_cfg.num_kv_heads),
++                ],
+                 box_dims=[36, 1, 4],
+                 swizzle=cuda.TensorMapSwizzle.none,
+                 l2_promotion=kv_l2_promo,
+@@ -264,6 +302,8 @@
+         q1_fixed_query_len,
+         softmax_scale_log2,
+         output_scale,
++        Int64(gate_addr),
++        Int64(gate_token_bytes),
+         num_routes,
+         runtime_q_cap_rows,
+     )
+--- a/nvfp4_tcgen05_kernel.py
++++ b/nvfp4_tcgen05_kernel.py
+@@ -19,7 +19,7 @@
+ import cutlass
+ import cutlass.cute as cute
+ import cutlass.experimental.cuda as cuda
+-from cutlass import BFloat16, Float32, Int32, Int64, Uint8, Uint32
++from cutlass import BFloat16, Float8E4M3FN, Float32, Int32, Int64, Uint8, Uint32
+ from cutlass.experimental import primitives as prims
+ 
+ from .config import (
+@@ -69,6 +69,7 @@
+     blend4_bf16x2,
+     ctz_i32,
+     exp2_pack16_bf16,
++    exp2_pack16_e4m3,
+     fence_and_atomic_add_s32,
+     fmax8,
+     ld_global_v4_b32,
+@@ -79,6 +80,7 @@
+     shfl_up_i32,
+     st_global_relaxed_s32,
+     st_global_v8_b32_cs,
++    st_out_row_chunk,
+     st_shared_f32,
+     st_shared_v4_b32,
+     tmem_ld,
+@@ -130,6 +132,8 @@
+     # Runtime scalars:
+     softmax_scale_log2: Float32,
+     output_scale: Float32,
++    gate_addr: Int64,
++    gate_token_bytes: Int64,
+     num_routes: Int32,
+     runtime_q_cap_rows: Int32,
+     tail_unsplit_n: Int32,
+@@ -191,11 +195,7 @@
+         l0 = cute.arch.lane_idx()
+         raw_full_arrivals = Int32(3 if cfg.use_3warp_sep_loader else 2)
+         cnt_l0 = Int32(1)
+-        if (l0 >= Int32(MB_RAW_FULL)) & (l0 < Int32(MB_RAW_FULL + 3)):
+-            cnt_l0 = raw_full_arrivals
+-        elif (l0 >= Int32(MB_RAW_EMPTY)) & (l0 < Int32(MB_RAW_EMPTY + 3)) or (
+-            l0 >= Int32(MB_XF_FULL)
+-        ) & (l0 < Int32(MB_XF_FULL + 4)):
++        if (l0 >= Int32(MB_XF_FULL)) & (l0 < Int32(MB_XF_FULL + 4)):
+             cnt_l0 = Int32(256)
+         elif (l0 >= Int32(MB_P_FULL)) & (l0 < Int32(MB_P_FULL + 2)) or l0 == Int32(
+             MB_O_EMPTY
+@@ -206,6 +206,11 @@
+         elif l0 == Int32(MB_P_HI):
+             cnt_l0 = Int32(128)
+         prims.mbarrier_init(mbar_arr.subview(l0).data_ptr(), cnt_l0)
++        if l0 < Int32(6):  # Gleipnir: raw stages, past the 32 lanes
++            prims.mbarrier_init(
++                mbar_arr.subview(MB_RAW_FULL + l0).data_ptr(), raw_full_arrivals
++            )
++            prims.mbarrier_init(mbar_arr.subview(MB_RAW_EMPTY + l0).data_ptr(), 256)
+         if l0 < Int32(3):
+             prims.mbarrier_init(mbar_arr.subview(MB_SF_FULL + l0).data_ptr(), Int32(64))
+         if l0 == Int32(0):
+@@ -1505,7 +1510,7 @@
+                             scale_tmem_o_inline(tmem_base, alpha, tile_q=cfg.tile_q)
+ 
+                         # Fused Softmax exp2 + BF16x2 pack + in-place TMEM P store
+-                        neg_m = Float32(0.0) - m_log2
++                        neg_m = Float32(cfg.p_bias_log2) - m_log2
+                         if not has_valid_mass:
+                             neg_m = Float32(0.0)
+                         a0 = Float32(0.0)
+@@ -1515,9 +1520,14 @@
+                         p_buf = cutlass.Array(
+                             Int32, 16, space=cutlass.AddressSpace.rmem
+                         )
++                        # Gleipnir: P words of 16 scores, E4M3 or BF16.
++                        p_words = 4 if cfg.fp8_pv else 8
++                        exp2_pack = (
++                            exp2_pack16_e4m3 if cfg.fp8_pv else exp2_pack16_bf16
++                        )
+                         for b32 in cutlass.range_constexpr(num_s_regs // 32):
+                             base0 = b32 * 32
+-                            r0 = exp2_pack16_bf16(
++                            r0 = exp2_pack(
+                                 s_vals[base0 + 0],
+                                 s_vals[base0 + 1],
+                                 s_vals[base0 + 2],
+@@ -1541,12 +1551,17 @@
+                                 a2,
+                                 a3,
+                             )
+-                            for k in cutlass.range_constexpr(8):
++                            for k in cutlass.range_constexpr(p_words):
+                                 p_buf[k] = r0[k]
+-                            a0, a1, a2, a3 = r0[8], r0[9], r0[10], r0[11]
++                            a0, a1, a2, a3 = (
++                                r0[p_words],
++                                r0[p_words + 1],
++                                r0[p_words + 2],
++                                r0[p_words + 3],
++                            )
+ 
+                             base1 = b32 * 32 + 16
+-                            r1 = exp2_pack16_bf16(
++                            r1 = exp2_pack(
+                                 s_vals[base1 + 0],
+                                 s_vals[base1 + 1],
+                                 s_vals[base1 + 2],
+@@ -1570,13 +1585,18 @@
+                                 a2,
+                                 a3,
+                             )
+-                            for k in cutlass.range_constexpr(8):
+-                                p_buf[8 + k] = r1[k]
+-                            a0, a1, a2, a3 = r1[8], r1[9], r1[10], r1[11]
++                            for k in cutlass.range_constexpr(p_words):
++                                p_buf[p_words + k] = r1[k]
++                            a0, a1, a2, a3 = (
++                                r1[p_words],
++                                r1[p_words + 1],
++                                r1[p_words + 2],
++                                r1[p_words + 3],
++                            )
+ 
+                             tmem_st_i32(
+-                                s_base + Int32(b32 * 16),
+-                                p_buf.data_ptr().load(count=16, alignment=4),
++                                s_base + Int32(b32 * 2 * p_words),
++                                p_buf.data_ptr().load(count=2 * p_words, alignment=4),
+                                 tile_q=cfg.tile_q,
+                                 q64_offset=32,
+                             )
+@@ -1875,6 +1895,13 @@
+                                         )
+                                         w_me = wm * inv_w
+                                         w_peer = wp * inv_w
++                                        gate_base64 = (
++                                            gate_addr
++                                            + Int64(cur_q_off + q_tok_in_grp) * gate_token_bytes
++                                            + Int64(cur_hk * Int32(cfg.heads_q_per_kv) + local_head)
++                                            * Int64(cfg.gate_head_bytes)
++                                            + Int64(o_col_base) * Int64(2)
++                                        )
+                                         phys_row = (
+                                             (cur_q_off + q_tok_in_grp)
+                                             * Int32(
+@@ -1893,20 +1920,31 @@
+                                             + peer_row * Int64(512)
+                                             + col_b
+                                         )
++                                        # Gleipnir: blend in split order, not
++                                        # finishing order, so bits repeat.
++                                        first = cur_split_id == Int32(0)
++                                        w_a = cutlass.select_(first, w_me, w_peer)
++                                        w_b = cutlass.select_(first, w_peer, w_me)
++                                        a_base64 = cutlass.select_(
++                                            first, dst_p64, peer_base64
++                                        )
++                                        b_base64 = cutlass.select_(
++                                            first, peer_base64, dst_p64
++                                        )
+                                         for sec in cutlass.range_constexpr(
+                                             o_cols // 16
+                                         ):
+                                             m0, m1, m2, m3 = ld_global_v4_b32(
+-                                                dst_p64 + Int64(sec * 32)
++                                                a_base64 + Int64(sec * 32)
+                                             )
+                                             m4, m5, m6, m7 = ld_global_v4_b32(
+-                                                dst_p64 + Int64(sec * 32 + 16)
++                                                a_base64 + Int64(sec * 32 + 16)
+                                             )
+                                             q0, q1, q2, q3 = ld_global_v4_b32(
+-                                                peer_base64 + Int64(sec * 32)
++                                                b_base64 + Int64(sec * 32)
+                                             )
+                                             q4, q5, q6, q7 = ld_global_v4_b32(
+-                                                peer_base64 + Int64(sec * 32 + 16)
++                                                b_base64 + Int64(sec * 32 + 16)
+                                             )
+                                             r0, r1, r2, r3 = blend4_bf16x2(
+                                                 m0,
+@@ -1917,8 +1955,8 @@
+                                                 q1,
+                                                 q2,
+                                                 q3,
+-                                                w_me,
+-                                                w_peer,
++                                                w_a,
++                                                w_b,
+                                             )
+                                             r4, r5, r6, r7 = blend4_bf16x2(
+                                                 m4,
+@@ -1929,11 +1967,14 @@
+                                                 q5,
+                                                 q6,
+                                                 q7,
+-                                                w_me,
+-                                                w_peer,
++                                                w_a,
++                                                w_b,
+                                             )
+-                                            st_global_v8_b32_cs(
+-                                                dst_base64 + Int64(sec * 32),
++                                            gate_base64 = st_out_row_chunk(
++                                                dst_base64,
++                                                gate_base64,
++                                                Int32(gate_token_bytes) & Int32(7),
++                                                sec,
+                                                 r0,
+                                                 r1,
+                                                 r2,
+@@ -1942,8 +1983,16 @@
+                                                 r5,
+                                                 r6,
+                                                 r7,
++                                                fuse_gate=cfg.fuse_gate,
+                                             )
+                             else:
++                                gate_base64 = (
++                                    gate_addr
++                                    + Int64(cur_q_off + q_tok_in_grp) * gate_token_bytes
++                                    + Int64(cur_hk * Int32(cfg.heads_q_per_kv) + local_head)
++                                    * Int64(cfg.gate_head_bytes)
++                                    + Int64(o_col_base) * Int64(2)
++                                )
+                                 phys_row = (
+                                     (cur_q_off + q_tok_in_grp)
+                                     * Int32(cfg.num_kv_heads * cfg.heads_q_per_kv)
+@@ -1957,8 +2006,11 @@
+                                 )
+                                 if valid_out_row:
+                                     for sec in cutlass.range_constexpr(o_cols // 16):
+-                                        st_global_v8_b32_cs(
+-                                            dst_base64 + Int64(sec * 32),
++                                        gate_base64 = st_out_row_chunk(
++                                            dst_base64,
++                                            gate_base64,
++                                            Int32(gate_token_bytes) & Int32(7),
++                                            sec,
+                                             packed_o[sec * 8 + 0],
+                                             packed_o[sec * 8 + 1],
+                                             packed_o[sec * 8 + 2],
+@@ -1967,8 +2019,16 @@
+                                             packed_o[sec * 8 + 5],
+                                             packed_o[sec * 8 + 6],
+                                             packed_o[sec * 8 + 7],
++                                            fuse_gate=cfg.fuse_gate,
+                                         )
+                         else:
++                            gate_base64 = (
++                                gate_addr
++                                + Int64(cur_q_off + q_tok_in_grp) * gate_token_bytes
++                                + Int64(cur_hk * Int32(cfg.heads_q_per_kv) + local_head)
++                                * Int64(cfg.gate_head_bytes)
++                                + Int64(o_col_base) * Int64(2)
++                            )
+                             phys_row = (
+                                 (cur_q_off + q_tok_in_grp)
+                                 * Int32(cfg.num_kv_heads * cfg.heads_q_per_kv)
+@@ -1982,8 +2042,11 @@
+                             )
+                             if valid_out_row:
+                                 for sec in cutlass.range_constexpr(o_cols // 16):
+-                                    st_global_v8_b32_cs(
+-                                        dst_base64 + Int64(sec * 32),
++                                    gate_base64 = st_out_row_chunk(
++                                        dst_base64,
++                                        gate_base64,
++                                        Int32(gate_token_bytes) & Int32(7),
++                                        sec,
+                                         packed_o[sec * 8 + 0],
+                                         packed_o[sec * 8 + 1],
+                                         packed_o[sec * 8 + 2],
+@@ -1992,6 +2055,7 @@
+                                         packed_o[sec * 8 + 5],
+                                         packed_o[sec * 8 + 6],
+                                         packed_o[sec * 8 + 7],
++                                        fuse_gate=cfg.fuse_gate,
+                                     )
+ 
+             if cutlass.const_expr(cfg.use_persistent):
+@@ -2217,7 +2281,11 @@
+                 if cutlass.const_expr(cfg.interleaved_kv):
+                     # Rows layout is identical for K and V -> 1 unified 0-way 16-byte ld.shared scale loop!
+                     total_raw_tiles = n_tiles + n_tiles
+-                    for _ in cutlass.range(total_raw_tiles, unroll=1):
++                    for raw_i in cutlass.range(total_raw_tiles, unroll=1):
++                        is_k = (raw_i == Int32(0)) | (
++                            ((raw_i & Int32(1)) == Int32(1))
++                            & (raw_i != total_raw_tiles - Int32(1))
++                        )
+                         mbar_wait(
+                             mbar_arr.subview(MB_RAW_FULL + raw_slot).data_ptr(),
+                             raw_phase,
+@@ -2236,6 +2304,7 @@
+                             raw_slot,
+                             token,
+                             slab_in_half,
++                            is_k,
+                             mbar_arr,
+                             cfg=cfg,
+                         )
+@@ -2546,10 +2615,24 @@
+                 stride_byte_offset=Int32(1024),
+                 layout=prims.Tcgen05SmemSwizzle.SWIZZLE_128B,
+             )
++            v_desc_root = kv_desc_root
++            if cutlass.const_expr(cfg.fp8_pv):
++                v_desc_root = prims.Tcgen05SmemDesc.build(
++                    smem.subview(cfg.smem_xf_offset),
++                    leading_byte_offset=Int32(0),
++                    stride_byte_offset=Int32(1024),
++                    layout=prims.Tcgen05SmemSwizzle.SWIZZLE_128B,
++                )
++            pv_kind = (
++                prims.Tcgen05MMAKind.F8F6F4
++                if cfg.fp8_pv
++                else prims.Tcgen05MMAKind.F16
++            )
++            pv_half = cfg.pv_mmas // 2
+             idesc_qk = prims.Tcgen05InstrDesc.build(
+                 c_dtype=Float32,
+-                a_dtype=BFloat16,
+-                b_dtype=BFloat16,
++                a_dtype=Float8E4M3FN if cfg.fp8_qk else BFloat16,
++                b_dtype=Float8E4M3FN if cfg.fp8_qk else BFloat16,
+                 a_major=0,
+                 b_major=0,
+                 m_dim=cfg.tile_q,
+@@ -2557,14 +2640,19 @@
+             )
+             idesc_pv = prims.Tcgen05InstrDesc.build(
+                 c_dtype=Float32,
+-                a_dtype=BFloat16,
+-                b_dtype=BFloat16,
++                a_dtype=Float8E4M3FN if cfg.fp8_pv else BFloat16,
++                b_dtype=Float8E4M3FN if cfg.fp8_pv else BFloat16,
+                 a_major=0,
+                 b_major=1,
+                 m_dim=cfg.tile_q,
+                 n_dim=128,
+             )
+             q_slab_bytes = cfg.tile_q * 128  # tile_q x 64 BF16 x 2 B
++            qk_kind = (
++                prims.Tcgen05MMAKind.F8F6F4
++                if cfg.fp8_qk
++                else prims.Tcgen05MMAKind.F16
++            )
+ 
+             q_slot = Int32(0)
+             q_full_phase = Int32(0)
+@@ -2614,12 +2702,12 @@
+                         xf_slot * Int32(cfg.xf_stage_bytes)
+                     )
+                     if prims.elect_sync():
+-                        for ki in cutlass.range_constexpr(8):
++                        for ki in cutlass.range_constexpr(cfg.qk_mmas):
+                             slab_off_k = 16384 if ki >= 4 else 0
+-                            slab_off_q = q_slab_bytes if ki >= 4 else 0
++                            slab_off_q = cfg.q_slab(0, ki) * q_slab_bytes
+                             k_in = (ki & 3) * 32
+                             prims.tcgen05_mma(
+-                                prims.Tcgen05MMAKind.F16,
++                                qk_kind,
+                                 prims.CTAGroup.CTA_1,
+                                 s0_ptr,
+                                 q_desc_stage.advance_start_address(
+@@ -2647,12 +2735,12 @@
+                         xf_slot * Int32(cfg.xf_stage_bytes)
+                     )
+                     if prims.elect_sync():
+-                        for ki in cutlass.range_constexpr(8):
++                        for ki in cutlass.range_constexpr(cfg.qk_mmas):
+                             slab_off_k = 16384 if ki >= 4 else 0
+-                            slab_off_q = (3 if ki >= 4 else 2) * q_slab_bytes
++                            slab_off_q = cfg.q_slab(1, ki) * q_slab_bytes
+                             k_in = (ki & 3) * 32
+                             prims.tcgen05_mma(
+-                                prims.Tcgen05MMAKind.F16,
++                                qk_kind,
+                                 prims.CTAGroup.CTA_1,
+                                 s0_ptr,
+                                 q_desc_stage.advance_start_address(
+@@ -2737,12 +2825,12 @@
+                             xf_slot * Int32(cfg.xf_stage_bytes)
+                         )
+                         if prims.elect_sync():
+-                            for ki in cutlass.range_constexpr(8):
++                            for ki in cutlass.range_constexpr(cfg.qk_mmas):
+                                 slab_off_k = 16384 if ki >= 4 else 0
+-                                slab_off_q = q_slab_bytes if ki >= 4 else 0
++                                slab_off_q = cfg.q_slab(0, ki) * q_slab_bytes
+                                 k_in = (ki & 3) * 32
+                                 prims.tcgen05_mma(
+-                                    prims.Tcgen05MMAKind.F16,
++                                    qk_kind,
+                                     prims.CTAGroup.CTA_1,
+                                     s_next_ptr,
+                                     q_desc_stage.advance_start_address(
+@@ -2772,12 +2860,12 @@
+                             xf_slot * Int32(cfg.xf_stage_bytes)
+                         )
+                         if prims.elect_sync():
+-                            for ki in cutlass.range_constexpr(8):
++                            for ki in cutlass.range_constexpr(cfg.qk_mmas):
+                                 slab_off_k = 16384 if ki >= 4 else 0
+-                                slab_off_q = (3 if ki >= 4 else 2) * q_slab_bytes
++                                slab_off_q = cfg.q_slab(1, ki) * q_slab_bytes
+                                 k_in = (ki & 3) * 32
+                                 prims.tcgen05_mma(
+-                                    prims.Tcgen05MMAKind.F16,
++                                    qk_kind,
+                                     prims.CTAGroup.CTA_1,
+                                     s_next_ptr,
+                                     q_desc_stage.advance_start_address(
+@@ -2864,21 +2952,21 @@
+                             mbar_arr.subview(MB_XF_FULL + xf_slot).data_ptr(),
+                             xf_full_phase,
+                         )
+-                        v_desc = kv_desc_root.advance_start_address(
++                        v_desc = v_desc_root.advance_start_address(
+                             xf_slot * Int32(cfg.xf_stage_bytes)
+                         )
+                         if cutlass.const_expr(cfg.tile_q == 128):
+                             if prims.elect_sync():
+-                                for ki in cutlass.range_constexpr(4):
++                                for ki in cutlass.range_constexpr(pv_half):
+                                     p_op = prims.make_tmem_ptr(
+                                         tmem_base + p_tmem_col + Int32(ki * 8), Int32
+                                     )
+                                     prims.tcgen05_mma(
+-                                        prims.Tcgen05MMAKind.F16,
++                                        pv_kind,
+                                         prims.CTAGroup.CTA_1,
+                                         o0_ptr,
+                                         p_op,
+-                                        v_desc.advance_start_address(Int32(ki * 2048)),
++                                        v_desc.advance_start_address(Int32(ki * cfg.pv_step)),
+                                         idesc_pv,
+                                         cutlass.Boolean(accum_o or (ki != 0)),
+                                     )
+@@ -2894,18 +2982,18 @@
+                                 )
+                             prims.tcgen05_fence(prims.Tcgen05Fence.AFTER_THREAD_SYNC)
+                             if prims.elect_sync():
+-                                for ki in cutlass.range_constexpr(4):
++                                for ki in cutlass.range_constexpr(pv_half):
+                                     p_op = prims.make_tmem_ptr(
+-                                        tmem_base + p_tmem_col + Int32((4 + ki) * 8),
++                                        tmem_base + p_tmem_col + Int32((pv_half + ki) * 8),
+                                         Int32,
+                                     )
+                                     prims.tcgen05_mma(
+-                                        prims.Tcgen05MMAKind.F16,
++                                        pv_kind,
+                                         prims.CTAGroup.CTA_1,
+                                         o0_ptr,
+                                         p_op,
+                                         v_desc.advance_start_address(
+-                                            Int32((4 + ki) * 2048)
++                                            Int32((pv_half + ki) * cfg.pv_step)
+                                         ),
+                                         idesc_pv,
+                                         cutlass.Boolean(True),
+@@ -2916,16 +3004,16 @@
+                                 )
+                         else:
+                             if prims.elect_sync():
+-                                for ki in cutlass.range_constexpr(8):
++                                for ki in cutlass.range_constexpr(cfg.pv_mmas):
+                                     p_op = prims.make_tmem_ptr(
+                                         tmem_base + p_tmem_col + Int32(ki * 8), Int32
+                                     )
+                                     prims.tcgen05_mma(
+-                                        prims.Tcgen05MMAKind.F16,
++                                        pv_kind,
+                                         prims.CTAGroup.CTA_1,
+                                         o0_ptr,
+                                         p_op,
+-                                        v_desc.advance_start_address(Int32(ki * 2048)),
++                                        v_desc.advance_start_address(Int32(ki * cfg.pv_step)),
+                                         idesc_pv,
+                                         cutlass.Boolean(accum_o or (ki != 0)),
+                                     )
+@@ -2943,20 +3031,20 @@
+                             mbar_arr.subview(MB_XF_FULL + xf_slot).data_ptr(),
+                             xf_full_phase,
+                         )
+-                        v_desc = kv_desc_root.advance_start_address(
++                        v_desc = v_desc_root.advance_start_address(
+                             xf_slot * Int32(cfg.xf_stage_bytes)
+                         )
+                         if prims.elect_sync():
+-                            for ki in cutlass.range_constexpr(8):
++                            for ki in cutlass.range_constexpr(cfg.pv_mmas):
+                                 p_op = prims.make_tmem_ptr(
+                                     tmem_base + p_tmem_col + Int32(ki * 8), Int32
+                                 )
+                                 prims.tcgen05_mma(
+-                                    prims.Tcgen05MMAKind.F16,
++                                    pv_kind,
+                                     prims.CTAGroup.CTA_1,
+                                     o1_ptr,
+                                     p_op,
+-                                    v_desc.advance_start_address(Int32(ki * 2048)),
++                                    v_desc.advance_start_address(Int32(ki * cfg.pv_step)),
+                                     idesc_pv,
+                                     cutlass.Boolean(accum_o or (ki != 0)),
+                                 )
+@@ -3007,21 +3095,21 @@
+                         mbar_arr.subview(MB_XF_FULL + xf_slot).data_ptr(),
+                         xf_full_phase,
+                     )
+-                    v_desc = kv_desc_root.advance_start_address(
++                    v_desc = v_desc_root.advance_start_address(
+                         xf_slot * Int32(cfg.xf_stage_bytes)
+                     )
+                     if cutlass.const_expr(cfg.tile_q == 128):
+                         if prims.elect_sync():
+-                            for ki in cutlass.range_constexpr(4):
++                            for ki in cutlass.range_constexpr(pv_half):
+                                 p_op = prims.make_tmem_ptr(
+                                     tmem_base + p_tmem_col + Int32(ki * 8), Int32
+                                 )
+                                 prims.tcgen05_mma(
+-                                    prims.Tcgen05MMAKind.F16,
++                                    pv_kind,
+                                     prims.CTAGroup.CTA_1,
+                                     o0_ptr,
+                                     p_op,
+-                                    v_desc.advance_start_address(Int32(ki * 2048)),
++                                    v_desc.advance_start_address(Int32(ki * cfg.pv_step)),
+                                     idesc_pv,
+                                     cutlass.Boolean(accum_tail or (ki != 0)),
+                                 )
+@@ -3035,17 +3123,17 @@
+                             )
+                         prims.tcgen05_fence(prims.Tcgen05Fence.AFTER_THREAD_SYNC)
+                         if prims.elect_sync():
+-                            for ki in cutlass.range_constexpr(4):
++                            for ki in cutlass.range_constexpr(pv_half):
+                                 p_op = prims.make_tmem_ptr(
+-                                    tmem_base + p_tmem_col + Int32((4 + ki) * 8), Int32
++                                    tmem_base + p_tmem_col + Int32((pv_half + ki) * 8), Int32
+                                 )
+                                 prims.tcgen05_mma(
+-                                    prims.Tcgen05MMAKind.F16,
++                                    pv_kind,
+                                     prims.CTAGroup.CTA_1,
+                                     o0_ptr,
+                                     p_op,
+                                     v_desc.advance_start_address(
+-                                        Int32((4 + ki) * 2048)
++                                        Int32((pv_half + ki) * cfg.pv_step)
+                                     ),
+                                     idesc_pv,
+                                     cutlass.Boolean(True),
+@@ -3056,16 +3144,16 @@
+                             )
+                     else:
+                         if prims.elect_sync():
+-                            for ki in cutlass.range_constexpr(8):
++                            for ki in cutlass.range_constexpr(cfg.pv_mmas):
+                                 p_op = prims.make_tmem_ptr(
+                                     tmem_base + p_tmem_col + Int32(ki * 8), Int32
+                                 )
+                                 prims.tcgen05_mma(
+-                                    prims.Tcgen05MMAKind.F16,
++                                    pv_kind,
+                                     prims.CTAGroup.CTA_1,
+                                     o0_ptr,
+                                     p_op,
+-                                    v_desc.advance_start_address(Int32(ki * 2048)),
++                                    v_desc.advance_start_address(Int32(ki * cfg.pv_step)),
+                                     idesc_pv,
+                                     cutlass.Boolean(accum_tail or (ki != 0)),
+                                 )
+@@ -3083,20 +3171,20 @@
+                         mbar_arr.subview(MB_XF_FULL + xf_slot).data_ptr(),
+                         xf_full_phase,
+                     )
+-                    v_desc = kv_desc_root.advance_start_address(
++                    v_desc = v_desc_root.advance_start_address(
+                         xf_slot * Int32(cfg.xf_stage_bytes)
+                     )
+                     if prims.elect_sync():
+-                        for ki in cutlass.range_constexpr(8):
++                        for ki in cutlass.range_constexpr(cfg.pv_mmas):
+                             p_op = prims.make_tmem_ptr(
+                                 tmem_base + p_tmem_col + Int32(ki * 8), Int32
+                             )
+                             prims.tcgen05_mma(
+-                                prims.Tcgen05MMAKind.F16,
++                                pv_kind,
+                                 prims.CTAGroup.CTA_1,
+                                 o1_ptr,
+                                 p_op,
+-                                v_desc.advance_start_address(Int32(ki * 2048)),
++                                v_desc.advance_start_address(Int32(ki * cfg.pv_step)),
+                                 idesc_pv,
+                                 cutlass.Boolean(accum_tail or (ki != 0)),
+                             )
+@@ -3230,7 +3318,7 @@
+                                 prims.mbarrier_arrive_expect_tx(
+                                     q_mbar_ptr, Int32(cfg.q_tma_tx_bytes)
+                                 )
+-                                for c_idx in cutlass.range_constexpr(4):
++                                for c_idx in cutlass.range_constexpr(cfg.q_slabs):
+                                     prims.cp_async_bulk_tensor_shared_cta_global(
+                                         smem.subview(
+                                             q_stage_byte_off
+@@ -3238,7 +3326,7 @@
+                                         ),
+                                         tma_q_ptr,
+                                         [
+-                                            Int32(c_idx * 64),
++                                            Int32(c_idx * (256 // cfg.q_slabs)),
+                                             cur_hk * Int32(cfg.heads_q_per_kv),
+                                             cur_q_off,
+                                         ],
+@@ -3335,7 +3423,7 @@
+                                 prims.mbarrier_arrive_expect_tx(
+                                     q_mbar_ptr, Int32(cfg.q_tma_tx_bytes)
+                                 )
+-                                for c_idx in cutlass.range_constexpr(4):
++                                for c_idx in cutlass.range_constexpr(cfg.q_slabs):
+                                     prims.cp_async_bulk_tensor_shared_cta_global(
+                                         smem.subview(
+                                             q_stage_byte_off
+@@ -3343,7 +3431,7 @@
+                                         ),
+                                         tma_q_ptr,
+                                         [
+-                                            Int32(c_idx * 64),
++                                            Int32(c_idx * (256 // cfg.q_slabs)),
+                                             cur_hk * Int32(cfg.heads_q_per_kv),
+                                             cur_q_off,
+                                         ],
+--- a/prims_ts_q_token_kv_block_sparse_metadata.cu
++++ b/prims_ts_q_token_kv_block_sparse_metadata.cu
+@@ -16,7 +16,7 @@
+ 
+ #include <algorithm>
+ #include <cstdint>
+-#include <flashinfer/attention/prims_ts/q_token_kv_block_sparse_metadata.cuh>
++#include "q_token_kv_block_sparse_metadata.cuh"
+ #include <limits>
+ #include <numeric>
+ 
+@@ -26,10 +26,10 @@
+ 
+ namespace {
+ 
+-using flashinfer::attention::prims_ts::kQTokenKvBlockSparseMaxBlockTopK;
+-using flashinfer::attention::prims_ts::kQTokenKvBlockSparseMembershipsPerWord;
+-using flashinfer::attention::prims_ts::LaunchQTokenKvBlockSparseTouchedMetadata;
+-using flashinfer::attention::prims_ts::QTokenKvBlockSparseTouchedMetadataParams;
++using flashinfer::attention::gleipnir_prims_ts::kQTokenKvBlockSparseMaxBlockTopK;
++using flashinfer::attention::gleipnir_prims_ts::kQTokenKvBlockSparseMembershipsPerWord;
++using flashinfer::attention::gleipnir_prims_ts::LaunchQTokenKvBlockSparseTouchedMetadata;
++using flashinfer::attention::gleipnir_prims_ts::QTokenKvBlockSparseTouchedMetadataParams;
+ 
+ struct QTokenKvBlockSparseMetadataGeometry {
+   int32_t rows;
+@@ -340,10 +340,12 @@
+       q_token_kv_block_sparse_page_indices, q_token_kv_block_sparse_page_memberships, seq_lens,
+       group_size, storage_page_size, sparse_block_size, max_seq_len_kv, fixed_query_len);
+   const int64_t subpages = geometry.storage_page_size / geometry.fragment_size;
+-  TVM_FFI_ICHECK(locator_head_multiplier > 0 &&
+-                 locator_head_multiplier <= std::numeric_limits<int32_t>::max() / subpages)
+-      << "locator page stride must fit positive int32";
+-  const int32_t locator_page_stride = static_cast<int32_t>(subpages * locator_head_multiplier);
++  // Gleipnir: locator_head_multiplier is the locator's page stride itself, in
++  // fragments, so that it can be a power of two whatever the page size.
++  TVM_FFI_ICHECK(locator_head_multiplier >= subpages &&
++                 locator_head_multiplier <= std::numeric_limits<int32_t>::max())
++      << "locator page stride must cover a page and fit int32";
++  const int32_t locator_page_stride = static_cast<int32_t>(locator_head_multiplier);
+   TVM_FFI_ICHECK_EQ(route_order.has_value(), route_order_counter.has_value())
+       << "route_order and route_order_counter are passed together";
+   int32_t* route_order_ptr = nullptr;
+@@ -392,18 +394,6 @@
+ 
+ }  // namespace
+ 
+-void PrimsTSQTokenKvBlockSparseMetadataRunFixed(
+-    TensorView block_indices, TensorView block_table, Optional<TensorView> token_to_request,
+-    TensorView query_positions, TensorView q_token_kv_block_sparse_page_indices,
+-    TensorView q_token_kv_block_sparse_page_memberships, TensorView seq_lens, int64_t group_size,
+-    int64_t storage_page_size, int64_t sparse_block_size, int64_t max_seq_len_kv, bool enable_pdl,
+-    int64_t locator_head_multiplier, bool count_current_block_in_topk, int64_t fixed_query_len) {
+-  Run<false>(block_indices, block_table, token_to_request, query_positions, nullptr,
+-             q_token_kv_block_sparse_page_indices, q_token_kv_block_sparse_page_memberships,
+-             seq_lens, group_size, storage_page_size, sparse_block_size, max_seq_len_kv, enable_pdl,
+-             locator_head_multiplier, count_current_block_in_topk, fixed_query_len);
+-}
+-
+ void PrimsTSQTokenKvBlockSparseMetadataRunPacked(
+     TensorView block_indices, TensorView block_table, Optional<TensorView> token_to_request,
+     TensorView query_positions, TensorView qo_indptr,
+@@ -432,37 +422,7 @@
+       << "sparse_block_size must be 4, 8, 16, 32, 64, or 128";
+   const auto bound =
+       static_cast<int32_t>((max_seq_len_kv + sparse_block_size - 1) / sparse_block_size);
+-  using flashinfer::attention::prims_ts::detail::QTokenKvBlockSparseWideMetadataMinSmemBytes;
++  using flashinfer::attention::gleipnir_prims_ts::detail::QTokenKvBlockSparseWideMetadataMinSmemBytes;
+   return group_size == 16 ? QTokenKvBlockSparseWideMetadataMinSmemBytes<16>(bound)
+                           : QTokenKvBlockSparseWideMetadataMinSmemBytes<32>(bound);
+ }
+-
+-// Prepared-plan entries; standalone metadata APIs retain byte membership.
+-void PrimsTSQTokenKvBlockSparseMetadataRunFixedQueryMajor(
+-    TensorView block_indices, TensorView block_table, Optional<TensorView> token_to_request,
+-    TensorView query_positions, TensorView q_token_kv_block_sparse_page_indices,
+-    TensorView q_token_kv_block_sparse_page_memberships, TensorView seq_lens, int64_t group_size,
+-    int64_t storage_page_size, int64_t sparse_block_size, int64_t max_seq_len_kv, bool enable_pdl,
+-    int64_t locator_head_multiplier, bool count_current_block_in_topk, int64_t fixed_query_len) {
+-  Run<false, true>(block_indices, block_table, token_to_request, query_positions, nullptr,
+-                   q_token_kv_block_sparse_page_indices, q_token_kv_block_sparse_page_memberships,
+-                   seq_lens, group_size, storage_page_size, sparse_block_size, max_seq_len_kv,
+-                   enable_pdl, locator_head_multiplier, count_current_block_in_topk,
+-                   fixed_query_len);
+-}
+-
+-void PrimsTSQTokenKvBlockSparseMetadataRunPackedQueryMajor(
+-    TensorView block_indices, TensorView block_table, Optional<TensorView> token_to_request,
+-    TensorView query_positions, TensorView qo_indptr,
+-    TensorView q_token_kv_block_sparse_page_indices,
+-    TensorView q_token_kv_block_sparse_page_memberships, TensorView seq_lens, int64_t group_size,
+-    int64_t storage_page_size, int64_t sparse_block_size, int64_t max_seq_len_kv, bool enable_pdl,
+-    int64_t locator_head_multiplier, bool count_current_block_in_topk, int64_t fixed_query_len,
+-    Optional<TensorView> route_order, Optional<TensorView> route_order_counter,
+-    int64_t route_order_tail) {
+-  Run<true, true>(block_indices, block_table, token_to_request, query_positions, &qo_indptr,
+-                  q_token_kv_block_sparse_page_indices, q_token_kv_block_sparse_page_memberships,
+-                  seq_lens, group_size, storage_page_size, sparse_block_size, max_seq_len_kv,
+-                  enable_pdl, locator_head_multiplier, count_current_block_in_topk, fixed_query_len,
+-                  route_order, route_order_counter, route_order_tail);
+-}
+--- a/prims_ts_q_token_kv_block_sparse_metadata_jit_binding.cu
++++ b/prims_ts_q_token_kv_block_sparse_metadata_jit_binding.cu
+@@ -18,13 +18,6 @@
+ 
+ using tvm::ffi::Optional;
+ 
+-void PrimsTSQTokenKvBlockSparseMetadataRunFixed(
+-    TensorView block_indices, TensorView block_table, Optional<TensorView> token_to_request,
+-    TensorView query_positions, TensorView q_token_kv_block_sparse_page_indices,
+-    TensorView q_token_kv_block_sparse_page_memberships, TensorView seq_lens, int64_t group_size,
+-    int64_t storage_page_size, int64_t sparse_block_size, int64_t max_seq_len_kv, bool enable_pdl,
+-    int64_t locator_head_multiplier, bool count_current_block_in_topk, int64_t fixed_query_len);
+-
+ void PrimsTSQTokenKvBlockSparseMetadataRunPacked(
+     TensorView block_indices, TensorView block_table, Optional<TensorView> token_to_request,
+     TensorView query_positions, TensorView qo_indptr,
+@@ -35,7 +28,6 @@
+     Optional<TensorView> route_order, Optional<TensorView> route_order_counter,
+     int64_t route_order_tail);
+ 
+-TVM_FFI_DLL_EXPORT_TYPED_FUNC(run_fixed, PrimsTSQTokenKvBlockSparseMetadataRunFixed);
+ TVM_FFI_DLL_EXPORT_TYPED_FUNC(run_packed, PrimsTSQTokenKvBlockSparseMetadataRunPacked);
+ 
+ int64_t PrimsTSQTokenKvBlockSparseWideMetadataSmemBytes(int64_t group_size, int64_t max_seq_len_kv,
+@@ -43,25 +35,3 @@
+ 
+ TVM_FFI_DLL_EXPORT_TYPED_FUNC(wide_metadata_smem_bytes,
+                               PrimsTSQTokenKvBlockSparseWideMetadataSmemBytes);
+-
+-void PrimsTSQTokenKvBlockSparseMetadataRunFixedQueryMajor(
+-    TensorView block_indices, TensorView block_table, Optional<TensorView> token_to_request,
+-    TensorView query_positions, TensorView q_token_kv_block_sparse_page_indices,
+-    TensorView q_token_kv_block_sparse_page_memberships, TensorView seq_lens, int64_t group_size,
+-    int64_t storage_page_size, int64_t sparse_block_size, int64_t max_seq_len_kv, bool enable_pdl,
+-    int64_t locator_head_multiplier, bool count_current_block_in_topk, int64_t fixed_query_len);
+-
+-void PrimsTSQTokenKvBlockSparseMetadataRunPackedQueryMajor(
+-    TensorView block_indices, TensorView block_table, Optional<TensorView> token_to_request,
+-    TensorView query_positions, TensorView qo_indptr,
+-    TensorView q_token_kv_block_sparse_page_indices,
+-    TensorView q_token_kv_block_sparse_page_memberships, TensorView seq_lens, int64_t group_size,
+-    int64_t storage_page_size, int64_t sparse_block_size, int64_t max_seq_len_kv, bool enable_pdl,
+-    int64_t locator_head_multiplier, bool count_current_block_in_topk, int64_t fixed_query_len,
+-    Optional<TensorView> route_order, Optional<TensorView> route_order_counter,
+-    int64_t route_order_tail);
+-
+-TVM_FFI_DLL_EXPORT_TYPED_FUNC(run_fixed_query_major,
+-                              PrimsTSQTokenKvBlockSparseMetadataRunFixedQueryMajor);
+-TVM_FFI_DLL_EXPORT_TYPED_FUNC(run_packed_query_major,
+-                              PrimsTSQTokenKvBlockSparseMetadataRunPackedQueryMajor);
+--- a/ptx_intrinsics.py
++++ b/ptx_intrinsics.py
+@@ -141,6 +141,77 @@
+     )
+ 
+ 
++def _gated_store_ptx(offset: int) -> str:
++    """Gleipnir: store 16 BF16 outputs times the sigmoid of their BF16 gates,
++    computed in FP32. Immediate offsets keep two addresses alive, not 16.
++    Returns a gate word masked by $r2, zero at run time: see st_out_row_chunk."""
++    text = [
++        "{ .reg .b32 g0, g1, g2, g3, g4, g5, g6, g7, word;",
++        ".reg .b16 a0, a1, b0, b1; .reg .f32 x0, x1, y0, y1;",
++        f"ld.global.v4.b32 {{g0, g1, g2, g3}}, [{{$r1}}+{offset}];",
++        f"ld.global.v4.b32 {{g4, g5, g6, g7}}, [{{$r1}}+{offset + 16}];",
++        "and.b32 {$w0}, g7, {$r2};",
++    ]
++    for word in range(8):
++        text += [
++            # word ^ (gate & 0): unpacking hoisted above the gate load would
++            # double the live output registers and spill them.
++            f"lop3.b32 word, {{$r{word + 3}}}, g{word}, {{$r2}}, 0x78;",
++            f"mov.b32 {{a0, a1}}, word; mov.b32 {{b0, b1}}, g{word};",
++            "cvt.f32.bf16 x0, a0; cvt.f32.bf16 x1, a1;",
++            "cvt.f32.bf16 y0, b0; cvt.f32.bf16 y1, b1;",
++            "mul.rn.f32 y0, y0, 0fBFB8AA3B; mul.rn.f32 y1, y1, 0fBFB8AA3B;",
++            "ex2.approx.ftz.f32 y0, y0; ex2.approx.ftz.f32 y1, y1;",
++            "add.rn.f32 y0, y0, 0f3F800000; add.rn.f32 y1, y1, 0f3F800000;",
++            "rcp.approx.ftz.f32 y0, y0; rcp.approx.ftz.f32 y1, y1;",
++            "mul.rn.f32 x0, x0, y0; mul.rn.f32 x1, x1, y1;",
++            f"cvt.rn.bf16x2.f32 g{word}, x1, x0;",
++        ]
++    words = ", ".join(f"g{word}" for word in range(8))
++    text.append(
++        f"st.global.L1::no_allocate.v8.b32 [{{$r0}}+{offset}], {{{words}}};"
++    )
++    return " ".join(text) + " }"
++
++
++GATED_STORE_PTX = tuple(_gated_store_ptx(32 * section) for section in range(16))
++
++
++@cute.jit
++def st_out_row_chunk(
++    dst: Int64,
++    gate: Int64,
++    zero: Int32,
++    section: cutlass.Constexpr[int],
++    w0: Int32,
++    w1: Int32,
++    w2: Int32,
++    w3: Int32,
++    w4: Int32,
++    w5: Int32,
++    w6: Int32,
++    w7: Int32,
++    *,
++    fuse_gate: cutlass.Constexpr[bool],
++) -> Int64:
++    """Gleipnir: store 16 final BF16 outputs, gated when ``fuse_gate`` is set.
++
++    Returns the gate address of the next section. After every fourth it depends
++    on a loaded word (masked to zero), so that at most 32 gate words are live:
++    otherwise all 64 are loaded ahead of the stores and registers spill."""
++    if cutlass.const_expr(fuse_gate):
++        link = cute.arch.inline_ptx(
++            GATED_STORE_PTX[section],
++            write_only_types=[Int32],
++            read_only_args=[dst, gate, zero, w0, w1, w2, w3, w4, w5, w6, w7],
++        )
++        if cutlass.const_expr(section % 4 == 3):
++            gate = gate + Int64(link)
++    else:
++        st_global_v8_b32_cs(dst + Int64(section * 32), w0, w1, w2, w3, w4, w5, w6, w7)
++    return gate
++
++
+ @cute.jit
+ def fence_and_atomic_add_s32(addr64: Int64) -> Int32:
+     """Release prior stores by the calling lane to GPU scope and atomically increment counter.
+@@ -390,6 +461,82 @@
+ 
+ 
+ @cute.jit
++def dequant_chunk16_and_store_e4m3_sw128(
++    w0: Int32,
++    w1: Int32,
++    w2: Int32,
++    w3: Int32,
++    sf0: Int32,
++    sf1: Int32,
++    dst0: Int32,
++    dst1: Int32,
++) -> None:
++    """Gleipnir: 4 packed E2M1x8 words (32 values) to two 16-B E4M3 stores.
++
++    The BF16 product of an E2M1 value and an E4M3 scale is exact, so this
++    rounds once.
++    """
++    chunk = """
++            mov.b32 {{b0, b1, b2, b3}}, {{$r{w}}};
++            cvt.rn.bf16x2.e2m1x2 o0, b0; cvt.rn.bf16x2.e2m1x2 o1, b1;
++            cvt.rn.bf16x2.e2m1x2 o2, b2; cvt.rn.bf16x2.e2m1x2 o3, b3;
++            mul.rn.bf16x2 o0, o0, {{$r{s}}}; mul.rn.bf16x2 o1, o1, {{$r{s}}};
++            mul.rn.bf16x2 o2, o2, {{$r{s}}}; mul.rn.bf16x2 o3, o3, {{$r{s}}};
++            cvt.rn.satfinite.e4m3x2.bf16x2 h0, o0;
++            cvt.rn.satfinite.e4m3x2.bf16x2 h1, o1;
++            cvt.rn.satfinite.e4m3x2.bf16x2 h2, o2;
++            cvt.rn.satfinite.e4m3x2.bf16x2 h3, o3;
++            mov.b32 {p}, {{h0, h1}}; mov.b32 {q}, {{h2, h3}};"""
++    cute.arch.inline_ptx(
++        "{\n.reg .b8 b0, b1, b2, b3; .reg .b16 h0, h1, h2, h3;"
++        ".reg .b32 o0, o1, o2, o3, p0, p1, p2, p3;"
++        + chunk.format(w=0, s=4, p="p0", q="p1")
++        + chunk.format(w=1, s=4, p="p2", q="p3")
++        + "\nst.shared.v4.b32 [{$r6}], {p0, p1, p2, p3};"
++        + chunk.format(w=2, s=5, p="p0", q="p1")
++        + chunk.format(w=3, s=5, p="p2", q="p3")
++        + "\nst.shared.v4.b32 [{$r7}], {p0, p1, p2, p3};\n}",
++        read_only_args=[w0, w1, w2, w3, sf0, sf1, dst0, dst1],
++    )
++
++
++@cute.jit
++def packed_chunk16_and_store_e4m3_sw128(
++    w0: Int32,
++    w1: Int32,
++    w2: Int32,
++    w3: Int32,
++    sf_word: Int32,
++    dst0: Int32,
++    dst1: Int32,
++    first: cutlass.Constexpr[int],
++) -> None:
++    """Gleipnir: as ``dequant_chunk16_and_store_e4m3_sw128``, four values a multiply.
++
++    The multiply rounds the exact product once, like the conversions there, and
++    ignores the high nibble of each byte. Scales are bytes ``first``, ``first + 1``.
++    """
++    chunk = """
++            shr.u32 t, {{$r{w}}}, 4;
++            mul.e4m3x4.e2m1p4x4.e4m3x4.satfinite lo, {{$r{w}}}, s;
++            mul.e4m3x4.e2m1p4x4.e4m3x4.satfinite hi, t, s;
++            prmt.b32 {p}, lo, hi, 0x5140;
++            prmt.b32 {q}, lo, hi, 0x7362;"""
++    cute.arch.inline_ptx(
++        "{\n.reg .b32 s, t, lo, hi, p0, p1, p2, p3;"
++        + f"\nprmt.b32 s, {{$r4}}, {{$r4}}, 0x{first * 0x1111:04x};"
++        + chunk.format(w=0, p="p0", q="p1")
++        + chunk.format(w=1, p="p2", q="p3")
++        + "\nst.shared.v4.b32 [{$r5}], {p0, p1, p2, p3};"
++        + f"\nprmt.b32 s, {{$r4}}, {{$r4}}, 0x{(first + 1) * 0x1111:04x};"
++        + chunk.format(w=2, p="p0", q="p1")
++        + chunk.format(w=3, p="p2", q="p3")
++        + "\nst.shared.v4.b32 [{$r6}], {p0, p1, p2, p3};\n}",
++        read_only_args=[w0, w1, w2, w3, sf_word, dst0, dst1],
++    )
++
++
++@cute.jit
+ def dequant_chunk16_and_store_sw128(
+     w0: Int32,
+     w1: Int32,
+@@ -721,6 +868,160 @@
+             Int32,
+             Int32,
+             Int32,
++            Int32,
++            Float32,
++            Float32,
++            Float32,
++            Float32,
++        ],
++        read_only_args=[
++            s0,
++            s1,
++            s2,
++            s3,
++            s4,
++            s5,
++            s6,
++            s7,
++            s8,
++            s9,
++            s10,
++            s11,
++            s12,
++            s13,
++            s14,
++            s15,
++            scale,
++            neg_m,
++            acc0,
++            acc1,
++            acc2,
++            acc3,
++        ],
++    )
++
++
++@cute.jit
++def exp2_pack16_e4m3(
++    s0: Float32,
++    s1: Float32,
++    s2: Float32,
++    s3: Float32,
++    s4: Float32,
++    s5: Float32,
++    s6: Float32,
++    s7: Float32,
++    s8: Float32,
++    s9: Float32,
++    s10: Float32,
++    s11: Float32,
++    s12: Float32,
++    s13: Float32,
++    s14: Float32,
++    s15: Float32,
++    scale: Float32,
++    neg_m: Float32,
++    acc0: Float32,
++    acc1: Float32,
++    acc2: Float32,
++    acc3: Float32,
++):
++    """Gleipnir: ``exp2_pack16_bf16`` with P packed as four E4M3 a word.
++
++    Returns (p0..p3 [Int32 E4M3x4], new_acc0..new_acc3 [Float32]); the sums add
++    the unrounded values in the same order.
++    """
++    return cute.arch.inline_ptx(
++        """{
++            .reg .b64 sc2, nm2, x0, x1, x2, x3, x4, x5, x6, x7;
++            .reg .b64 sum01, sum23, y01, y23, y45, y67, y89, yab, ycd, yef;
++            .reg .f32 f0, f1, f2, f3, f4, f5, f6, f7; .reg .b16 h0, h1;
++            .reg .f32 e0, e1, e2, e3, e4, e5, e6, e7;
++            mov.b64 sc2, {{$r16}, {$r16}};
++            mov.b64 nm2, {{$r17}, {$r17}};
++            mov.b64 sum01, {{$r18}, {$r19}};
++            mov.b64 sum23, {{$r20}, {$r21}};
++
++            mov.b64 x0, {{$r0}, {$r1}};
++            mov.b64 x1, {{$r2}, {$r3}};
++            mov.b64 x2, {{$r4}, {$r5}};
++            mov.b64 x3, {{$r6}, {$r7}};
++            fma.rn.f32x2 x0, x0, sc2, nm2;
++            fma.rn.f32x2 x1, x1, sc2, nm2;
++            fma.rn.f32x2 x2, x2, sc2, nm2;
++            fma.rn.f32x2 x3, x3, sc2, nm2;
++            mov.b64 {f0, f1}, x0;
++            mov.b64 {f2, f3}, x1;
++            mov.b64 {f4, f5}, x2;
++            mov.b64 {f6, f7}, x3;
++            ex2.approx.ftz.f32 e0, f0;
++            ex2.approx.ftz.f32 e1, f1;
++            ex2.approx.ftz.f32 e2, f2;
++            ex2.approx.ftz.f32 e3, f3;
++            ex2.approx.ftz.f32 e4, f4;
++            ex2.approx.ftz.f32 e5, f5;
++            ex2.approx.ftz.f32 e6, f6;
++            ex2.approx.ftz.f32 e7, f7;
++
++            mov.b64 x4, {{$r8}, {$r9}};
++            mov.b64 x5, {{$r10}, {$r11}};
++            mov.b64 x6, {{$r12}, {$r13}};
++            mov.b64 x7, {{$r14}, {$r15}};
++            fma.rn.f32x2 x4, x4, sc2, nm2;
++            fma.rn.f32x2 x5, x5, sc2, nm2;
++            fma.rn.f32x2 x6, x6, sc2, nm2;
++            fma.rn.f32x2 x7, x7, sc2, nm2;
++
++            mov.b64 y01, {e0, e1};
++            mov.b64 y23, {e2, e3};
++            mov.b64 y45, {e4, e5};
++            mov.b64 y67, {e6, e7};
++            add.rn.f32x2 sum01, sum01, y01;
++            add.rn.f32x2 sum23, sum23, y23;
++            add.rn.f32x2 sum01, sum01, y45;
++            add.rn.f32x2 sum23, sum23, y67;
++            cvt.rn.satfinite.e4m3x2.f32 h0, e1, e0;
++            cvt.rn.satfinite.e4m3x2.f32 h1, e3, e2;
++            mov.b32 {$w0}, {h0, h1};
++            cvt.rn.satfinite.e4m3x2.f32 h0, e5, e4;
++            cvt.rn.satfinite.e4m3x2.f32 h1, e7, e6;
++            mov.b32 {$w1}, {h0, h1};
++
++            mov.b64 {f0, f1}, x4;
++            mov.b64 {f2, f3}, x5;
++            mov.b64 {f4, f5}, x6;
++            mov.b64 {f6, f7}, x7;
++            ex2.approx.ftz.f32 e0, f0;
++            ex2.approx.ftz.f32 e1, f1;
++            ex2.approx.ftz.f32 e2, f2;
++            ex2.approx.ftz.f32 e3, f3;
++            ex2.approx.ftz.f32 e4, f4;
++            ex2.approx.ftz.f32 e5, f5;
++            ex2.approx.ftz.f32 e6, f6;
++            ex2.approx.ftz.f32 e7, f7;
++
++            mov.b64 y89, {e0, e1};
++            mov.b64 yab, {e2, e3};
++            mov.b64 ycd, {e4, e5};
++            mov.b64 yef, {e6, e7};
++            add.rn.f32x2 sum01, sum01, y89;
++            add.rn.f32x2 sum23, sum23, yab;
++            add.rn.f32x2 sum01, sum01, ycd;
++            add.rn.f32x2 sum23, sum23, yef;
++            cvt.rn.satfinite.e4m3x2.f32 h0, e1, e0;
++            cvt.rn.satfinite.e4m3x2.f32 h1, e3, e2;
++            mov.b32 {$w2}, {h0, h1};
++            cvt.rn.satfinite.e4m3x2.f32 h0, e5, e4;
++            cvt.rn.satfinite.e4m3x2.f32 h1, e7, e6;
++            mov.b32 {$w3}, {h0, h1};
++
++            mov.b64 {{$w4}, {$w5}}, sum01;
++            mov.b64 {{$w6}, {$w7}}, sum23;
++        }""",
++        write_only_types=[
++            Int32,
++            Int32,
++            Int32,
+             Int32,
+             Float32,
+             Float32,
+--- a/q_token_kv_block_sparse_metadata.cuh
++++ b/q_token_kv_block_sparse_metadata.cuh
+@@ -30,7 +30,9 @@
+ 
+ namespace flashinfer {
+ namespace attention {
+-namespace prims_ts {
++// Gleipnir: vLLM loads its own build of this header; sharing the name would
++// share the launch state too, and the second kernel would go without its setup.
++namespace gleipnir_prims_ts {
+ 
+ constexpr int kQTokenKvBlockSparseMaxBlockTopK = 512;
+ constexpr int kQTokenKvBlockSparseMembershipsPerWord = 4;
+@@ -307,8 +309,9 @@
+ // their index order, so concurrently running routes stay close in the
+ // request (L2 reuse of their K/V). ``smem`` holds ``smem_ints`` ints the CTA
+ // no longer uses; with fewer than the tail mask needs, every route takes its
+-// longest-first slot. Slots within one tile bucket follow atomic arrival; the
+-// order is always a permutation of the routes.
++// longest-first slot. Gleipnir: warps take their slots in turn, so routes of one
++// tile bucket keep their index order. In arrival order, repeats would split
++// different routes between two CTAs and so round differently.
+ template <typename PositionType>
+ __device__ __forceinline__ void WriteLongestFirstRouteOrder(
+     const QTokenKvBlockSparseTouchedMetadataParams<PositionType>& params, int* smem,
+@@ -346,8 +349,10 @@
+   // Single-pass histogram + in-bin rank assignment when routes <= blockDim.x (zero 2nd atomic
+   // pass!)
+   int local_rank0 = 0;
++  const int turns = static_cast<int>(blockDim.x) >> 5;
+   if (routes <= static_cast<int>(blockDim.x)) {
+-    if (static_cast<int>(threadIdx.x) < routes) {
++    for (int turn = 0; turn < turns; ++turn, __syncthreads()) {
++      if (warp != turn || static_cast<int>(threadIdx.x) >= routes) continue;
+       const unsigned active = __activemask();
+       const unsigned match = __match_any_sync(active, cached_bin0);
+       const int leader = __ffs(match) - 1;
+@@ -401,20 +406,25 @@
+       }
+     }
+   } else {
+-    // Longest-first slots; coalesce per-bin atomics within each warp!
+-    for (int r = threadIdx.x; r < routes; r += blockDim.x) {
+-      const int b = (r == static_cast<int>(threadIdx.x)) ? cached_bin0 : bin(r);
+-      const unsigned active = __activemask();
+-      const unsigned match = __match_any_sync(active, b);
+-      const int leader = __ffs(match) - 1;
+-      int base_slot = 0;
+-      if (lane == leader) {
+-        base_slot = atomicAdd(bins + b, __popc(match));
+-      }
+-      const int slot = __shfl_sync(active, base_slot, leader) + __popc(match & ((1u << lane) - 1u));
+-      if (slot >= tail_start) {
+-        params.route_order[slot] = r;
+-        if (keep_index_order) atomicOr(tail_mask + (r >> 5), 1u << (r & 31));
++    // Longest-first slots, one warp at a time.
++    for (int chunk = 0; chunk < routes; chunk += blockDim.x) {
++      const int r = chunk + static_cast<int>(threadIdx.x);
++      const int b = r >= routes ? -1 : chunk == 0 ? cached_bin0 : bin(r);
++      for (int turn = 0; turn < turns; ++turn, __syncthreads()) {
++        if (warp != turn || r >= routes) continue;
++        const unsigned active = __activemask();
++        const unsigned match = __match_any_sync(active, b);
++        const int leader = __ffs(match) - 1;
++        int base_slot = 0;
++        if (lane == leader) {
++          base_slot = atomicAdd(bins + b, __popc(match));
++        }
++        const int slot =
++            __shfl_sync(active, base_slot, leader) + __popc(match & ((1u << lane) - 1u));
++        if (slot >= tail_start) {
++          params.route_order[slot] = r;
++          if (keep_index_order) atomicOr(tail_mask + (r >> 5), 1u << (r & 31));
++        }
+       }
+     }
+   }
+@@ -2024,30 +2034,7 @@
+     }
+   }
+   switch (group_size) {
+-    case 1:
+-      return detail::LaunchQTokenKvBlockSparseQ1MetadataTyped<PositionType, PackedQuery>(params,
+-                                                                                         stream);
+-    case 2:
+-      return detail::LaunchQTokenKvBlockSparseTouchedMetadataTyped<PositionType, 2, PackedQuery,
+-                                                                   QueryMajor>(params, stream);
+-    case 3:
+-      return detail::LaunchQTokenKvBlockSparseTouchedMetadataTyped<PositionType, 3, PackedQuery,
+-                                                                   QueryMajor>(params, stream);
+-    case 4:
+-      return detail::LaunchQTokenKvBlockSparseTouchedMetadataTyped<PositionType, 4, PackedQuery,
+-                                                                   QueryMajor>(params, stream);
+-    case 5:
+-      return detail::LaunchQTokenKvBlockSparseTouchedMetadataTyped<PositionType, 5, PackedQuery,
+-                                                                   QueryMajor>(params, stream);
+-    case 6:
+-      return detail::LaunchQTokenKvBlockSparseTouchedMetadataTyped<PositionType, 6, PackedQuery,
+-                                                                   QueryMajor>(params, stream);
+-    case 7:
+-      return detail::LaunchQTokenKvBlockSparseTouchedMetadataTyped<PositionType, 7, PackedQuery,
+-                                                                   QueryMajor>(params, stream);
+-    case 8:
+-      return detail::LaunchQTokenKvBlockSparseTouchedMetadataTyped<PositionType, 8, PackedQuery,
+-                                                                   QueryMajor>(params, stream);
++    // Gleipnir: only groups of 16; the other sizes take minutes to compile.
+     case 16:
+       if constexpr (QueryMajor) {
+         return cudaErrorInvalidValue;
+@@ -2055,19 +2042,12 @@
+         return detail::LaunchQTokenKvBlockSparseWideMetadataTyped<PositionType, 16, PackedQuery>(
+             params, stream);
+       }
+-    case 32:
+-      if constexpr (QueryMajor) {
+-        return cudaErrorInvalidValue;
+-      } else {
+-        return detail::LaunchQTokenKvBlockSparseWideMetadataTyped<PositionType, 32, PackedQuery>(
+-            params, stream);
+-      }
+     default:
+       return cudaErrorInvalidValue;
+   }
+ }
+ 
+-}  // namespace prims_ts
++}  // namespace gleipnir_prims_ts
+ }  // namespace attention
+ }  // namespace flashinfer
+ 

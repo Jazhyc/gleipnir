@@ -23,9 +23,14 @@ fast canonical block selection (`GLEIPNIR_CANONICAL_TOPK=stock`), one B300.
 - **Kernel checks** ([`check_kernels.py`](check_kernels.py)) compare a
   replacement with the stock op on serving shapes, bitwise, on the GPU.
 
+**Current stack (user, 2026-12-23):** [`adopted_stack.json`](adopted_stack.json),
+measured in rounds 2 to 4 below and adopted by
+[decision](../../../docs/decisions/serving/gleipnir2_35b_serving_stack.md).
+"Adopted" in the records below means the stack of 2026-12-17, described next.
+
 ## Results (2026-12-17, B300 Pod `5efmk41r6ij9pr`)
 
-**Adopted stack (9.43 → about 7.08 s, −25%):** the NVFP4 dense-projection export
+**Stack adopted on 2026-12-17 (9.43 → about 7.08 s, −25%), since replaced:** the NVFP4 dense-projection export
 (`/root/merged/nvfp4-lr5e-5-s2-fp4proj`, [`export_projections.py`](export_projections.py)),
 `--moe-backend flashinfer_cutedsl`, `--engram-config '{"cpu_offload": false}'`,
 prefill CUDA graphs up to 16,384 tokens
@@ -527,3 +532,601 @@ Each row adds to the adopted rows above it.
   at 83% of BF16 peak, the hyper-connection norm near HBM bandwidth), apart
   from the sparse-attention kernel (about 24% of BF16 peak at 11K tokens) and
   the NVFP4 expert GEMMs.
+
+## Round 2: toward 200K tokens/s (2026-12-23)
+
+**Target (user).** 200K prompt tokens/s one request at a time: the 96
+trajectories in 5.97 s, from 7.03 s with text requests. The kernels were
+written, compiled and reviewed without a GPU so that Pod time goes to
+measuring. The savings below were estimated from the recorded profile (6.56 s
+of busy GPU time over the 96 prompts); [measured results](#round-2-measured-2026-12-23)
+follow.
+
+| Arm | What changes | GPU time it touches | Expected saving |
+|---|---|---:|---:|
+| `r2_hc_fp8` | Hyper-connections keep their normalized streams in E4M3: a Triton combine and two CUDA kernels ([`hc_fp8.py`](hc_fp8.py), [`csrc/hc_fp8.cu`](csrc/hc_fp8.cu)), from 1,024 tokens | 1.58 s | 0.30 s |
+| `r2_hc_fp8_fp4` | The up + mix kernel also writes its output in NVFP4, which the next GEMM otherwise quantizes itself | 0.16 s | 0.13 s |
+| `r2_select` | Scores, top 512 and tie order of block selection in one kernel ([`csrc/qsa_select.cu`](csrc/qsa_select.cu)) | 0.25 s | 0.15 s |
+| `r2_fold` | The shared expert, BF16 today, becomes an NVFP4 expert of the routed kernel ([`shared_fold.py`](shared_fold.py)) | 0.32 s | 0.20 s |
+| `r2_all` | Everything | | 0.78 s: 6.25 s, 191K tokens/s |
+
+So these alone are expected to fall short of 200K. The remaining 0.28 s would
+have to come from the cuDNN Gated DeltaNet prefill (`gdn_cudnn`, about 0.14 s;
+the user kept FlashInfer because prefix caching needs its state checkpoints)
+and the host's 2 ms per request.
+
+- **Hypothesis.** The hyper-connection kernels are bound by memory bandwidth,
+  so halving the streams' bytes shortens them; the other arms remove passes.
+- **Accepted when** repeats are equal and the 96 scores stay close to
+  `r2_base` (look closer above 0.3 or at several flips). `r2_hc_fp8_fp4` and
+  `r2_select` do the same arithmetic as what they replace, so they should
+  match their base bitwise; a difference there is a bug, not noise.
+- **Stop** an arm that fails [`check_200k.py`](check_200k.py), or that saves
+  under 0.05 s offline.
+- **What moves scores.** E4M3 streams and down weights add 3.7–3.8% relative
+  error to the down projection against 0.16–0.17% in BF16 (six real sublayers
+  of layers 1, 20 and 38, random streams). The scale per sublayer is chosen so
+  the streams cannot saturate. Training saw the shared expert and the streams
+  in BF16.
+- **Selection.** The device code is FlashInfer v0.7.8's SM103 indexer, which
+  takes full prefills only because it bounds a request's keys by its query
+  span. `csrc/build.sh` changes two lines to bound them by the block table, so
+  cached prefixes and CUDA graphs padded with empty requests work; rows are
+  still limited by their visible blocks. Prompts past 32K tokens keep vLLM's
+  path.
+- **Fold.** FlashInfer's routing sort needs a multiple of four experts, so
+  three empty experts pad 257 to 260.
+- **Checked without a GPU:** `csrc/build.sh` compiles both CUDA files with
+  nvcc 13.4.92; the combine kernel compiles to PTX with saturating E4M3
+  conversion and vector loads and stores; every patch applies to the pinned
+  sources ([`check_patches.py`](check_patches.py)); the folded weights match
+  vLLM's own expert layout byte for byte; CPU tests in `test_200k.py`.
+
+Run on a B300 after copying the library and artifacts the script names:
+
+```bash
+bash experiments/serving/qwen4_latency/csrc/build.sh      # off the Pod, no GPU
+bash experiments/serving/qwen4_latency/pod_200k.sh        # on the Pod
+```
+
+`check` runs first and stops the script if a kernel is wrong. Trials took 4–5
+minutes each in the first round.
+
+### Round 2, measured (2026-12-23)
+
+One B300, the user's rules: 200K counts only with one request at a time (low
+latency matters too), gains must carry over to regular serving, and from the
+caching work on, **prefix caching is on**. The arms were measured together, not
+one by one. `check_200k.py` passed (selection identical in 12 layouts, NVFP4
+output byte-identical, FP8 error 1.8–3.8%).
+
+| Stack, token-id requests, one at a time | Server | Offline |
+|---|---:|---:|
+| Adopted stack, caching off (17 Dec, another B300) | 7.03 s | 6.86 s |
+| New kernels, graphs to 16K (`r2_all`) | 7.29 s | 6.96 s |
+| + graphs to 32K in steps of 512 (`graphs_32k_fine.json`) | 6.92 s | |
+| + CPU pinning to the GPU's socket | 6.84 s | 6.60 s |
+| + fused selection taking vLLM's cache pages (`r2_all_sel2`) | **6.80 s, 175.6K tokens/s** | 6.54 s |
+
+Eager prompts of 16–22K tokens waited on kernel launches, hence the larger
+graphs. Scores against the adopted stack: repeats identical, largest shift
+0.138. Summed kernel time fell from 7.17 to 6.63 s.
+
+**Regular serving, prefix caching on** ([`regular_serving.py`](regular_serving.py),
+every prompt under its own cache salt unless reuse is the point):
+
+| Scenario | Adopted | New | New + shared metadata |
+|---|---:|---:|---:|
+| Fresh, one at a time (two passes) | 8.33, 8.12 s | 7.28, 7.15 s | 7.14, 7.04 s |
+| Fresh, two at a time | 7.49 s | 6.57 s | 6.47 s |
+| Fresh, eight at a time | 6.31 s | 5.78 s | 5.77 s |
+| 24 conversations of 4 growing turns, no reuse | 6.70 s | 5.97 s | 5.85 s |
+| The same, reusing earlier turns (59% cached) | 3.88 s | 3.64 s | 3.54 s |
+| The same, eight conversations at a time | 2.31 s | 2.06 s | 2.05 s |
+| Prompt text, one at a time (two passes) | | | **6.95, 6.95 s (171.9K tokens/s)** |
+
+Reusing a cached prefix moves scores by at most 0.086 with no flips on the new
+stack (0.117 on the adopted one). A first version of the test cut the closing
+question off the shorter turns and so reported large, meaningless gaps.
+
+**What caching costs** (`host_timeline.py --prefix-caching`, in-process, 96
+prompts): 6.50 s off, 6.74 s on, 6.60 s with the patches below. Kernels barely
+change; the cost was CPU time with the GPU idle. vLLM shares recurrent
+metadata between layer groups except when a prompt saves a checkpoint, and then
+rebuilt all of it per group, including per-token convolution tables that the
+fused prefill convolution never reads. `share_checkpoint_metadata`
+([`prefix_metadata.py`](prefix_metadata.py)) and `lazy_conv_tables` cut the
+builder from 211 to 24 ms. Scores are bit-identical
+to the run without them in every scenario except eight cached conversations at
+once (91 of 96; its batches depend on arrival timing, not repeated to confirm). What remains is mostly block
+hashing (35 ms), scheduling (16 ms) and checkpoint copies.
+
+**MoE finalize** ([`csrc/moe_finalize.cu`](csrc/moe_finalize.cu),
+[`check_finalize.py`](check_finalize.py)): byte-identical to FlashInfer's and
+faster up to about 7K tokens, but both are near memory bandwidth beyond that
+(about 0.03 s over the 96 prompts by estimate). Wired in for round 3 as
+`GLEIPNIR_EXPERT_FINALIZE=1`, to be judged on the server.
+
+**The server** adds 0.39 s over the 96 prompts with token-id requests, 3 ms for
+short prompts and 5.4 ms past 16K tokens, where encoding, decoding and
+validating the id list takes about 4 ms at 28.7K tokens. Text requests avoid most
+of that and score identically.
+
+**No CPU hotspot is left** (`host_timeline.py --cprofile`, `regular_serving.py
+--profile-server`). The 4.7 ms per request before the forward pass is spread
+over some 15 steps of 0.1–0.4 ms (attention metadata, request intake, staged
+uploads, scheduling). The server adds 2.5 ms to short and 3.5 ms to long text
+requests (0.28 s over the 96), also spread out; tokenizing is 0.02 s of it.
+
+**Residual written every second sublayer** (`defer_residual`, `check_residual.py`,
+`pod_200k.sh regular_defer`). Skipping the write before attention and redoing
+the sum in the MLP combine is byte-identical and 4–5% faster per layer (0.376 →
+0.360 ms at 28.7K tokens). It was first dropped on an estimate of 0.025 s, then
+measured on the server: scores bit-identical in all nine scenarios (96/96 each)
+and every scenario faster. One at a time with caching on, fresh ids 7.14/7.04 →
+7.05/6.94 s and text 6.95/6.95 → **6.91/6.90 s, 173K tokens/s**. It is part of
+the new stack from here on; the long prompts below ran without it.
+
+**Prompts of 40K to 1M tokens** (`pod_200k.sh long_new long_old`; trajectories
+joined to each length, one request at a time, best of two). The new stack stays
+ahead, by less as vLLM's own kernels take over; repeats are identical.
+
+| Tokens | Adopted | New | Faster | Reused prefix, adopted → new | Fresh score, adopted → new |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 40,000 | 0.243 s | 0.226 s | 7% | 46 → 47 ms | 0.202 → 0.165 |
+| 131,072 | 0.836 s | 0.778 s | 7% | 70 → 65 ms | 0.029 → 0.029 |
+| 262,144 | 1.821 s | 1.707 s | 6% | 103 → 103 ms | 0.953 → 0.940 |
+| 524,288 | 4.286 s | 4.068 s | 5% | 165 → 173 ms | 0.438 → 0.407 |
+| 1,048,000 | 11.287 s | 10.873 s | 4% | 303 → 314 ms | 0.469 → 0.378 |
+
+Reusing the prefix moves these scores by up to 0.21 on the adopted stack (at 1M,
+across 0.5) and 0.09 on the new one (at 524K). One joined prompt per length says
+nothing about quality; it does say thresholds for very long prompts should be
+fitted with caching as deployed.
+
+**Where this leaves 200K** (5.97 s, one at a time, caching on): 0.93 s short,
+with no identified change worth more than about 0.1 s (a gated norm that writes
+NVFP4, about 0.09 s; trimming CPU steps one by one, perhaps 0.1 s).
+
+### Round 3, designed (2026-12-23): combine, norm and down in one kernel
+
+Written before renting; the results are in
+[Round 3, measured](#round-3-measured-2026-12-23).
+
+- **Why not one kernel for the model.** Kernels keep the GPU busy through the
+  forward pass, and its cost per token is flat from about 12K tokens (5.0 µs,
+  4.9 at 28.7K, against 11.2 at 1.7K). Paying the flat rate at every length
+  would take 5.85 s instead of 6.11 s, so removing all fixed launch cost is
+  worth about 0.3 s at most.
+- **Why not all three hyper-connection steps.** The up projection needs a
+  token's low rank, which sums over all four streams, so its 8 KB of normalized
+  streams would have to stay on chip: 1 MB for 128 tokens, against 227 KB.
+- **What is fused** (`GLEIPNIR_HC_FUSE=1`, `hc_fuse_fp8_kernel` in
+  [`csrc/hc_fp8.cu`](csrc/hc_fp8.cu)). One CTA combines and norms up to 64
+  tokens of one stream, stores the residual and streams as before, and keeps the
+  E4M3 rows in shared memory (128 KB) as the operand of the down projection's
+  MMAs, stream after stream into one accumulator. The down kernel's 8 KB read
+  per token (twice, once per weight tile) goes, and its multiplications run
+  while other CTAs load. It covers the plain, deferred and twice-combined
+  residual. Rows are shared out evenly between CTAs; whole 64-row tiles would
+  leave a quarter of the GPU idle in the last round at 28.7K tokens.
+- **Same bytes intended.** The arithmetic follows the Triton kernel's PTX from
+  the B300, down to the order of the norm's sum, and the MMAs keep their K
+  order. The PTX instruction counts agree; only a GPU can confirm the bytes.
+- **Expected saving.** The down kernel is 187 ns of 4,900 per token at 28.7K,
+  0.22 s over the 96 prompts, and that is the ceiling. Likely 0.1–0.2 s: weight
+  traffic rises to 24–35 KB per token (about 10 now), and a CTA pauses its loads
+  while its operand is multiplied. Below 4,096 tokens
+  (`GLEIPNIR_HC_FUSE_MIN_TOKENS`) the separate kernels stay.
+- **Accepted when** `fuse_check` ([`check_fuse.py`](check_fuse.py)) finds equal
+  bytes at every length and mode, and `regular_fuse` gives scores identical to
+  `regular_defer` and is faster on the server, however little. The threshold is
+  set from `fuse_check`'s times, by length. **Stop** if it is slower at every
+  length, or if a byte difference cannot be explained.
+- **To run:** `pod_200k.sh fuse_check regular_fuse` after the usual setup, with
+  the library rebuilt by `csrc/build.sh`.
+
+### Round 3, designed (2026-12-23): expert outputs in E4M3
+
+Written before renting; the results are in
+[Round 3, measured](#round-3-measured-2026-12-23).
+
+- **Where the MoE's time goes** (kernel time not overlapped by an earlier
+  kernel, µs per layer, round 2 traces):
+
+  | Prompt tokens | FC1 + activation | FC2 | Weighted sum |
+  |---|---|---|---|
+  | 28,744 | 264 | 287 | 214 |
+  | 12,297 | 130 | 129 | 97 |
+  | 4,867 | 74 | 65 | 42 |
+  | 1,716 | 58 | 38 | 14 |
+
+  FC2 does half of FC1's multiplications and takes longer, so it probably waits
+  on memory. Each token's nine expert outputs are 4 KB each in BF16, written by
+  FC2 and read by the sum: 2.1 GB per layer at 28.7K tokens, far past the L2.
+- **Why not a fused MoE kernel.** A token's nine experts are computed in
+  different CTAs, so the sum cannot stay on chip; FlashInfer's fused finalize
+  adds atomically and does not repeat. Fusing FC1 and FC2 would save only the
+  FP4 activations between them, a small stream.
+- **What changes** (`GLEIPNIR_EXPERT_FP8`, [`expert_fp8.py`](expert_fp8.py)):
+  those rows are stored in E4M3, half the traffic both ways, with one calibrated
+  power-of-two range per layer. FlashInfer's FC2 kernel is unchanged: its source
+  compiles for the B300 with a saturating E4M3 output, in both cluster shapes
+  its tuner chose, and only a type check refused it. The sum is a variant of
+  [`csrc/moe_finalize.cu`](csrc/moe_finalize.cu).
+- **Not exact.** Repeats should be identical, but scores will move: each expert
+  output loses all but three mantissa bits before the sum. Judged by the rule
+  for kernels (deterministic, the 96 scores close to `regular_defer`).
+- **Ruled out by the tuner:** 256-row expert tiles would halve weight reads, but the
+  tuner measured them on the B300 and chose 128 rows at every length with nine
+  experts per token.
+- **Expected saving:** at most 0.18 s from the sum and 0.2 s from FC2 if memory
+  is what limits both; likely 0.15–0.35 s. With the fused hyper-connection
+  kernel that is roughly 180–190K tokens/s, still short of 200K without the sparse attention below.
+- **Accepted when** `expert_check` ([`check_expert_fp8.py`](check_expert_fp8.py))
+  passes, `regular_sum` (BF16 rows, our sum kernel) scores identically to
+  `regular_defer` and is faster, and `regular_expert8` is faster than
+  `regular_sum` with close, repeatable scores. **Stop** the E4M3 rows if the
+  server gains nothing or scores move by more than about 0.3 or flip several
+  verdicts.
+- **To run**, in the same session as the fused kernel (library interface
+  version 4): `pod_200k.sh fuse_check expert_check calibrate_experts
+  regular_defer regular_fuse regular_sum regular_expert8 regular_expert8_fuse`. `regular_defer`
+  is repeated on the new machine, so leave its old results off the Pod. Set the
+  tokens per block (`GLEIPNIR_EXPERT_BLOCK`, 4) from `expert_check`'s times.
+
+### Round 3, designed (2026-12-23): direct sparse attention
+
+Written before renting; the results are in
+[Round 3, measured](#round-3-measured-2026-12-23).
+
+- **Where the time goes** (GPU time over the 96 prompts, round 2 traces):
+  attention 0.62 s, prepare 0.12, selection 0.12, scoring 0.04, gate
+  multiply 0.04, unpacking the selection 0.03, attention metadata 0.02.
+- **Attention** ([`qsa_direct.py`](qsa_direct.py), patch `qsa_direct`). A fork of
+  FlashInfer's direct NVFP4 kernel, newer than the server's version:
+  `csrc/build_qsa_prims.sh` fetches it at a pinned commit and applies
+  [`csrc/qsa_prims.patch`](csrc/qsa_prims.patch). It decodes the selected 4-bit
+  K/V rows on chip instead of through a conversion kernel's memory. The fork
+  - runs QK on E4M3 (half the multiplication time of BF16) and keeps V exact in
+    BF16, where the present path rounds both;
+  - multiplies by the gate's sigmoid while storing, so the separate multiply
+    goes, and reads the gate from the QKV projection, so prepare stops copying
+    it (`qsa_fp8_query_gate_view`): about 32 of 60 KB of traffic per token;
+  - accepts vLLM's cache layout (K beside V, any page stride), which upstream
+    would silently hand to its slower path;
+  - blends a tile split between two CTAs in a fixed order, not in the order they
+    finish, so that repeats are identical.
+- **Selection** ([`csrc/qsa_select.cu`](csrc/qsa_select.cu)) writes block ids
+  directly; the unpacking kernel and its buffer are gone. Same bytes intended.
+- **Expected saving:** about 0.14 s from the attention kernel, up to 0.1 s from
+  the gate and 0.03–0.05 s from selection: 0.2–0.3 s of the 0.93 s that
+  separates 173K from 200K tokens/s. With the two kernels above, 0.45–0.9 s.
+- **Regular serving.** One compiled kernel serves every length, cached prefix
+  and batch. vLLM's own path stays for decoding, for prompts whose metadata does
+  not fit in shared memory, and wherever the kernel declines (it says why once).
+- **Accepted when** `check` (selection) and `qsa_check`
+  ([`check_qsa_direct.py`](check_qsa_direct.py): error against FP32 at most 1.1
+  times the present kernel's, equal bytes on repeats and in CUDA graphs) pass,
+  and `regular_qsa` is faster than `regular_defer` with close, repeatable scores
+  (not exact: V is no longer rounded). `regular_qsa_bf16` is the fallback if the
+  E4M3 scores move too far. **Stop** if neither is faster on the server.
+- **To run:** `pod_200k.sh check qsa_check regular_qsa regular_qsa_bf16
+  regular_round3` with the steps above; `regular_round3` combines all three
+  kernels.
+
+### Round 3, measured (2026-12-23)
+
+B300 Pod `4vmgr0rjh72czl`, 17:49 to 18:35 UTC, prefix caching on, stack
+`regular_defer` as the baseline. Its 96 scores equal those of the earlier B300.
+Seconds for the 96 trajectories (two passes), and the score differences from
+the baseline:
+
+| Arm | Text, one at a time | Best | Multi-turn, fresh / cached | Max \|Δ score\|, flips |
+|---|---|---|---|---|
+| `regular_defer` (baseline) | 6.920, 6.999 | 172.6K tokens/s | 5.765 / 3.516 | |
+| `regular_sum` (our sum kernel, BF16) | 6.908, 6.957 | 172.9K | 5.812 / 3.522 | 0, 0 |
+| `regular_expert8` (E4M3 expert outputs) | 6.780, 6.803 | 176.2K | 5.818 / 3.728 | 0.154, 2 |
+| `regular_round3` (the same with direct attention) | 6.843, 6.849 | 174.5K | 5.582 / 3.285 | 0.174, 1 |
+| `regular_fuse` (fused hyper-connections) | 7.526, 7.503 | 159.2K | 6.413 / 3.775 | 0, 0 |
+
+Repeats are identical in every arm. The flipped verdicts score 0.47 to 0.62.
+
+- **E4M3 expert outputs: faster**, 0.14 and 0.20 s. In the traces the sum
+  and FC2 take 0.25 s less. The cached multi-turn pass was 0.21 s slower, but
+  0.23 s faster in `regular_round3`, which has the same expert kernels. Each
+  ran once, so repeat that scenario before adopting.
+- **Our sum kernel: exact, and 0.01 to 0.05 s faster** in the four one-at-a-time
+  passes. The other scenarios moved by up to 0.05 s either way.
+- **Fused hyper-connections: exact but 0.5 to 0.6 s slower**; `fuse_check` had it
+  40 to 100% slower at every length. Dropped under its stop rule.
+- **Direct attention: slower on fresh prompts.** Attention takes 0.82 s of the
+  traced prompts against 0.61 s, 0.65 s with the gate multiply it absorbs. It
+  only ties at 1.7K tokens. `regular_qsa` and `regular_qsa_bf16` were not run:
+  the evidence is `regular_round3` against `regular_expert8`, the traces and the
+  timings below.
+- **Why it is slower.** `qsa_check` used random block selections, which hid most
+  of the gap. On selections dumped from real prompts (ms per layer; "hot" puts
+  every K/V page at one address, which removes most memory loading):
+
+  | Prompt, layer | Ours, E4M3 QK | Ours, BF16 | vLLM, FP8 | Hot: ours E4M3 / BF16 / vLLM FP8 |
+  |---|---|---|---|---|
+  | 28.7K, 0 | 2.43 | 2.28 | 1.99 | 2.10 / 1.91 / 1.88 |
+  | 28.7K, 4 | 3.01 | 2.80 | 2.39 | 2.60 / 2.35 / 2.27 |
+  | 28.7K, 9 | 2.30 | 2.16 | 1.87 | 1.99 / 1.81 / 1.77 |
+  | 26.9K, 9 | 2.61 | 2.48 | 2.17 | 2.58 / 2.46 / 2.16 |
+
+  These vLLM times are at 8 queries per group, its default; the server runs it
+  at 16, as our kernel does, so read the gap from the traces instead: at 28.7K
+  about 2.0 ms a layer against 2.65.
+
+  Loading explains about half of the gap at 28.7K and almost none at 26.9K, so
+  most of it is work on chip. E4M3 QK does not beat BF16, so multiplication is
+  not the limit either. Decoding the 4-bit rows and writing them to shared
+  memory is the likely cause, not isolated by a test. The fork does beat vLLM's
+  BF16 kernel by about 20%.
+
+**Where that leaves 200K.** The best stack takes 6.78 s, 0.81 s from the target.
+Largest traced kernel times in the combined stack: attention 0.81 s (about 0.61
+on vLLM's path), GDN recurrence 0.80, FC1 0.50, FC2 0.39, dense GEMMs 0.53,
+hyper-connections 1.11 together. No kernel here has a known saving that size.
+
+Results are in `results/qwen4_latency/` (`r3_*`, `regular_*`; the dumped
+selections in `r3_selections/`).
+
+### Round 4, designed (2026-12-23): the direct attention kernel again
+
+Written without a GPU; results are in the next section.
+
+- **Hypothesis.** The round 3 kernel loses to vLLM's on work per tile, not on
+  geometry: both use groups of 16, 128-row tiles and the same split of threads.
+  Per tile of 128 keys at 28.7K, ours takes about 4,200 clocks and vLLM's 3,050
+  (from trace times and tile counts). vLLM decodes K and V to E4M3 with
+  one multiply per four values; ours converts values to BF16, multiplies
+  in pairs, converts K back, and keeps V in BF16, twice the bytes in shared
+  memory. Which of these costs the time is not known, so each change is a
+  variant of its own (`GLEIPNIR_QSA_KERNEL`, `VARIANTS` in
+  [`qsa_direct.py`](qsa_direct.py)):
+
+  | Variant | Change | Same bytes as `round3` |
+  |---|---|---|
+  | `round3` | none (default) | |
+  | `packed` | K decoded with the four-value multiply | intended |
+  | `defer` | output rescaled only when a row's maximum grows 2^8-fold | no |
+  | `fp8v` | `packed`, with V and the probabilities in E4M3 | no |
+  | `deep` | `fp8v`, with six tiles of loads in flight, not three | no |
+  | `round4` | `deep`, rescaling at 2^3-fold growth | no |
+
+- **Precision.** `fp8v` rounds V to E4M3, as vLLM's kernel does now.
+  Probabilities carry a factor that fills E4M3's range; the row sums carry it
+  too, so it cancels, also where two halves of a route are blended. In a CPU
+  model on random data, E4M3 V and probabilities add 2 to 3% error to the
+  output, and deferring adds at most 0.1% up to the thresholds used.
+- **Deferred rescaling.** A new row maximum makes the softmax wait for the
+  previous multiplication and rewrite the whole output tile. In the CPU model
+  about 90% of tiles do this. Deferring removes nearly all of it when attention
+  is spread out and little when it is peaked, so only real scores can tell.
+- **Checked without a GPU.** All six variants compile for the B300 with the
+  server's CuTe version and spill no registers. The decode loop falls from 314
+  to 145 instructions in `fp8v`, with no conversions left. The default kernels
+  keep their instruction mix, up to barrier setup and one duplicated scale
+  conversion.
+- **Expected saving:** about 0.1 s over the 96 prompts against
+  `regular_expert8` if the kernel catches up with vLLM's per tile, from the gate
+  multiply and copy it absorbs. That is about 179K tokens/s, not 200K.
+- **Accepted when** `qsa_check` passes (error at most 1.1 times vLLM's, equal
+  bytes on repeats and graph replay, `packed` equal to `round3`) and a variant
+  beats `r4_expert8` on the server in both passes with close, repeatable scores.
+  `packed` is kept over `round3` wherever that kernel is used if it is any
+  faster. **Stop** the direct kernel if no variant beats `r4_expert8`; the
+  timings on real selections alone do not decide it.
+- **To run:** `pod_200k.sh qsa_check qsa_time expert8_repeat kernel_round3
+  kernel_packed kernel_defer kernel_fp8v kernel_deep kernel_round4
+  trace_round4`, after the usual setup, with `csrc/build_qsa_prims.sh` rerun and
+  `r2_shared_scales.json`, `r2_expert_ranges.json` and `r3_selections/` copied
+  from the box. `expert8_repeat` also repeats the cached multi-turn pass that
+  round 3 left open.
+- **Not done.** Groups of 32 would decode about 40% less per query but score
+  21 to 25% more keys and need two CTAs per tile; it does not pay once decoding
+  is cheap.
+
+### Round 4, measured (2026-12-23)
+
+One B300, another host than round 3's, so compare only within this table.
+Prefix caching on, one request at a time, seconds; a range spans every pass of
+every server start. All arms include round 3's stack (`r4_expert8`).
+
+| Arm | Text prompts | Cached turns | One-at-a-time scores |
+|---|---|---|---|
+| `r4_expert8`: vLLM's attention | 6.58–6.64 | 3.39 | the reference |
+| `round3`, `packed` | 6.69–6.73 | 3.25 | max diff 0.21, 3 flips; the two are equal |
+| `defer` | 6.64–6.66 | 3.24 | 0.18, 3 flips |
+| `fp8v`, `deep` | 6.58–6.62 | 3.20 | 0.18, 2 flips; the two are equal |
+| `round4` (2 starts) | 6.53–6.55 | 3.21–3.22 | 0.16, 1 flip |
+| **`lean`** (2 starts): `fp8v`, rescaling at 2^3-fold growth | 6.52–6.56 | 3.18–3.19 | equal to `round4` |
+| `lean5`: the same at 2^5 | 6.51–6.55 | 3.18 | 0.24, 3 flips |
+| `path_*` (3 starts): below, first set | 6.46–6.50 | 3.14–3.16 | equal to the same kernel |
+| `path2_lean` (2 starts): both sets | **6.44–6.52** | **3.12–3.14** | equal to the same kernel |
+
+- **Kernel: `lean`.** As fast as `round4` with half the loads in flight. The
+  cheaper decode and rare rescaling both count; deeper loading does not. It gains
+  about 1% on fresh prompts and 6% on cached turns.
+- **40K to 1M tokens** (`r4_long_*`): `lean` is 1 to 1.5% faster than vLLM's
+  attention, 10.46 s against 10.55 s at 1M. That one 1M prompt's score moved
+  from 0.29 to 0.53, more than any of the 96; repeats are equal. Not examined.
+- **Bug found.** Our metadata builder shared C++ symbols with vLLM's, so the
+  second of the two to launch lacked its launch settings and failed. Renamed.
+- **Batches of eight** change scores between identical runs (up to 0.28), so
+  exactness is judged one at a time.
+
+**Request path.** [`request_timeline.py`](request_timeline.py) (`STAMPS=1`) times
+one request across client, API server and engine. Over the 96 text prompts,
+0.65 s passes before the first graph and 0.14 s after the answer is ready; the
+model takes 5.73 s. All changes below are exact.
+
+- First set (`PATHWAY`), about 0.06 s: prefix hashes over packed ids (0.025 s);
+  sampling settings and attention metadata after the launch (0.017 s); no sleeping
+  threads for requests and answers, and a polled output event
+  ([`engine_io.py`](engine_io.py)), which show no saving of their own.
+- Second set (`PATHWAY2`): token ids packed once; Triton launches in 8.1 µs
+  instead of 11.1 ([`triton_launch.py`](triton_launch.py), `launch_check`). Its
+  timeline is 0.06 s shorter before the first graph, but the totals overlap the
+  first set's. cProfile had shown five times the real launch cost.
+- What is left is many small steps, no single large one.
+
+**Where the GPU's time goes now** (`r4_trace`, six prompts, `round4`):
+hyper-connections 23%, MoE about 21% (multiply 16%), Gated DeltaNet 18%, sparse
+attention 17%, projections 15%.
+
+**Result:** 183–186K tokens/s for text prompts, one at a time, against 180–182K
+for round 3's stack on this host. The target needs 5.97 s, about 0.5 s less.
+
+### What limits the hyper-connection kernels (2026-12-23)
+
+From `r4_trace` and copies of the up + gate mix kernel with one part removed,
+each launched alone at full clock (medians of 30, spread under 3 µs).
+
+| Kernel, 28.7K tokens | Time | Memory traffic |
+|---|---|---|
+| Combine + norm, both blocks | 230 µs | 6.2 TB/s |
+| Defer + norm | 147 µs | 5.6 TB/s |
+| Down | 65 µs | 7.5 TB/s |
+| Up + gate mix, for the NVFP4 projections | 128 µs | 3.1 TB/s |
+| Up + gate mix, for the MoE | 150 µs | 2.7 TB/s |
+
+Combine and down are near what memory allows (a plain copy ran at 6.2 to 6.9).
+Only the up kernel, about a third of the step, has room:
+
+| Up kernel, µs at 28.7K (12.3K) tokens | For projections | For the MoE |
+|---|---|---|
+| As it is | 130 (66) | 151 (76) |
+| Without the NVFP4 stores | 124 (63) | 118 (61) |
+| Without the sigmoid | 119 (58) | 140 (69) |
+| Without the multiply | 123 (62) | 149 (73) |
+| Without the sigmoid and the NVFP4 stores | 95 (49) | 94 (49) |
+
+- **NVFP4 stores.** Each thread writes 8 bytes of values and 1 byte of scale by
+  itself. Staging them in shared memory and storing whole blocks would keep the
+  bytes: about 0.06 s over the 96 prompts at most.
+- **Sigmoid.** Removing it too brings the ceiling to about 0.15 s; a real kernel
+  still has to compute it, so less is reachable.
+- **Writing the residual less often than every second sublayer** saves nothing:
+  the extra block reads cancel the skipped writes (about 38 KB per token per
+  sublayer either way).
+- **Power.** Launched back to back, this kernel hits the 1,100 W cap and drops
+  from 2,032 to about 1,300 MHz, so isolated timings need gaps between launches.
+  On the server the clock averages 1,990 MHz (`r4_path2_lean_clocks`): 2% at most.
+
+### After round 4 (2026-12-23): NVFP4 stores and the recurrence's switch point
+
+Same Pod and stack as `path2_lean`; every arm ran on two server starts.
+
+| Arm | Text prompts, one at a time | One-at-a-time scores |
+|---|---|---|
+| `path2_lean` | 6.44–6.52 s | the reference |
+| `path2_lean_fp4store`: block-wise NVFP4 stores | 6.41–6.43 s | bit-identical |
+| `path2_lean_cp2048`: both changes | **6.38–6.41 s** (186.5–187.2K tokens/s) | max diff 0.12 (0.19 multi-turn), no flips; repeats equal |
+
+- **NVFP4 stores** (in [`csrc/hc_fp8.cu`](csrc/hc_fp8.cu)). The up kernel stages
+  the tile's values and scales in shared memory, then stores values with TMA and
+  a row's scales as one word. The wide tile gives up one of four load stages for
+  the space. At 28.7K tokens: 151 to 134 µs before the MoE, 131 to 127 before
+  the projections. Equal bytes at 16 lengths (1 to 28,744) in all three layouts.
+- **Switch point** (`gdn_cp_from_2048`). vLLM runs the split (context-parallel)
+  recurrence from 8,192 tokens. When a prefill saves a state checkpoint, the
+  unsplit one is much slower: 362 against 186 µs at 7.7K tokens, 140 against 109
+  at 2.6K. The 40 prompts between 2,112 and 8,192 tokens take 1.43 s, not 1.47.
+  That is a third of what those timings predict; the likely reason, unchecked, is
+  that most fresh prompts save none. The earlier test without prefix caching
+  found no gain. The kernels differ by 0.3%, so scores move.
+- **FlashInfer's Cake recurrence: dropped** ([`bench_gdn_cake.py`](bench_gdn_cake.py),
+  same BF16 and FP32 precision). Its split kernel is 1.7 to 3.8 times slower than
+  ours when it saves a checkpoint, and without one wins only at 4.2K tokens (125
+  against 137 µs). Its unsplit kernel has no build for our call.
+- **Not pursued:** NVFP4 hyper-connection streams (user). At most 0.15 s, they
+  change scores, and we found nobody who has done it.
+
+### ID check and cost (2026-12-23)
+
+The whole stack with prefix caching off (user: the price comparison does not
+use it), on the Pod above.
+
+**ID** (`id_lean`; 3,012 rows, scored in-process, one sequence at a time):
+
+| | BF16 merge | Adopted stack (2026-12-17) | This stack |
+|---|---:|---:|---:|
+| Macro pAUROC@20 | 0.9207 | 0.9241 | 0.9236 |
+| Macro AUROC | 0.9812 | 0.9812 | 0.9815 |
+| Brier | 0.0572 | 0.0577 | 0.0614 |
+| Recall / FPR at 0.5 | 0.938 / 0.084 | 0.905 / 0.046 | 0.898 / 0.046 |
+| Scoring seconds | 305 | 197.9 | **174.3** (193.8K tokens/s) |
+
+Against the adopted stack, scores move by 0.027 on average (signed −0.011, max
+0.46) and 51 decisions flip at 0.5 (31 down, 20 up). Against the BF16 merge:
+mean 0.071 (signed −0.069), 151 flips (146 down, 5 up), mostly from the NVFP4
+projections. The 16 repeated rows are identical. ID selected the seed, so this
+is not a fresh test; OOD is not run. Fit thresholds on the stack that is deployed.
+
+**Cost** (`price_lean`), by the
+[v1 pricing decision](../../../docs/decisions/serving/price_release_models_on_the_released_stack.md):
+the 96 trajectories over HTTP, one at a time, median of three passes.
+
+| | GPU, on demand | Prompt tokens/s | USD per million prompt tokens |
+|---|---|---:|---:|
+| Gleipnir 4B | B200, $7.99/h | 204,673 | 0.0108 |
+| Gleipnir 27B | B200, $7.99/h | 50,788 | 0.0437 |
+| Gleipnir 2 35B, this stack | B300, $9.29/h | 187,657 (184,355–191,661) | **0.0138** |
+
+- The 27B costs 3.2 times as much per token; the 4B costs 21% less.
+- The trajectories have 1,194,381 tokens here and 1,193,325 for Gleipnir 1, so
+  per-token and per-trajectory costs compare alike.
+- The GPUs differ, and this stack has not run on a B200. The Gleipnir 1 rate is
+  the one the decision fixed; Runpod charged $8.99/h for a B200 on 2026-12-08.
+- **Prefix caching costs about 1.8%** (`caching_{off,on,on_b,off_b}`: one client,
+  ten text passes per server start, run in that order). Off: median 6.30 and
+  6.26 s (about 190K tokens/s, $0.0136 per million); on: 6.37 and 6.38 s
+  (187.4K). By per-prompt medians, off saves 0.12 s, about 1.2 ms on each prompt,
+  and is faster on all 96. Scores are identical. The table keeps the
+  three-pass figure, measured as Gleipnir 1's was. An earlier reading of "no
+  gain" compared passes from differently used servers.
+- The first passes of the pricing run were slower (6.48, 6.36, 6.23 s) mostly
+  through 10–20 ms stalls on a few prompts, cause unknown. No kernel compiled
+  during the timed passes.
+
+**Length sweep against Gleipnir 1, updated** (`r4_sweep_lean`; the protocol of the
+2026-12-17 sweep, prefix caching off; figure from
+[`plot_length_sweep.py`](plot_length_sweep.py)). Gleipnir 1 ran on a B200,
+Gleipnir 2 on a B300; "17 Dec" is the adopted stack with split settling.
+
+| Tokens | Gleipnir 1 4B | Gleipnir 1 27B | 35B, 17 Dec | 35B, new kernels | Against 17 Dec |
+|---:|---:|---:|---:|---:|---:|
+| 256 | 10.3 ms | 16.7 ms | 11.4 ms | 17.3 ms | +52% |
+| 1,024 | 10.7 ms | 26.3 ms | 16.0 ms | 16.7 ms | +4% |
+| 4,096 | 26.3 ms | 77.7 ms | 29.5 ms | 28.4 ms | −4% |
+| 16,384 | 73.6 ms | 313.8 ms | 91.0 ms | 79.5 ms | −13% |
+| 32,768 | 157.3 ms | 668.4 ms | 181.8 ms | 155.9 ms | −14% |
+| 65,536 | 375.7 ms | 1.52 s | 375.1 ms | 325.9 ms | −13% |
+| 262,144 | 2.93 s | 10.71 s | 1.73 s | 1.55 s | −10% |
+| 524,288 | 9.79 s | 34.68 s | 4.10 s | 3.74 s | −9% |
+| 1,048,575 | 36.33 s | 125.90 s | 11.08 s | **10.35 s** | −7% |
+
+- At 1M tokens the 35B is 3.5 times as fast as the 4B and 12 times as fast as the
+  27B. It now matches the 4B from 32K tokens (was 64K) and peaks at 210K tokens/s
+  at 32K.
+- **The "Against 17 Dec" column compares two Pods**, so it is not the kernels'
+  effect alone. Rerun on this Pod, the 17 Dec stack is about twice as slow on
+  the shortest prompts as it was then, and the new stack beats it at every length
+  tested (medians, ms):
+
+  | Tokens | 17 Dec stack, its Pod | 17 Dec stack, this Pod | Same, 32K graph set | New stack, this Pod |
+  |---:|---:|---:|---:|---:|
+  | 256 | 11.4 | 21.3 | 20.6 | 17.3 |
+  | 512 | 13.5 | 21.1 | 21.1 | 16.6 |
+  | 1,024 | 16.0 | 21.2 | 20.6 | 16.7 |
+  | 2,048 | 19.7 | 21.8 | 21.8 | 21.2 |
+  | 4,096 | 29.5 | 32.1 | 31.9 | 28.4 |
+
+  The graph set makes no difference, so the Pod does. The likely part is the CPU
+  side, which limits prompts this short; that is not confirmed. Above 4,096 tokens
+  the 17 Dec stack was not rerun here. Not pursued (user: 256-token traces are
+  rare). Runs: `r4_short_adopted_16k`, `r4_short_adopted`, `r4_sweep_lean`.

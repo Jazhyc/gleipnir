@@ -332,6 +332,104 @@ PATCHES["qsa_fp8_query"] = {
     ),
 }
 
+# FlashInfer's direct sparse-attention kernel, forked (qsa_direct.py). It carries
+# qsa_nvfp4_g16 (same file). The gate may arrive as a strided view of QKV.
+PATCHES["qsa_direct"] = {
+    "file": PATCHES["qsa_nvfp4_g16"]["file"],
+    "stock_sha256": PATCHES["qsa_nvfp4_g16"]["stock_sha256"],
+    "edits": [
+        (
+            PATCHES["qsa_nvfp4_g16"]["anchor"],
+            PATCHES["qsa_nvfp4_g16"]["insert_before"]
+            + PATCHES["qsa_nvfp4_g16"]["anchor"],
+        ),
+        (
+            "    k_hnd, v_hnd = k.transpose(1, 2), v.transpose(1, 2)\n",
+            "    from experiments.serving.qwen4_latency.qsa_direct import prefill_direct\n"  # noqa: E501
+            "\n"
+            "    if prefill_direct(\n"
+            "        q, k, v, block_ids, table, token_to_req, positions, metadata,\n"
+            "        1 if force_single_query else metadata.group, compress_ratio,\n"
+            "        is_prefill, out, gate,\n"
+            "    ):\n"
+            "        return\n"
+            "    gate = gate.contiguous()\n"
+            "    k_hnd, v_hnd = k.transpose(1, 2), v.transpose(1, 2)\n",
+        ),
+        (  # Its scratch and offsets must exist before a graph captures them.
+            "    return QSAPrimTSMetadata(\n"
+            "        group,\n"
+            "        routes,\n"
+            "        offsets,\n"
+            "        query_layout,\n"
+            "        eager_plan_limit,\n"
+            "        prefill_plan_limit,\n"
+            "        max_seq_len,\n"
+            "        device,\n"
+            "        workspace_buffer,\n"
+            "        cache_group,\n"
+            "    )\n",
+            "    from experiments.serving.qwen4_latency.qsa_direct import prepare_direct\n"  # noqa: E501
+            "\n"
+            "    return prepare_direct(QSAPrimTSMetadata(\n"
+            "        group, routes, offsets, query_layout, eager_plan_limit,\n"
+            "        prefill_plan_limit, max_seq_len, device, workspace_buffer,\n"
+            "        cache_group,\n"
+            "    ))\n",
+        ),
+    ],
+}
+
+# The same, with the batch's attention metadata built when first read.
+PATCHES["qsa_direct_late"] = {
+    **PATCHES["qsa_direct"],
+    "edits": [
+        *PATCHES["qsa_direct"]["edits"],
+        (
+            "def build_qsa_nvfp4_primts_metadata(\n",
+            "from experiments.serving.qwen4_latency.qsa_direct import late_metadata  # noqa: E402\n"  # noqa: E501
+            "\n\n"
+            "@late_metadata\n"
+            "def build_qsa_nvfp4_primts_metadata(\n",
+        ),
+    ],
+}
+
+# Prepare hands on the gate as a view of QKV instead of copying it; only
+# qsa_direct reads such a view without a copy.
+_QSA_GATE_VIEW = [
+    (
+        "            gate = tl.load(src + MAIN_D + dims)\n"
+        "            tl.store(main_gate_out_ptr + out + dims, gate)\n",
+        "",
+    ),
+    (
+        "    main_gate_out = main_qkv.new_empty(num_tokens, num_main_q_heads, main_head_dim)\n",  # noqa: E501
+        "    main_gate_out = main_qkv[\n"
+        "        :num_tokens, : 2 * num_main_q_heads * main_head_dim\n"
+        "    ].unflatten(1, (num_main_q_heads, 2, main_head_dim))[:, :, 1]\n",
+    ),
+    (
+        "    main_q_out = torch.empty_like(main_gate_out, dtype=main_q_dtype)\n",
+        "    main_q_out = torch.empty(\n"
+        "        main_gate_out.shape, dtype=main_q_dtype, device=main_qkv.device\n"
+        "    )\n",
+    ),
+]
+PATCHES["qsa_gate_view"] = {  # BF16 queries
+    "file": PATCHES["qsa_fp8_query"]["file"],
+    "stock_sha256": PATCHES["qsa_fp8_query"]["stock_sha256"],
+    "edits": _QSA_GATE_VIEW,
+}
+PATCHES["qsa_fp8_query_gate_view"] = {
+    "file": PATCHES["qsa_fp8_query"]["file"],
+    "stock_sha256": PATCHES["qsa_fp8_query"]["stock_sha256"],
+    "edits": [
+        (PATCHES["qsa_fp8_query"]["anchor"], PATCHES["qsa_fp8_query"]["replace"]),
+        *_QSA_GATE_VIEW,
+    ],
+}
+
 # GDN prefill on FlashInfer's cuDNN backend (cuDNN's fused SM100 linear
 # attention) wherever the call needs no state checkpoints and no separate
 # write rows, which that backend lacks; FlashInfer's own kernels otherwise.
@@ -420,6 +518,351 @@ PATCHES["qwen4_fast_tokenize"] = {
             "        def __reduce__(self):\n"
             "            return get_cached_tokenizer, (tokenizer,)\n",
         ),
+    ],
+}
+
+# ---- Toward 200K tokens/s (2026-12-23): kernels of csrc/, built by build.sh ----
+
+# Hyper-connection sublayers of long prefills over E4M3 normalized streams.
+PATCHES["hc_fp8"] = {
+    "file": "models/qwen4_exp/nvidia/hyperconnection.py",
+    "stock_sha256": "8d1910dea9354fe5bae42dec1c0bc0faa2cd1799af95e7b744701953c77eaec4",  # noqa: E501
+    "anchor": "        hidden_states, xn = hc_combine_norm(\n",
+    "insert_before": (
+        "        from experiments.serving.qwen4_latency.hc_fp8 import (\n"
+        "            combine_and_mix_fp8,\n"
+        "        )\n"
+        "\n"
+        "        done = combine_and_mix_fp8(\n"
+        "            self, hidden_states, prev_block_output, prev_injection\n"
+        "        )\n"
+        "        if done is not None:\n"
+        "            return done\n"
+    ),
+}
+
+# With GLEIPNIR_HC_FP4=1, take a block input's NVFP4 copy from the hc_fp8 mix
+# that made it instead of quantizing it again (same arithmetic).
+PATCHES["nvfp4_from_mix"] = {
+    "file": "_custom_ops.py",
+    "stock_sha256": "94283c832be80dc9d45b5d9e63ba775471c5199f3832b913580105856ebf188b",  # noqa: E501
+    "anchor": (
+        "    if use_8x4_sf_layout:\n"
+        "        output, output_scale = flashinfer_quant_nvfp4_8x4_sf_layout(\n"
+    ),
+    "insert_before": (
+        "    if not use_8x4_sf_layout:\n"
+        "        from experiments.serving.qwen4_latency.hc_fp8 import lookup_nvfp4\n"
+        "\n"
+        "        ready = lookup_nvfp4(\n"
+        "            input, input_global_scale, is_sf_swizzled_layout, padded_n\n"
+        "        )\n"
+        "        if ready is not None:\n"
+        "            return ready\n"
+    ),
+}
+
+# QSA prefill selection in one kernel (scores, top 512, ties to the lower block).
+PATCHES["qsa_fused_select"] = {
+    "file": "models/qwen4_exp/nvidia/qsa_indexer.py",
+    "stock_sha256": "36099fd07515359669518fbbbefc0bd59de7afe3ac382e76d020f699d4516202",  # noqa: E501
+    "anchor": "            prefill_slice = slice(num_decode_tokens, num_tokens)\n",
+    "insert_before": (
+        "            from experiments.serving.qwen4_latency.qsa_select import (\n"
+        "                select_fused,\n"
+        "            )\n"
+        "\n"
+        "            if select_fused(\n"
+        "                q,\n"
+        "                compressed_key_cache,\n"
+        "                compressed_metadata,\n"
+        "                visible_blocks,\n"
+        "                block_indices,\n"
+        "            ):\n"
+        "                return out, main_outputs\n"
+    ),
+}
+
+# The shared expert as expert 256 of the routed kernel; both patches together
+# (each also carries the adopted patch of its file).
+PATCHES["cutedsl_fold_shared"] = {
+    "file": PATCHES["cutedsl_deterministic_finalize"]["file"],
+    "stock_sha256": PATCHES["cutedsl_deterministic_finalize"]["stock_sha256"],
+    "edits": [
+        (
+            PATCHES["cutedsl_deterministic_finalize"]["anchor"],
+            PATCHES["cutedsl_deterministic_finalize"]["replace"],
+        ),
+        (
+            "        per_token_kwargs = (\n",
+            "        from experiments.serving.qwen4_latency.shared_fold import (\n"
+            "            append_shared,\n"
+            "        )\n"
+            "\n"
+            "        topk_ids, topk_weights = append_shared(self, topk_ids, topk_weights)\n"  # noqa: E501
+            "        per_token_kwargs = (\n",
+        ),
+    ],
+}
+_FOLD_CALL = (
+    "            return super().forward(hidden_states, already_sequence_parallel)\n"
+    "\n"
+    "        stream = self._shared_stream\n"
+)
+PATCHES["trim_last_layer_attn_fold_shared"] = {
+    "file": PATCHES["trim_last_layer_attn"]["file"],
+    "stock_sha256": PATCHES["trim_last_layer_attn"]["stock_sha256"],
+    "edits": [
+        *PATCHES["trim_last_layer_attn"]["edits"],
+        (
+            _FOLD_CALL,
+            "            return super().forward(hidden_states, already_sequence_parallel)\n"  # noqa: E501
+            "\n"
+            "        from experiments.serving.qwen4_latency.shared_fold import folded_moe\n"  # noqa: E501
+            "\n"
+            "        folded = folded_moe(self, hidden_states)\n"
+            "        if folded is not None:\n"
+            "            return folded\n"
+            "        stream = self._shared_stream\n",
+        ),
+    ],
+}
+
+
+# With prefix caching, a prompt that saves a checkpoint made every GDN layer
+# group rebuild the same metadata; share it (prefix_metadata.py).
+PATCHES["share_checkpoint_metadata"] = {
+    "file": "v1/worker/gpu/attn_utils.py",
+    "stock_sha256": "0ea3652e334080061fb130035ef7de621e84c2bb09526b8a251fbb77fab3f6ab",  # noqa: E501
+    "edits": [
+        (
+            "            if reuse_key in cached_metadata:\n",
+            "            shared = None\n"
+            "            if common_attn_metadata.mamba_prefill_checkpoints is not None:\n"  # noqa: E501
+            "                from experiments.serving.qwen4_latency import prefix_metadata\n"  # noqa: E501
+            "\n"
+            "                if attn_metadata_builder.supports_update_block_table:\n"
+            "                    shared = prefix_metadata.share(\n"
+            "                        cached_metadata, attn_group, attn_metadata_builder,\n"  # noqa: E501
+            "                        common_attn_metadata, slot_mapping,\n"
+            "                    )\n"
+            "            if shared is not None:\n"
+            "                metadata = shared\n"
+            "            elif reuse_key in cached_metadata:\n",
+        ),
+        (
+            "            if reuse_key is not None and reuse_key not in cached_metadata:\n",  # noqa: E501
+            "            if common_attn_metadata.mamba_prefill_checkpoints is not None:\n"  # noqa: E501
+            "                cached_metadata.setdefault(\n"
+            "                    prefix_metadata.key(attn_group, attn_metadata_builder),\n"  # noqa: E501
+            "                    metadata,\n"
+            "                )\n"
+            "            if reuse_key is not None and reuse_key not in cached_metadata:\n",  # noqa: E501
+        ),
+    ],
+}
+
+# Per-token tables for vLLM's Triton convolution, built and uploaded for every
+# prefill, although the fused prefill convolution never reads them. Batches
+# that also decode still build them; so does the Triton path if it is reached.
+PATCHES["lazy_conv_tables"] = {
+    "file": "v1/attention/backends/gdn_attn.py",
+    "stock_sha256": "d8d2003c8c9fef268d1cdfad7dbe0b4ab703463a0479a36962435f6a32366017",  # noqa: E501
+    "edits": [
+        (
+            "            nums_dict, batch_ptr, token_chunk_offset_ptr = (\n"
+            "                compute_causal_conv1d_metadata(\n"
+            "                    non_spec_query_start_loc_cpu,\n"
+            "                    device=query_start_loc.device,\n"
+            "                )\n"
+            "            )\n",
+            "            if (\n"
+            '                self.gdn_prefill_backend != "flashinfer"\n'
+            "                or spec_sequence_masks is not None\n"
+            "                or num_decodes > 0\n"
+            "            ):\n"
+            "                nums_dict, batch_ptr, token_chunk_offset_ptr = (\n"
+            "                    compute_causal_conv1d_metadata(\n"
+            "                        non_spec_query_start_loc_cpu,\n"
+            "                        device=query_start_loc.device,\n"
+            "                    )\n"
+            "                )\n",
+        )
+    ],
+}
+PATCHES["lazy_conv_tables_fallback"] = {
+    "file": "model_executor/layers/mamba/ops/causal_conv1d.py",
+    "stock_sha256": "cdb56a56fbe1ef8a642d767937c312374ad5d100d86fe5a64750ad963886838b",  # noqa: E501
+    "edits": [
+        (
+            "    if metadata is not None:\n        nums_dict = metadata.nums_dict\n",
+            "    if metadata is not None and metadata.nums_dict is not None:\n"
+            "        nums_dict = metadata.nums_dict\n",
+        )
+    ],
+}
+
+
+# Leave a layer's attention residual unwritten; its MLP combine redoes the sum
+# bit for bit (hc_fp8.DeferredResidual). Not in the last, trimmed layer.
+PATCHES["defer_residual"] = {
+    "file": PATCHES["trim_last_layer_attn_fold_shared"]["file"],
+    "stock_sha256": PATCHES["trim_last_layer_attn_fold_shared"]["stock_sha256"],
+    "edits": [
+        *PATCHES["trim_last_layer_attn_fold_shared"]["edits"],
+        (
+            "            hidden_states, block_input, injection = attn_hc.combine_and_mix(\n",  # noqa: E501
+            "            attn_hc._gleipnir_defer = trim_rows is None\n"
+            "            hidden_states, block_input, injection = attn_hc.combine_and_mix(\n",  # noqa: E501
+        ),
+    ],
+}
+
+
+# The request path of one request at a time, and its preparation (README, "Round
+# 4"). None changes a kernel's input, so scores must be bit-identical.
+_CORE = "bc64bb46d392b0769e6fcf98ee604f9b71d0bd2f6825281b3a1c316cb1a1eb7e"
+_IO = "from experiments.serving.qwen4_latency.engine_io import "
+PATCHES["engine_direct_io"] = {
+    "file": "v1/engine/core.py",
+    "stock_sha256": _CORE,
+    "edits": [
+        (
+            "        self.output_queue = queue.Queue[tuple[int, EngineCoreOutputs] | bytes]()\n",  # noqa: E501
+            f"        {_IO}InputHandoff, OutputQueue\n"
+            "\n"
+            "        self.output_queue = OutputQueue()\n"
+            "        self.input_handoff = InputHandoff()\n",
+        ),
+        (
+            "                    req = self.input_queue.get(block=block)\n",
+            "                    req = self.input_handoff.get(self.input_queue, block)\n",  # noqa: E501
+        ),
+        (  # The loop bodies become functions either thread can call.
+            "            while True:\n"
+            "                for input_socket, _ in poller.poll():\n",
+            "            def receive(ready):\n"
+            "                for input_socket, _ in ready:\n",
+        ),
+        (
+            "                    # Push to input queue for core busy loop.\n"
+            "                    self.input_queue.put_nowait((request_type, request))\n",  # noqa: E501
+            "                    # Push to input queue for core busy loop.\n"
+            "                    self.input_queue.put_nowait((request_type, request))\n"  # noqa: E501
+            "\n"
+            "            self.input_handoff.serve(poller, receive)\n",
+        ),
+        (
+            "            while True:\n"
+            "                output = self.output_queue.get()\n",
+            "            def send(items):\n              for output in items:\n",
+        ),
+        (
+            "                elif len(reuse_buffers) < max_reuse_bufs:\n"
+            "                    # Limit the number of buffers to reuse.\n"
+            "                    reuse_buffers.append(buffer)\n",
+            "                elif len(reuse_buffers) < max_reuse_bufs:\n"
+            "                    # Limit the number of buffers to reuse.\n"
+            "                    reuse_buffers.append(buffer)\n"
+            "\n"
+            "            self.output_queue.serve(send, EngineCoreProc.ENGINE_CORE_DEAD)\n",  # noqa: E501
+        ),
+    ],
+}
+# Poll for the answer's copy instead of sleeping until the GPU's interrupt.
+PATCHES["output_event_spin"] = {
+    "file": "v1/worker/gpu/async_utils.py",
+    "stock_sha256": "19d993f393b3c5f54d89484889116d457711f52a769ae3367609932b710fba44",
+    "edits": [
+        (
+            "        # Blocking (sleep) event to avoid busy-polling the accelerator driver lock.\n"  # noqa: E501
+            "        self.copy_event = torch.Event(blocking=True)\n"
+            "        self._has_fault: torch.Tensor | None = None\n",
+            "        self.copy_event = torch.Event(blocking=False)\n"
+            "        self._has_fault: torch.Tensor | None = None\n",
+        )
+    ],
+}
+# Hash a block's tokens as int32 bytes: the same cache keys up to renaming,
+# without a Python integer per token.
+PATCHES["hash_packed_tokens"] = {
+    "file": "v1/core/kv_cache_utils.py",
+    "stock_sha256": "ffac984988ac0d2d250d4536c01bf4344c193130ad702ff2c0f34fde4907a88d",
+    "edits": [
+        (
+            "    curr_block_token_ids_tuple = tuple(curr_block_token_ids)\n"
+            "    return BlockHash(\n"
+            "        hash_function((parent_block_hash, curr_block_token_ids_tuple, extra_keys))\n"  # noqa: E501
+            "    )\n",
+            "    from array import array\n"
+            "\n"
+            "    packed = curr_block_token_ids\n"
+            "    if not (isinstance(packed, array) and packed.typecode == 'i'):\n"
+            "        packed = array('i', packed)\n"
+            "    return BlockHash(\n"
+            "        hash_function((parent_block_hash, packed.tobytes(), extra_keys))\n"  # noqa: E501
+            "    )\n",
+        )
+    ],
+}
+# Upload a new request's sampling settings after the forward is launched.
+PATCHES["late_sampler_writes"] = {
+    "file": "v1/worker/gpu/model_runner.py",
+    "stock_sha256": "25ff673eff36c8fb7cf6cebd25a28596cf408b6db9c18fc461299bfb595f0bb2",
+    "edits": [
+        (
+            "            self.model_state.apply_staged_writes()\n"
+            "            if self.sampler is not None:\n"
+            "                self.sampler.apply_staged_writes()\n",
+            "            self.model_state.apply_staged_writes()\n"
+            "            self.sampler_writes_staged = self.sampler is not None\n",
+        ),
+        (
+            "        sampler_output, num_sampled, num_rejected = self.sample(\n",
+            "        if getattr(self, 'sampler_writes_staged', False):\n"
+            "            self.sampler_writes_staged = False\n"
+            "            self.sampler.apply_staged_writes()\n"
+            "        sampler_output, num_sampled, num_rejected = self.sample(\n",
+        ),
+    ],
+}
+
+# Check and pack a prompt's token ids once, not with a Python loop for each.
+PATCHES["pack_ids_once_check"] = {
+    "file": "renderers/base.py",
+    "stock_sha256": "46c234105f038749dbf979a6df42ff5d08da40c08ea7820f110a38951321e7e3",
+    "edits": [
+        (
+            "        max_input_id = max(token_ids)\n"
+            "        min_input_id = min(token_ids)\n",
+            f"        {_IO}id_range\n"
+            "\n"
+            "        max_input_id, min_input_id = id_range(token_ids)\n",
+        )
+    ],
+}
+PATCHES["pack_ids_once_send"] = {
+    "file": "v1/engine/core_client.py",
+    "stock_sha256": "2371606978022ff93852d38c525eb040c077fb527aebb2bb3e240d8904a7ec31",
+    "edits": [
+        (
+            '    packed = np.frombuffer(array("i", request.prompt_token_ids), dtype=np.int32)\n',  # noqa: E501
+            f"    {_IO}pack_ids\n\n    packed = pack_ids(request.prompt_token_ids)\n",
+        )
+    ],
+}
+# Shorter Triton launches in the engine's process (triton_launch.py).
+PATCHES["triton_short_launch"] = {
+    "file": "v1/worker/gpu_worker.py",
+    "stock_sha256": "e0599b36caba10e4cac077af1b02b2609f62cc9535fbb9d6d9912a705643ff15",
+    "edits": [
+        (
+            "logger = init_logger(__name__)\n",
+            "logger = init_logger(__name__)\n"
+            "from experiments.serving.qwen4_latency.triton_launch import install  # noqa: E402\n"  # noqa: E501
+            "\n"
+            "install()\n",
+        )
     ],
 }
 

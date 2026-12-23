@@ -18,6 +18,10 @@ Untimed in-process passes come first, to compare with the multiprocess wall.
 
     python -m experiments.serving.qwen4_latency.host_timeline \\
         --config results/qwen4_latency/<trial>/profile.json --output <dir>
+
+``--prefix-caching`` turns prefix caching on and gives every request its own
+``cache_salt``, so prompts pay for caching without hitting it. ``--trace N``
+also traces N prompts (GPU activity only) and writes kernel times per prompt.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ import importlib  # noqa: E402
 import json  # noqa: E402
 import statistics  # noqa: E402
 import time  # noqa: E402
+import uuid  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 # (target, record a CUDA event on return)
@@ -69,6 +74,19 @@ TARGETS = [
     ("vllm.v1.worker.gpu.cudagraph_utils:CudaGraphManager.run_pw_graph", False),
     ("vllm.v1.attention.backends.gdn_attn:GDNAttentionMetadataBuilder.build", False),
     ("vllm.models.qwen4_exp.nvidia.qsa:Qwen4ExpQSANvidiaMetadataBuilder.build", False),
+    ("vllm.v1.core.kv_cache_manager:KVCacheManager.get_computed_blocks", False),
+    ("vllm.v1.core.kv_cache_manager:KVCacheManager.allocate_slots", False),
+    ("vllm.v1.core.kv_cache_manager:KVCacheManager.free", False),
+    ("vllm.v1.request:Request.__init__", False),
+    ("vllm.v1.request:Request.update_block_hashes", False),
+    (
+        "vllm.v1.worker.gpu.model_states.mamba_hybrid:"
+        "MambaHybridModelState.add_request",
+        False,
+    ),
+    ("vllm.v1.worker.utils:AttentionGroup.build_metadata", False),
+    ("vllm.models.qwen4_exp.nvidia.model_state:_prepare_ngram_context", False),
+    ("vllm.models.qwen4_exp.nvidia.qsa:Qwen4ExpQSAAttention._run_qsa", False),
     ("vllm.v1.worker.gpu.model_runner:GPUModelRunner.sample_tokens", True),
     ("vllm.v1.worker.gpu.model_runner:GPUModelRunner.sample", False),
     ("vllm.v1.worker.gpu.model_runner:GPUModelRunner.postprocess_sampled", False),
@@ -132,6 +150,11 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--busy", type=Path, help="idle_gaps.py JSON of kernel busy")
     parser.add_argument("--passes", type=int, default=2)
+    parser.add_argument("--prefix-caching", action="store_true")
+    parser.add_argument("--trace", type=int, default=0)
+    parser.add_argument(
+        "--cprofile", action="store_true", help="also profile a pass by function"
+    )
     args = parser.parse_args()
 
     wrapped = [t for t, e in TARGETS if wrap(t, e)]
@@ -142,6 +165,7 @@ def main() -> None:
 
     from experiments.evaluation.qwen4_ood.agent_bench import agent_rows
     from experiments.evaluation.qwen4_ood.interface import load_reference_tokenizer
+    from experiments.evaluation.qwen4_ood.profile_prefill import traced_rows
 
     config = json.loads(args.config.read_text())
     model, engine = config["model"], config["engine"]
@@ -156,15 +180,19 @@ def main() -> None:
         max_model_len=int(engine["max_model_len"]),
         max_num_seqs=1,
         max_num_batched_tokens=int(engine["max_num_batched_tokens"]),
-        enable_prefix_caching=False,
+        enable_prefix_caching=args.prefix_caching,
         seed=int(engine["seed"]),
         **engine.get("cache_args", {}),
     )
     sampling = SamplingParams(max_tokens=1, temperature=0.0)
 
+    def prompt(row: dict) -> list[dict]:
+        salt = {"cache_salt": uuid.uuid4().hex} if args.prefix_caching else {}
+        return [{"prompt_token_ids": row["prompt"], **salt}]
+
     def once(row: dict) -> float:
         before = time.perf_counter()
-        llm.generate([{"prompt_token_ids": row["prompt"]}], sampling, use_tqdm=False)
+        llm.generate(prompt(row), sampling, use_tqdm=False)
         return time.perf_counter() - before
 
     for row in rows:
@@ -174,15 +202,14 @@ def main() -> None:
     records: list[list[dict]] = [[] for _ in rows]
     for _ in range(args.passes):
         for index, row in enumerate(rows):
+            request = prompt(row)
             torch.cuda.synchronize()
             REC.reset()
             REC.active = True
             reference = torch.cuda.Event(enable_timing=True)
             t0 = time.perf_counter()
             reference.record()
-            llm.generate(
-                [{"prompt_token_ids": row["prompt"]}], sampling, use_tqdm=False
-            )
+            llm.generate(request, sampling, use_tqdm=False)
             t_end = time.perf_counter()
             REC.active = False
             torch.cuda.synchronize()
@@ -239,6 +266,33 @@ def main() -> None:
         + "\n"
     )
     summarize(out, untimed, missing)
+    if args.cprofile:
+        import cProfile
+        import pstats
+
+        profile = cProfile.Profile()
+        for row in rows:
+            request = prompt(row)
+            torch.cuda.synchronize()
+            profile.enable()
+            llm.generate(request, sampling, use_tqdm=False)
+            profile.disable()
+        profile.dump_stats(args.output / "host.pstats")
+        for order in ("tottime", "cumtime"):
+            pstats.Stats(profile).sort_stats(order).print_stats(70)
+    if args.trace:
+        kernels = {}
+        for _, row in traced_rows(rows, args.trace):
+            activities = [torch.profiler.ProfilerActivity.CUDA]
+            with torch.profiler.profile(activities=activities) as trace:
+                once(row)
+                torch.cuda.synchronize()
+            kernels[row["prompt_tokens"]] = {
+                e.key: [e.count, e.device_time_total / 1000]
+                for e in trace.key_averages()
+                if e.device_time_total
+            }
+        (args.output / "kernels.json").write_text(json.dumps(kernels) + "\n")
 
 
 def summarize(rows: list[dict], untimed: list[float], missing: list[str]) -> None:

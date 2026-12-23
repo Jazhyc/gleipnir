@@ -1,7 +1,7 @@
 # Current state
 
 Status: current; update this page whenever a selection, release or open item
-changes. Date: 2026-12-17.
+changes. Date: 2026-12-23.
 
 What is in force now. Each line links to the document that owns the detail;
 read that before acting on it. Historical notes are not a live compute
@@ -17,13 +17,13 @@ inventory: check the provider before assuming a machine or volume exists.
     Mean-OOD against Gleipnir 27B's 0.922 and 0.909 (see Next work).
   - **Adapter:** on the Storage Box at
     `research/gleipnir/results/gleipnir2_first_round/nvfp4-lr5e-5-s2/causal_adapter/`.
-  - **Serving stack:** adopted on a B300, with NVFP4 experts and projections,
-    an NVFP4 KV cache, 16K prefill graphs, Gigatoken and split tie settling
-    ([serving record](../experiments/serving/qwen4_latency/README.md)).
-  - **Speed:** about 170K prompt tokens/s one request at a time on the 96
-    agent trajectories, and 11.1 s for a 1M-token prompt. That is about 3×
-    cheaper per token than Gleipnir 27B at 4K–16K tokens and 9.6× faster at
-    1M.
+  - **Serving stack:** the round 4 kernels on one B300 (user, 2026-12-23;
+    [decision](decisions/serving/gleipnir2_35b_serving_stack.md)), with NVFP4
+    experts and projections and an NVFP4 KV cache.
+  - **Speed and cost:** 187.7K prompt tokens/s one request at a time on the 96
+    agent trajectories (the 200K target is not reached) and 10.3 s for a
+    1M-token prompt. On demand that is $0.0138 per million prompt tokens,
+    against $0.0437 for Gleipnir 27B and $0.0108 for the 4B. ID pAUROC@20 0.924.
   - **Projections:** the NVFP4 projections shift ID scores down (0.058 on
     average) without changing AUROC, so fit thresholds on the deployed stack
     (user decision).
