@@ -20,6 +20,9 @@ KEEP="gated_norm_strided_gate trim_qsa_rows qsa_nvfp4_g16 qsa_fp8_query qwen4_fa
 ADOPTED="$KEEP cutedsl_deterministic_finalize trim_last_layer_attn"
 FOLD="$KEEP cutedsl_fold_shared trim_last_layer_attn_fold_shared"
 NEW="$FOLD hc_fp8 nvfp4_from_mix qsa_fused_select"
+# The selected stack: the residual written every second sublayer.
+DEFER=${NEW/trim_last_layer_attn_fold_shared/defer_residual}
+EXPERTS=$PWD/$R/r2_expert_ranges.json
 # CPU work prefix caching adds per prompt; no kernel or score may change.
 META="share_checkpoint_metadata lazy_conv_tables lazy_conv_tables_fallback"
 [ -f $E/csrc/libgleipnir_qwen4.so ] || { echo "build csrc first"; exit 1; }
@@ -91,11 +94,22 @@ for step in ${*:-check calibrate base hc fp4 select fold all}; do
     host_on) host r2_host_on --prefix-caching ;;
     regular_meta) regular regular_meta "$NEW $META" graphs_32k_fine.json 1 ;;
     # The residual written every second sublayer: the selected new stack.
-    regular_defer) regular regular_defer "${NEW/trim_last_layer_attn_fold_shared/defer_residual} $META" graphs_32k_fine.json 1 ;;
+    regular_defer) regular regular_defer "$DEFER $META" graphs_32k_fine.json 1 ;;
     host_meta) EXTRA=$META host r2_host_meta --prefix-caching ;;
     # Combine + norm + down in one kernel; first check it is exact and faster.
     fuse_check) runtime -m $Q.check_fuse || exit 1 ;;
-    regular_fuse) GLEIPNIR_HC_FUSE=1 regular regular_fuse "${NEW/trim_last_layer_attn_fold_shared/defer_residual} $META" graphs_32k_fine.json 1 ;;
+    regular_fuse) GLEIPNIR_HC_FUSE=1 regular regular_fuse "$DEFER $META" graphs_32k_fine.json 1 ;;
+    # Expert outputs (expert_fp8.py): ranges, GPU check, then on the server the
+    # faster BF16 sum (exact) and E4M3 rows (not exact), each against regular_defer.
+    calibrate_experts) [ -f $EXPERTS ] || { runtime -m $Q.patches revert > $L/experts.patches
+      runtime -m $Q.patches apply $FOLD >> $L/experts.patches
+      runtime -m $Q.calibrate_projections --experts --model $MODEL --output $EXPERTS > $L/calibrate_experts.log 2>&1 ||
+        { tail -20 $L/calibrate_experts.log; runtime -m $Q.patches revert >> $L/experts.patches; exit 1; }
+      runtime -m $Q.patches revert >> $L/experts.patches; } ;;
+    expert_check) runtime -m $Q.check_expert_fp8 || exit 1 ;;
+    regular_sum) GLEIPNIR_EXPERT_FINALIZE=1 regular regular_sum "$DEFER $META" graphs_32k_fine.json 1 ;;
+    regular_expert8) GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular regular_expert8 "$DEFER $META" graphs_32k_fine.json 1 ;;
+    regular_expert8_fuse) GLEIPNIR_HC_FUSE=1 GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular regular_expert8_fuse "$DEFER $META" graphs_32k_fine.json 1 ;;
     host_profile) EXTRA=$META host r2_host_profile --prefix-caching --cprofile ;;
     server_profile) SERVE="--only text --profile-server" regular r2_server_profile "$NEW $META" graphs_32k_fine.json 1 ;;
     # Prompts of 40K to 1M tokens, where the new kernels hand over to vLLM's.

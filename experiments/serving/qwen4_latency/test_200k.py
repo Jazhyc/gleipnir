@@ -7,7 +7,12 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from experiments.serving.qwen4_latency import hc_fp8, qsa_select, shared_fold  # noqa: E402
+from experiments.serving.qwen4_latency import (  # noqa: E402
+    expert_fp8,
+    hc_fp8,
+    qsa_select,
+    shared_fold,
+)
 
 
 def test_stream_scale_never_saturates() -> None:
@@ -150,3 +155,54 @@ def test_native_signatures_match_the_c_interface():
     for name, args in re.findall(r"lib\.(\w+)\.argtypes = (.+?\])\n", native, re.S):
         types = eval(args.split("#")[0], {"ctypes": __import__("ctypes")} | pointer)
         assert len(types) == declared[name], name
+
+
+def test_expert_rows_reach_the_e4m3_sum(monkeypatch):
+    calls = []
+    monkeypatch.setattr(expert_fp8, "observed", None)
+    monkeypatch.setattr(
+        "experiments.serving.qwen4_latency.native.call",
+        lambda name, *args: calls.append((name, args)),
+    )
+    gemm = expert_fp8._wrap_gemm(lambda **kw: calls.append(("gemm", kw)))
+    finalize = expert_fp8._wrap_finalize(lambda *args: calls.append(("stock", args)))
+
+    def moe(tokens, layer):
+        calls.clear()
+        expert_fp8.select(layer)
+        rows = torch.zeros(tokens * 9, 2048, dtype=torch.bfloat16)
+        scales = torch.zeros(tokens, 9)
+        gemm(
+            alpha="stock",
+            out=rows,
+            out_dtype="bfloat16",
+            token_final_scales=scales,
+            use_fused_finalize=False,
+        )
+        out, index = rows[:tokens], torch.zeros(tokens, 9, dtype=torch.int32)
+        finalize(rows, out, index, scales, tokens, 9, True, True)
+        return rows, [name for name, _ in calls]
+
+    monkeypatch.setenv("GLEIPNIR_EXPERT_FP8_MIN_TOKENS", "8")
+    layer = SimpleNamespace(_gleipnir_range=0.5, _gleipnir_alpha="scaled")
+    rows, names = moe(8, layer)
+    assert names == ["gemm", "gleipnir_moe_finalize_fp8"]
+    sent = calls[0][1]
+    assert sent["alpha"] == "scaled" and sent["out_dtype"] == "float8_e4m3fn"
+    assert sent["out"].shape == rows.shape and sent["out"].is_contiguous()
+    assert sent["out"].data_ptr() == rows.data_ptr()
+    # tokens, k, range, tokens per block, dependent launch, expanded rows
+    assert calls[1][1][4:] == (8, 9, 0.5, expert_fp8.TOKENS_PER_BLOCK, 1, 1)
+    # Short prompts, and layers without a range, keep BF16 throughout.
+    for tokens, other in ((7, layer), (8, SimpleNamespace(_gleipnir_range=None))):
+        _, names = moe(tokens, other)
+        assert names == ["gemm", "stock"] and calls[0][1]["alpha"] == "stock"
+    monkeypatch.setenv("GLEIPNIR_EXPERT_FINALIZE", "1")
+    assert moe(7, layer)[1] == ["gemm", "gleipnir_moe_finalize"]
+
+
+def test_expert_range_is_bounded():
+    assert expert_fp8.output_range(64.0) == 0.25
+    for amax in (0.0, 2.0**15):
+        with pytest.raises(ValueError):
+            expert_fp8.output_range(amax)

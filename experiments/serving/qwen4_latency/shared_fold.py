@@ -22,6 +22,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from experiments.serving.qwen4_latency import expert_fp8
+
 EMPTY = 3
 SHARED_ID = 256
 
@@ -116,6 +118,7 @@ def fold(block: Any) -> None:
     config._a2.alpha_or_gscale = first.repeat(alpha2.shape[0])
     kernel.global_num_experts = kernel.local_num_experts = alpha2.shape[0]
     kernel.topk += 1
+    expert_fp8.prepare(kernel, block.experts.layer_name, alpha2)
 
 
 def folded_moe(block: Any, x: Any) -> Any | None:
@@ -139,7 +142,9 @@ def append_shared(kernel: Any, ids: Any, weights: Any) -> tuple[Any, Any]:
     import torch
 
     if kernel.global_num_experts == SHARED_ID:
+        expert_fp8.select(None)
         return ids, weights
+    expert_fp8.select(kernel)
     gate = kernel._gleipnir_gate
     kernel._gleipnir_gate = None
     if gate is None or gate.shape[0] != ids.shape[0]:

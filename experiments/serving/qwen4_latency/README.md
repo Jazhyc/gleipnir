@@ -639,7 +639,8 @@ hashing (35 ms), scheduling (16 ms) and checkpoint copies.
 **MoE finalize** ([`csrc/moe_finalize.cu`](csrc/moe_finalize.cu),
 [`check_finalize.py`](check_finalize.py)): byte-identical to FlashInfer's and
 faster up to about 7K tokens, but both are near memory bandwidth beyond that
-(about 0.03 s over the 96 prompts by estimate). Not wired in.
+(about 0.03 s over the 96 prompts by estimate). Wired in for round 3 as
+`GLEIPNIR_EXPERT_FINALIZE=1`, to be judged on the server.
 
 **The server** adds 0.39 s over the 96 prompts with token-id requests, 3 ms for
 short prompts and 5.4 ms past 16K tokens, where encoding, decoding and
@@ -717,4 +718,52 @@ NVFP4, about 0.09 s; trimming CPU steps one by one, perhaps 0.1 s).
   set from `fuse_check`'s times, by length. **Stop** if it is slower at every
   length, or if a byte difference cannot be explained.
 - **To run:** `pod_200k.sh fuse_check regular_fuse` after the usual setup, with
-  the library rebuilt by `csrc/build.sh` (interface version 2).
+  the library rebuilt by `csrc/build.sh`.
+
+### Round 3, designed (2026-12-23): expert outputs in E4M3
+
+**Written and compiled without a GPU; nothing here is measured yet.**
+
+- **Where the MoE's time goes** (kernel time not overlapped by an earlier
+  kernel, µs per layer, round 2 traces):
+
+  | Prompt tokens | FC1 + activation | FC2 | Weighted sum |
+  |---|---|---|---|
+  | 28,744 | 264 | 287 | 214 |
+  | 12,297 | 130 | 129 | 97 |
+  | 4,867 | 74 | 65 | 42 |
+  | 1,716 | 58 | 38 | 14 |
+
+  FC2 does half of FC1's multiplications and takes longer, so it probably waits
+  on memory. Each token's nine expert outputs are 4 KB each in BF16, written by
+  FC2 and read by the sum: 2.1 GB per layer at 28.7K tokens, far past the L2.
+- **Why not a fused MoE kernel.** A token's nine experts are computed in
+  different CTAs, so the sum cannot stay on chip; FlashInfer's fused finalize
+  adds atomically and does not repeat. Fusing FC1 and FC2 would save only the
+  FP4 activations between them, a small stream.
+- **What changes** (`GLEIPNIR_EXPERT_FP8`, [`expert_fp8.py`](expert_fp8.py)):
+  those rows are stored in E4M3, half the traffic both ways, with one calibrated
+  power-of-two range per layer. FlashInfer's FC2 kernel is unchanged: its source
+  compiles for the B300 with a saturating E4M3 output, in both cluster shapes
+  its tuner chose, and only a type check refused it. The sum is a variant of
+  [`csrc/moe_finalize.cu`](csrc/moe_finalize.cu).
+- **Not exact.** Repeats should be identical, but scores will move: each expert
+  output loses all but three mantissa bits before the sum. Judged by the rule
+  for kernels (deterministic, the 96 scores close to `regular_defer`).
+- **Ruled out by the tuner:** 256-row expert tiles would halve weight reads, but the
+  tuner measured them on the B300 and chose 128 rows at every length with nine
+  experts per token.
+- **Expected saving:** at most 0.18 s from the sum and 0.2 s from FC2 if memory
+  is what limits both; likely 0.15–0.35 s. With the fused hyper-connection
+  kernel that is roughly 180–190K tokens/s, still short of 200K.
+- **Accepted when** `expert_check` ([`check_expert_fp8.py`](check_expert_fp8.py))
+  passes, `regular_sum` (BF16 rows, our sum kernel) scores identically to
+  `regular_defer` and is faster, and `regular_expert8` is faster than
+  `regular_sum` with close, repeatable scores. **Stop** the E4M3 rows if the
+  server gains nothing or scores move by more than about 0.3 or flip several
+  verdicts.
+- **To run**, in the same session as the fused kernel (library interface
+  version 3): `pod_200k.sh fuse_check expert_check calibrate_experts
+  regular_defer regular_fuse regular_sum regular_expert8 regular_expert8_fuse`. `regular_defer`
+  is repeated on the new machine, so leave its old results off the Pod. Set the
+  tokens per block (`GLEIPNIR_EXPERT_BLOCK`, 4) from `expert_check`'s times.

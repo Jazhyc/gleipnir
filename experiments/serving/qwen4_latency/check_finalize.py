@@ -56,7 +56,7 @@ def main() -> None:
                          k=k, per_block=per_block):  # fmt: skip
                     call(
                         "gleipnir_moe_finalize", rows, out, order, scale,
-                        tokens, k, per_block, 0,
+                        tokens, k, per_block, 0, 0,
                     )  # fmt: skip
 
                 ours.fill_(7)

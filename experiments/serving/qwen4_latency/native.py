@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 LIBRARY = Path(__file__).parent / "csrc" / "libgleipnir_qwen4.so"
-ABI = 2
+ABI = 3
 
 
 @lru_cache(maxsize=1)
@@ -28,7 +28,10 @@ def library() -> ctypes.CDLL:
         ptr, ptr, ptr, i64, ptr, ptr, i64, ptr, i64, f32, f32, ptr, f32,
         ptr, ptr, ptr, ptr, i64, ptr,
     ]  # fmt: skip
-    lib.gleipnir_moe_finalize.argtypes = [ptr] * 4 + [i64] * 4 + [ptr]
+    lib.gleipnir_moe_finalize.argtypes = [ptr] * 4 + [i64] * 5 + [ptr]
+    lib.gleipnir_moe_finalize_fp8.argtypes = [
+        ptr, ptr, ptr, ptr, i64, i64, f32, i64, i64, i64, ptr,
+    ]  # fmt: skip
     lib.gleipnir_qsa_select.argtypes = [ptr] * 8 + [i64, ptr] + [i64] * 6 + [ptr]
     return lib
 

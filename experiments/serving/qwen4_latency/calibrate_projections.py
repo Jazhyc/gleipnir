@@ -4,7 +4,8 @@ DeltaNet input/output, attention QKV/O) as training calibrated the experts'
 observed ``max |x|`` per projection input, times 4 headroom rounded up to a
 power of two. Calibration prompts are the longest of the 96 synthetic agent
 trajectories (not an evaluation set). ``--shared`` calibrates the shared
-expert's FC2 input instead, for ``shared_fold.py``.
+expert's FC2 input instead, for ``shared_fold.py``; ``--experts`` every expert's
+output, for ``expert_fp8.py`` (needs the ``*_fold_shared`` patches applied).
 
     python -m experiments.serving.qwen4_latency.calibrate_projections \\
         --model /root/merged/nvfp4-lr5e-5-s2-fp4experts --output scales.json
@@ -60,12 +61,27 @@ def _collect(model):  # runs inside the engine
     }
 
 
+def _observe_experts(model):  # runs inside the engine, before the first call
+    from experiments.serving.qwen4_latency import expert_fp8
+
+    expert_fp8.observed = {}
+    expert_fp8.install()
+
+
+def _collect_experts(model):  # runs inside the engine
+    from experiments.serving.qwen4_latency import expert_fp8
+
+    found, expert_fp8.observed = expert_fp8.observed, None
+    return {name: float(peak) for name, peak in found.items()}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--prompts", type=int, default=8)
     parser.add_argument("--shared", action="store_true")
+    parser.add_argument("--experts", action="store_true")
     args = parser.parse_args()
     os.environ.setdefault("VLLM_ALLOW_INSECURE_SERIALIZATION", "1")
 
@@ -94,13 +110,17 @@ def main() -> None:
         engram_config={"cpu_offload": False},
     )
     targets, expected = (SHARED_TARGETS, 40) if args.shared else (TARGETS, 80)
-    hooked = llm.apply_model(partial(_install, targets=targets))[0]
+    if args.experts:
+        hooked = expected = 40
+        llm.apply_model(_observe_experts)
+    else:
+        hooked = llm.apply_model(partial(_install, targets=targets))[0]
     llm.generate(
         [{"prompt_token_ids": ids} for ids in prompts],
         SamplingParams(max_tokens=1, temperature=0.0),
         use_tqdm=False,
     )
-    observed = llm.apply_model(_collect)[0]
+    observed = llm.apply_model(_collect_experts if args.experts else _collect)[0]
     if len(observed) != hooked or hooked != expected or min(observed.values()) <= 0:
         raise RuntimeError(f"hooked {hooked} projections, observed {observed}")
     report = {
