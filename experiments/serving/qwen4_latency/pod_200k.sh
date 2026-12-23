@@ -119,8 +119,8 @@ for step in ${*:-check calibrate base hc fp4 select fold all}; do
     qsa_check) runtime -m $Q.check_qsa_direct || exit 1 ;;
     regular_qsa) regular regular_qsa "$QSA $META" graphs_32k_fine.json 1 ;;
     regular_qsa_bf16) regular regular_qsa_bf16 "$QSA_BF16 $META" graphs_32k_fine.json 1 ;;
-    # Everything together.
-    regular_round3) GLEIPNIR_HC_FUSE=1 GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular regular_round3 "$QSA $META" graphs_32k_fine.json 1 ;;
+    # Everything that was faster in the checks (not the fused kernel).
+    regular_round3) GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular regular_round3 "$QSA $META" graphs_32k_fine.json 1 ;;
     host_profile) EXTRA=$META host r2_host_profile --prefix-caching --cprofile ;;
     server_profile) SERVE="--only text --profile-server" regular r2_server_profile "$NEW $META" graphs_32k_fine.json 1 ;;
     # Prompts of 40K to 1M tokens, where the new kernels hand over to vLLM's.

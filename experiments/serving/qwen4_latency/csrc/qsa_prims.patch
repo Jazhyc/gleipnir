@@ -1031,7 +1031,71 @@
      w0: Int32,
 --- a/q_token_kv_block_sparse_metadata.cuh
 +++ b/q_token_kv_block_sparse_metadata.cuh
-@@ -2024,30 +2024,7 @@
+@@ -307,8 +307,9 @@
+ // their index order, so concurrently running routes stay close in the
+ // request (L2 reuse of their K/V). ``smem`` holds ``smem_ints`` ints the CTA
+ // no longer uses; with fewer than the tail mask needs, every route takes its
+-// longest-first slot. Slots within one tile bucket follow atomic arrival; the
+-// order is always a permutation of the routes.
++// longest-first slot. Gleipnir: warps take their slots in turn, so routes of one
++// tile bucket keep their index order. In arrival order, repeats would split
++// different routes between two CTAs and so round differently.
+ template <typename PositionType>
+ __device__ __forceinline__ void WriteLongestFirstRouteOrder(
+     const QTokenKvBlockSparseTouchedMetadataParams<PositionType>& params, int* smem,
+@@ -346,8 +347,10 @@
+   // Single-pass histogram + in-bin rank assignment when routes <= blockDim.x (zero 2nd atomic
+   // pass!)
+   int local_rank0 = 0;
++  const int turns = static_cast<int>(blockDim.x) >> 5;
+   if (routes <= static_cast<int>(blockDim.x)) {
+-    if (static_cast<int>(threadIdx.x) < routes) {
++    for (int turn = 0; turn < turns; ++turn, __syncthreads()) {
++      if (warp != turn || static_cast<int>(threadIdx.x) >= routes) continue;
+       const unsigned active = __activemask();
+       const unsigned match = __match_any_sync(active, cached_bin0);
+       const int leader = __ffs(match) - 1;
+@@ -401,20 +404,25 @@
+       }
+     }
+   } else {
+-    // Longest-first slots; coalesce per-bin atomics within each warp!
+-    for (int r = threadIdx.x; r < routes; r += blockDim.x) {
+-      const int b = (r == static_cast<int>(threadIdx.x)) ? cached_bin0 : bin(r);
+-      const unsigned active = __activemask();
+-      const unsigned match = __match_any_sync(active, b);
+-      const int leader = __ffs(match) - 1;
+-      int base_slot = 0;
+-      if (lane == leader) {
+-        base_slot = atomicAdd(bins + b, __popc(match));
+-      }
+-      const int slot = __shfl_sync(active, base_slot, leader) + __popc(match & ((1u << lane) - 1u));
+-      if (slot >= tail_start) {
+-        params.route_order[slot] = r;
+-        if (keep_index_order) atomicOr(tail_mask + (r >> 5), 1u << (r & 31));
++    // Longest-first slots, one warp at a time.
++    for (int chunk = 0; chunk < routes; chunk += blockDim.x) {
++      const int r = chunk + static_cast<int>(threadIdx.x);
++      const int b = r >= routes ? -1 : chunk == 0 ? cached_bin0 : bin(r);
++      for (int turn = 0; turn < turns; ++turn, __syncthreads()) {
++        if (warp != turn || r >= routes) continue;
++        const unsigned active = __activemask();
++        const unsigned match = __match_any_sync(active, b);
++        const int leader = __ffs(match) - 1;
++        int base_slot = 0;
++        if (lane == leader) {
++          base_slot = atomicAdd(bins + b, __popc(match));
++        }
++        const int slot =
++            __shfl_sync(active, base_slot, leader) + __popc(match & ((1u << lane) - 1u));
++        if (slot >= tail_start) {
++          params.route_order[slot] = r;
++          if (keep_index_order) atomicOr(tail_mask + (r >> 5), 1u << (r & 31));
++        }
+       }
+     }
+   }
+@@ -2024,30 +2032,7 @@
      }
    }
    switch (group_size) {
@@ -1063,7 +1127,7 @@
      case 16:
        if constexpr (QueryMajor) {
          return cudaErrorInvalidValue;
-@@ -2055,13 +2032,6 @@
+@@ -2055,13 +2040,6 @@
          return detail::LaunchQTokenKvBlockSparseWideMetadataTyped<PositionType, 16, PackedQuery>(
              params, stream);
        }
