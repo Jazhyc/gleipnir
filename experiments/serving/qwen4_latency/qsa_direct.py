@@ -16,7 +16,7 @@ of ``VARIANTS`` for E4M3 queries.
 from __future__ import annotations
 
 import os
-from functools import cache, lru_cache
+from functools import cache, lru_cache, wraps
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +44,17 @@ VARIANTS: dict[str, dict[str, Any]] = {
         "fp8_pv": True,
         "raw_stages": 6,
         "softmax_rescale_threshold_log2": 3.0,
+    },
+    # "round4" without the extra loads in flight, at two thresholds.
+    "lean": {
+        "packed_decode": True,
+        "fp8_pv": True,
+        "softmax_rescale_threshold_log2": 3.0,
+    },
+    "lean5": {
+        "packed_decode": True,
+        "fp8_pv": True,
+        "softmax_rescale_threshold_log2": 5.0,
     },
 }
 
@@ -184,6 +195,40 @@ def prepare_direct(metadata: Any) -> Any:
 
 def enabled() -> bool:
     return os.environ.get("GLEIPNIR_QSA_DIRECT", "1") != "0"
+
+
+class Late:
+    """Stands for the result of ``build()``, which runs on first use."""
+
+    def __init__(self, build: Any) -> None:
+        self._build, self._built = build, None
+
+    def __getattr__(self, name: str) -> Any:  # only for names not set above
+        if name.startswith("__"):
+            raise AttributeError(name)
+        if self._built is None:
+            import torch
+
+            # Its uploads recorded into a graph would repeat stale offsets.
+            if torch.cuda.is_current_stream_capturing():
+                raise RuntimeError("late attention metadata inside a graph capture")
+            self._built, self._build = self._build(), None
+        return getattr(self._built, name)
+
+
+def late_metadata(build: Any) -> Any:
+    """vLLM's builder of a batch's attention metadata, run for prefills when the
+    first attention layer reads it: the layers before it are launched by then.
+    Prefill graphs leave attention out, so it never runs inside a capture."""
+
+    @wraps(build)
+    def later(*args: Any, **kwargs: Any) -> Any:
+        is_prefill = kwargs["is_prefill"] if "is_prefill" in kwargs else args[9]
+        if not is_prefill:  # decode graphs capture attention
+            return build(*args, **kwargs)
+        return Late(lambda: build(*args, **kwargs))
+
+    return later
 
 
 _TOLD: set[str] = set()

@@ -380,6 +380,21 @@ PATCHES["qsa_direct"] = {
     ],
 }
 
+# The same, with the batch's attention metadata built when first read.
+PATCHES["qsa_direct_late"] = {
+    **PATCHES["qsa_direct"],
+    "edits": [
+        *PATCHES["qsa_direct"]["edits"],
+        (
+            "def build_qsa_nvfp4_primts_metadata(\n",
+            "from experiments.serving.qwen4_latency.qsa_direct import late_metadata  # noqa: E402\n"  # noqa: E501
+            "\n\n"
+            "@late_metadata\n"
+            "def build_qsa_nvfp4_primts_metadata(\n",
+        ),
+    ],
+}
+
 # Prepare hands on the gate as a view of QKV instead of copying it; only
 # qsa_direct reads such a view without a copy.
 _QSA_GATE_VIEW = [
@@ -700,6 +715,154 @@ PATCHES["defer_residual"] = {
             "            attn_hc._gleipnir_defer = trim_rows is None\n"
             "            hidden_states, block_input, injection = attn_hc.combine_and_mix(\n",  # noqa: E501
         ),
+    ],
+}
+
+
+# The request path of one request at a time, and its preparation (README, "Round
+# 4"). None changes a kernel's input, so scores must be bit-identical.
+_CORE = "bc64bb46d392b0769e6fcf98ee604f9b71d0bd2f6825281b3a1c316cb1a1eb7e"
+_IO = "from experiments.serving.qwen4_latency.engine_io import "
+PATCHES["engine_direct_io"] = {
+    "file": "v1/engine/core.py",
+    "stock_sha256": _CORE,
+    "edits": [
+        (
+            "        self.output_queue = queue.Queue[tuple[int, EngineCoreOutputs] | bytes]()\n",  # noqa: E501
+            f"        {_IO}InputHandoff, OutputQueue\n"
+            "\n"
+            "        self.output_queue = OutputQueue()\n"
+            "        self.input_handoff = InputHandoff()\n",
+        ),
+        (
+            "                    req = self.input_queue.get(block=block)\n",
+            "                    req = self.input_handoff.get(self.input_queue, block)\n",  # noqa: E501
+        ),
+        (  # The loop bodies become functions either thread can call.
+            "            while True:\n"
+            "                for input_socket, _ in poller.poll():\n",
+            "            def receive(ready):\n"
+            "                for input_socket, _ in ready:\n",
+        ),
+        (
+            "                    # Push to input queue for core busy loop.\n"
+            "                    self.input_queue.put_nowait((request_type, request))\n",  # noqa: E501
+            "                    # Push to input queue for core busy loop.\n"
+            "                    self.input_queue.put_nowait((request_type, request))\n"  # noqa: E501
+            "\n"
+            "            self.input_handoff.serve(poller, receive)\n",
+        ),
+        (
+            "            while True:\n"
+            "                output = self.output_queue.get()\n",
+            "            def send(items):\n              for output in items:\n",
+        ),
+        (
+            "                elif len(reuse_buffers) < max_reuse_bufs:\n"
+            "                    # Limit the number of buffers to reuse.\n"
+            "                    reuse_buffers.append(buffer)\n",
+            "                elif len(reuse_buffers) < max_reuse_bufs:\n"
+            "                    # Limit the number of buffers to reuse.\n"
+            "                    reuse_buffers.append(buffer)\n"
+            "\n"
+            "            self.output_queue.serve(send, EngineCoreProc.ENGINE_CORE_DEAD)\n",  # noqa: E501
+        ),
+    ],
+}
+# Poll for the answer's copy instead of sleeping until the GPU's interrupt.
+PATCHES["output_event_spin"] = {
+    "file": "v1/worker/gpu/async_utils.py",
+    "stock_sha256": "19d993f393b3c5f54d89484889116d457711f52a769ae3367609932b710fba44",
+    "edits": [
+        (
+            "        # Blocking (sleep) event to avoid busy-polling the accelerator driver lock.\n"  # noqa: E501
+            "        self.copy_event = torch.Event(blocking=True)\n"
+            "        self._has_fault: torch.Tensor | None = None\n",
+            "        self.copy_event = torch.Event(blocking=False)\n"
+            "        self._has_fault: torch.Tensor | None = None\n",
+        )
+    ],
+}
+# Hash a block's tokens as int32 bytes: the same cache keys up to renaming,
+# without a Python integer per token.
+PATCHES["hash_packed_tokens"] = {
+    "file": "v1/core/kv_cache_utils.py",
+    "stock_sha256": "ffac984988ac0d2d250d4536c01bf4344c193130ad702ff2c0f34fde4907a88d",
+    "edits": [
+        (
+            "    curr_block_token_ids_tuple = tuple(curr_block_token_ids)\n"
+            "    return BlockHash(\n"
+            "        hash_function((parent_block_hash, curr_block_token_ids_tuple, extra_keys))\n"  # noqa: E501
+            "    )\n",
+            "    from array import array\n"
+            "\n"
+            "    packed = curr_block_token_ids\n"
+            "    if not (isinstance(packed, array) and packed.typecode == 'i'):\n"
+            "        packed = array('i', packed)\n"
+            "    return BlockHash(\n"
+            "        hash_function((parent_block_hash, packed.tobytes(), extra_keys))\n"  # noqa: E501
+            "    )\n",
+        )
+    ],
+}
+# Upload a new request's sampling settings after the forward is launched.
+PATCHES["late_sampler_writes"] = {
+    "file": "v1/worker/gpu/model_runner.py",
+    "stock_sha256": "25ff673eff36c8fb7cf6cebd25a28596cf408b6db9c18fc461299bfb595f0bb2",
+    "edits": [
+        (
+            "            self.model_state.apply_staged_writes()\n"
+            "            if self.sampler is not None:\n"
+            "                self.sampler.apply_staged_writes()\n",
+            "            self.model_state.apply_staged_writes()\n"
+            "            self.sampler_writes_staged = self.sampler is not None\n",
+        ),
+        (
+            "        sampler_output, num_sampled, num_rejected = self.sample(\n",
+            "        if getattr(self, 'sampler_writes_staged', False):\n"
+            "            self.sampler_writes_staged = False\n"
+            "            self.sampler.apply_staged_writes()\n"
+            "        sampler_output, num_sampled, num_rejected = self.sample(\n",
+        ),
+    ],
+}
+
+# Check and pack a prompt's token ids once, not with a Python loop for each.
+PATCHES["pack_ids_once_check"] = {
+    "file": "renderers/base.py",
+    "stock_sha256": "46c234105f038749dbf979a6df42ff5d08da40c08ea7820f110a38951321e7e3",
+    "edits": [
+        (
+            "        max_input_id = max(token_ids)\n"
+            "        min_input_id = min(token_ids)\n",
+            f"        {_IO}id_range\n"
+            "\n"
+            "        max_input_id, min_input_id = id_range(token_ids)\n",
+        )
+    ],
+}
+PATCHES["pack_ids_once_send"] = {
+    "file": "v1/engine/core_client.py",
+    "stock_sha256": "2371606978022ff93852d38c525eb040c077fb527aebb2bb3e240d8904a7ec31",
+    "edits": [
+        (
+            '    packed = np.frombuffer(array("i", request.prompt_token_ids), dtype=np.int32)\n',  # noqa: E501
+            f"    {_IO}pack_ids\n\n    packed = pack_ids(request.prompt_token_ids)\n",
+        )
+    ],
+}
+# Shorter Triton launches in the engine's process (triton_launch.py).
+PATCHES["triton_short_launch"] = {
+    "file": "v1/worker/gpu_worker.py",
+    "stock_sha256": "e0599b36caba10e4cac077af1b02b2609f62cc9535fbb9d6d9912a705643ff15",
+    "edits": [
+        (
+            "logger = init_logger(__name__)\n",
+            "logger = init_logger(__name__)\n"
+            "from experiments.serving.qwen4_latency.triton_launch import install  # noqa: E402\n"  # noqa: E501
+            "\n"
+            "install()\n",
+        )
     ],
 }
 

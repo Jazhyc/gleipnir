@@ -98,6 +98,7 @@ async def send(client, ids: list[int] | str, salt: str, allowed: list[int]) -> d
     return {
         "tokens": body["usage"]["prompt_tokens"],
         "cached": details.get("cached_tokens") or 0,
+        "start": before,  # CLOCK_MONOTONIC, as the server's stamps
         "seconds": elapsed,
         "score": score(body),
     }

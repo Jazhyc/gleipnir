@@ -8,6 +8,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from experiments.serving.qwen4_latency import (  # noqa: E402
+    engine_io,
     expert_fp8,
     hc_fp8,
     qsa_direct,
@@ -272,3 +273,34 @@ def test_direct_attention_scratch_is_never_made_during_capture(monkeypatch):
         qsa_direct.scratch(torch.device("cpu"))
     monkeypatch.setenv("GLEIPNIR_QSA_DIRECT", "0")
     assert not qsa_direct.prefill_direct(*[None] * 13)
+
+
+def test_late_attention_metadata_is_built_once_and_only_for_prefills(monkeypatch):
+    built = []
+
+    @qsa_direct.late_metadata
+    def build(*args, workspace_buffer=None):
+        built.append(args)
+        return SimpleNamespace(group=16, args=args)
+
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    prefill = build(*range(9), True, 8, 8)
+    assert not built
+    assert (prefill.group, prefill.args[0]) == (16, 0) and len(built) == 1
+    assert build(*range(9), False, 8, 8).group == 16 and len(built) == 2
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    with pytest.raises(RuntimeError, match="graph capture"):
+        _ = build(*range(9), True, 8, 8).group
+
+
+def test_ids_are_packed_once_and_checked_as_before():
+    ids = [5, 0, 151_000]
+    packed = engine_io.pack_ids(ids)
+    assert packed.tolist() == ids and engine_io.pack_ids(ids) is packed
+    assert engine_io.pack_ids(list(ids)) is not packed  # another prompt
+    ids = [7]
+    engine_io.pack_ids(ids)
+    ids.append(-3)
+    assert engine_io.id_range(ids) == (7, -3)  # grown since
+    assert engine_io.id_range([1, 2**40]) == (2**40, 1)
+    assert engine_io.id_range((4, 9)) == (9, 4)

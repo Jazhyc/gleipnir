@@ -1213,6 +1213,21 @@
  #include <limits>
  #include <numeric>
  
+@@ -26,10 +26,10 @@
+ 
+ namespace {
+ 
+-using flashinfer::attention::prims_ts::kQTokenKvBlockSparseMaxBlockTopK;
+-using flashinfer::attention::prims_ts::kQTokenKvBlockSparseMembershipsPerWord;
+-using flashinfer::attention::prims_ts::LaunchQTokenKvBlockSparseTouchedMetadata;
+-using flashinfer::attention::prims_ts::QTokenKvBlockSparseTouchedMetadataParams;
++using flashinfer::attention::gleipnir_prims_ts::kQTokenKvBlockSparseMaxBlockTopK;
++using flashinfer::attention::gleipnir_prims_ts::kQTokenKvBlockSparseMembershipsPerWord;
++using flashinfer::attention::gleipnir_prims_ts::LaunchQTokenKvBlockSparseTouchedMetadata;
++using flashinfer::attention::gleipnir_prims_ts::QTokenKvBlockSparseTouchedMetadataParams;
+ 
+ struct QTokenKvBlockSparseMetadataGeometry {
+   int32_t rows;
 @@ -340,10 +340,12 @@
        q_token_kv_block_sparse_page_indices, q_token_kv_block_sparse_page_memberships, seq_lens,
        group_size, storage_page_size, sparse_block_size, max_seq_len_kv, fixed_query_len);
@@ -1249,7 +1264,12 @@
  void PrimsTSQTokenKvBlockSparseMetadataRunPacked(
      TensorView block_indices, TensorView block_table, Optional<TensorView> token_to_request,
      TensorView query_positions, TensorView qo_indptr,
-@@ -436,33 +426,3 @@
+@@ -432,37 +422,7 @@
+       << "sparse_block_size must be 4, 8, 16, 32, 64, or 128";
+   const auto bound =
+       static_cast<int32_t>((max_seq_len_kv + sparse_block_size - 1) / sparse_block_size);
+-  using flashinfer::attention::prims_ts::detail::QTokenKvBlockSparseWideMetadataMinSmemBytes;
++  using flashinfer::attention::gleipnir_prims_ts::detail::QTokenKvBlockSparseWideMetadataMinSmemBytes;
    return group_size == 16 ? QTokenKvBlockSparseWideMetadataMinSmemBytes<16>(bound)
                            : QTokenKvBlockSparseWideMetadataMinSmemBytes<32>(bound);
  }
@@ -1659,7 +1679,18 @@
              Float32,
 --- a/q_token_kv_block_sparse_metadata.cuh
 +++ b/q_token_kv_block_sparse_metadata.cuh
-@@ -307,8 +307,9 @@
+@@ -30,7 +30,9 @@
+ 
+ namespace flashinfer {
+ namespace attention {
+-namespace prims_ts {
++// Gleipnir: vLLM loads its own build of this header; sharing the name would
++// share the launch state too, and the second kernel would go without its setup.
++namespace gleipnir_prims_ts {
+ 
+ constexpr int kQTokenKvBlockSparseMaxBlockTopK = 512;
+ constexpr int kQTokenKvBlockSparseMembershipsPerWord = 4;
+@@ -307,8 +309,9 @@
  // their index order, so concurrently running routes stay close in the
  // request (L2 reuse of their K/V). ``smem`` holds ``smem_ints`` ints the CTA
  // no longer uses; with fewer than the tail mask needs, every route takes its
@@ -1671,7 +1702,7 @@
  template <typename PositionType>
  __device__ __forceinline__ void WriteLongestFirstRouteOrder(
      const QTokenKvBlockSparseTouchedMetadataParams<PositionType>& params, int* smem,
-@@ -346,8 +347,10 @@
+@@ -346,8 +349,10 @@
    // Single-pass histogram + in-bin rank assignment when routes <= blockDim.x (zero 2nd atomic
    // pass!)
    int local_rank0 = 0;
@@ -1683,7 +1714,7 @@
        const unsigned active = __activemask();
        const unsigned match = __match_any_sync(active, cached_bin0);
        const int leader = __ffs(match) - 1;
-@@ -401,20 +404,25 @@
+@@ -401,20 +406,25 @@
        }
      }
    } else {
@@ -1723,7 +1754,7 @@
        }
      }
    }
-@@ -2024,30 +2032,7 @@
+@@ -2024,30 +2034,7 @@
      }
    }
    switch (group_size) {
@@ -1755,7 +1786,7 @@
      case 16:
        if constexpr (QueryMajor) {
          return cudaErrorInvalidValue;
-@@ -2055,13 +2040,6 @@
+@@ -2055,19 +2042,12 @@
          return detail::LaunchQTokenKvBlockSparseWideMetadataTyped<PositionType, 16, PackedQuery>(
              params, stream);
        }
@@ -1769,3 +1800,10 @@
      default:
        return cudaErrorInvalidValue;
    }
+ }
+ 
+-}  // namespace prims_ts
++}  // namespace gleipnir_prims_ts
+ }  // namespace attention
+ }  // namespace flashinfer
+ 

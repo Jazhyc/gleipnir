@@ -29,11 +29,14 @@ QSA_BF16=${DEFER/qsa_nvfp4_g16 qsa_fp8_query/qsa_direct qsa_gate_view}
 EXPERTS=$PWD/$R/r2_expert_ranges.json
 # CPU work prefix caching adds per prompt; no kernel or score may change.
 META="share_checkpoint_metadata lazy_conv_tables lazy_conv_tables_fallback"
+# CPU work and thread handoffs of one request at a time; exact as well.
+PATHWAY=${PATHWAY-engine_direct_io output_event_spin hash_packed_tokens late_sampler_writes}
+PATHWAY2=${PATHWAY2-pack_ids_once_check pack_ids_once_send triton_short_launch}
 [ -f $E/csrc/libgleipnir_qwen4.so ] && [ -f $E/csrc/qsa_prims/__init__.py ] ||
   { echo "run csrc/build.sh and csrc/build_qsa_prims.sh first"; exit 1; }
 
 runtime() {
-  env PYTHONPATH=$PWD/src:$PWD PATH=$RT/bin:/usr/local/cuda/bin:/usr/bin:/bin \
+  env PYTHONPATH=${EXTRA_PATH:-}$PWD/src:$PWD PATH=$RT/bin:/usr/local/cuda/bin:/usr/bin:/bin \
     CUDA_HOME=/usr/local/cuda VLLM_CACHE_ROOT=$C/vllm TRITON_CACHE_DIR=$C/triton \
     TORCHINDUCTOR_CACHE_DIR=$C/inductor FLASHINFER_WORKSPACE_BASE=$C/flashinfer \
     VLLM_WORKER_MULTIPROC_METHOD=spawn HF_HOME=/root/hf-qwen4 HF_HUB_OFFLINE=1 \
@@ -56,10 +59,15 @@ trial() { # name, patches, FP4 hand-over, rows to trace
 regular() { # name, patches, graph sizes, FP4 hand-over
   [ -f $R/$1/report.json ] && { echo "$1 already done"; return; }
   runtime -m $Q.patches revert > $L/$1.patches; runtime -m $Q.patches apply $2 >> $L/$1.patches
+  local stamps=
+  [ -z "${STAMPS:-}" ] || { stamps=/root/stamps/$1; mkdir -p /root/stamps; rm -f $stamps.*
+    runtime -m $Q.request_timeline plugin /root/stamps/plugin; }
+  GLEIPNIR_STAMPS=$stamps EXTRA_PATH=${stamps:+/root/stamps/plugin:} \
   GLEIPNIR_HC_FP4=$4 GLEIPNIR_GIGATOKEN_JSON=$C/gigatoken/qwen4-tokenizer.json TOKENIZERS_PARALLELISM=false \
     OMP_NUM_THREADS=4 VLLM_ENGINE_READY_TIMEOUT_S=3600 runtime -m $Q.regular_serving --output $R/$1 --model-dir $MODEL \
     --compilation-config "$(cat $E/$3)" ${SERVE:-} > $L/$1.log 2>&1 || echo "$1 FAILED"
   runtime -m $Q.patches revert >> $L/$1.patches; tail -45 $L/$1.log
+  [ -z "$stamps" ] || runtime -m $Q.request_timeline report $R/$1/report.json $stamps | tee $R/$1/timeline.txt
 }
 
 trace() { # name, patches; kernel traces of six prompts, no server
@@ -140,8 +148,24 @@ for step in ${*:-check calibrate base hc fp4 select fold all}; do
     # selections, then on the server with E4M3 expert outputs, each against
     # regular_expert8; expert8_repeat gives today's time and its cached pass.
     qsa_time) runtime -m $Q.check_qsa_direct --selections $R/r3_selections | tee $L/qsa_time.jsonl ;;
-    expert8_repeat) GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular r4_expert8 "$DEFER $META" graphs_32k_fine.json 1 ;;
+    expert8_repeat) GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular r4_expert8${REP:-} "$DEFER $META" graphs_32k_fine.json 1 ;;
     kernel_*) GLEIPNIR_QSA_KERNEL=${step#kernel_} GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 \
+      regular r4_$step${REP:-} "$QSA $META" graphs_32k_fine.json 1 ;;  # REP=_b repeats an arm
+    # The same kernel, its metadata built after the first layers are launched
+    # (exact; compare with kernel_* of the same name).
+    late_*) GLEIPNIR_QSA_KERNEL=${step#late_} GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 \
+      regular r4_$step${REP:-} "${QSA/qsa_direct /qsa_direct_late } $META" graphs_32k_fine.json 1 ;;
+    # The same kernel with a shorter request path and cheaper preparation
+    # ($PATHWAY; exact). STAMPS=1 also records request_timeline.py's points.
+    path_*) GLEIPNIR_QSA_KERNEL=${step#path_} GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 \
+      regular r4_$step${REP:-} "${QSA/qsa_direct /qsa_direct_late } $META $PATHWAY" graphs_32k_fine.json 1 ;;
+    launch_check) runtime -m $Q.triton_launch || exit 1 ;;
+    # path_* with token ids packed once and shorter Triton launches.
+    path2_*) GLEIPNIR_QSA_KERNEL=${step#path2_} GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 \
+      regular r4_$step${REP:-} "${QSA/qsa_direct /qsa_direct_late } $META $PATHWAY $PATHWAY2" graphs_32k_fine.json 1 ;;
+    # 40K to 1M tokens, vLLM's attention against one of the variants.
+    long_expert8) SERVE=--long GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular r4_long_expert8 "$DEFER $META" graphs_32k_fine.json 1 ;;
+    long_kernel_*) SERVE=--long GLEIPNIR_QSA_KERNEL=${step#long_kernel_} GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 \
       regular r4_$step "$QSA $META" graphs_32k_fine.json 1 ;;
     trace_round4) GLEIPNIR_QSA_KERNEL=round4 GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 trace r4_trace "$QSA" ;;
     # Everything that was faster in the checks (not the fused kernel).
