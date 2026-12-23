@@ -975,3 +975,39 @@ attention 17%, projections 15%.
 
 **Result:** 183–186K tokens/s for text prompts, one at a time, against 180–182K
 for round 3's stack on this host. The target needs 5.97 s, about 0.5 s less.
+
+### What limits the hyper-connection kernels (2026-12-23)
+
+From `r4_trace` and copies of the up + gate mix kernel with one part removed,
+each launched alone at full clock (medians of 30, spread under 3 µs).
+
+| Kernel, 28.7K tokens | Time | Memory traffic |
+|---|---|---|
+| Combine + norm, both blocks | 230 µs | 6.2 TB/s |
+| Defer + norm | 147 µs | 5.6 TB/s |
+| Down | 65 µs | 7.5 TB/s |
+| Up + gate mix, for the NVFP4 projections | 128 µs | 3.1 TB/s |
+| Up + gate mix, for the MoE | 150 µs | 2.7 TB/s |
+
+Combine and down are near what memory allows (a plain copy ran at 6.2 to 6.9).
+Only the up kernel, about a third of the step, has room:
+
+| Up kernel, µs at 28.7K (12.3K) tokens | For projections | For the MoE |
+|---|---|---|
+| As it is | 130 (66) | 151 (76) |
+| Without the NVFP4 stores | 124 (63) | 118 (61) |
+| Without the sigmoid | 119 (58) | 140 (69) |
+| Without the multiply | 123 (62) | 149 (73) |
+| Without the sigmoid and the NVFP4 stores | 95 (49) | 94 (49) |
+
+- **NVFP4 stores.** Each thread writes 8 bytes of values and 1 byte of scale by
+  itself. Staging them in shared memory and storing whole blocks would keep the
+  bytes: about 0.06 s over the 96 prompts at most.
+- **Sigmoid.** Removing it too brings the ceiling to about 0.15 s; a real kernel
+  still has to compute it, so less is reachable.
+- **Writing the residual less often than every second sublayer** saves nothing:
+  the extra block reads cancel the skipped writes (about 38 KB per token per
+  sublayer either way).
+- **Power.** Launched back to back, this kernel hits the 1,100 W cap and drops
+  from 2,032 to about 1,300 MHz, so isolated timings need gaps between launches.
+  On the server the clock averages 1,990 MHz (`r4_path2_lean_clocks`): 2% at most.
