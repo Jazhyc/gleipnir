@@ -47,16 +47,19 @@ static cudaError_t Launch(cudaStream_t stream, dim3 grid, int threads, int smem,
 
 }  // namespace gleipnir
 
-// q [T, 4, 128] and k [pages, 64, 1, 128] E4M3; pages [B, max_pages], cu
-// [B + 1] row offsets from 0, pos and visible [T] absolute; packed [T, 2052]
+// q [T, 4, 128] E4M3; k: cache pages of page_rows contiguous 128-byte E4M3 rows,
+// page_bytes apart; pages [B, table_cols]; max_pages counts 64-row tiles, not
+// cache pages; cu [B + 1] row offsets from 0, pos and visible [T] absolute; packed [T, 2052]
 // and ws are scratch; out [T, 512]. 0 on success, a cudaError_t, or -1 for
 // arguments it does not take.
 extern "C" int gleipnir_qsa_select(const void* q, const void* k, const void* pages,
                                    const void* cu, const void* pos, const void* visible,
                                    void* packed, void* ws, int64_t ws_bytes, void* out, int64_t T,
-                                   int64_t B, int64_t max_pages, void* stream_ptr) {
+                                   int64_t B, int64_t max_pages, int64_t page_rows,
+                                   int64_t page_bytes, int64_t table_cols, void* stream_ptr) {
   const cudaStream_t stream = static_cast<cudaStream_t>(stream_ptr);
   if (T <= 0 || B <= 0 || max_pages <= 0 || T > (1 << 22) || max_pages > (1 << 16)) return -1;
+  if (page_rows <= 0 || page_bytes < page_rows * IDIM || table_cols <= 0) return -1;
   const auto* cu_ = static_cast<const int*>(cu);
   const auto* pos_ = static_cast<const int*>(pos);
   const auto* vis_ = static_cast<const int*>(visible);
@@ -87,7 +90,8 @@ extern "C" int gleipnir_qsa_select(const void* q, const void* k, const void* pag
                              static_cast<const uint8_t*>(k), static_cast<const int*>(pages), cu_,
                              vis_, static_cast<float*>(ws), static_cast<int>(T),
                              static_cast<int>(B), static_cast<int>(max_pages), S, per_cta, row0,
-                             row1);
+                             row1, static_cast<int>(page_rows), static_cast<long>(page_bytes),
+                             static_cast<int>(table_cols));
       if (err != cudaSuccess) return err;
       err = gleipnir::Launch(stream, dim3(row1 - row0), SEL_THREADS, 0, true, select,
                              static_cast<const uint32_t*>(ws), pos_, vis_, cu_, packed_,

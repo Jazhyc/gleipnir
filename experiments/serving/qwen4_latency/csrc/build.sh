@@ -21,10 +21,43 @@ for old, new in (
     ("const int nblk = min(max(0, (cu[r + 1] - cu[r]) / CRATIO), MAXCP * CPAGE);",
      "const int nblk = MAXCP * CPAGE;"),
     ("req_nblk = min(max((c1 - c0) / CRATIO, 0), max_nblk);", "req_nblk = max_nblk;"),
+    # vLLM's cache pages hold any number of rows (528 here) at any stride, not
+    # FlashInfer's 64: a 64-row tile reads from up to two pages, split at a row.
+    ("""      const int pg =
+          (nstart + tid * N_TILE < vmax)
+              ? cpage[((COMPACT_B1_MAXCP64 || SINGLE_REQ) ? 0 : r * MAXCP) + (nstart >> 6) + tid]
+              : 0;
+      s_kptr[tid] = (uint64_t)(ckc + (size_t)pg * (CPAGE * IDIM));
+""", """      const int krow = nstart + tid * N_TILE;
+      const int* rpage = cpage + ((COMPACT_B1_MAXCP64 || SINGLE_REQ) ? 0 : r * tcols);
+      const int pslot = krow / prows, poff = krow % prows, psplit = prows - poff;
+      const bool live = krow < vmax, both = live && krow + psplit < vmax;
+      s_kptr[tid] = (uint64_t)(live ? ckc + rpage[pslot] * pbytes + poff * IDIM : ckc);
+      s_kptr[8 + tid] =
+          (uint64_t)(both && psplit < N_TILE ? ckc + rpage[pslot + 1] * pbytes - psplit * IDIM : ckc);
+      s_kptr[16 + tid] = live ? psplit : N_TILE;
+"""),
+    *(
+        (f"const uint8_t* kb = (const uint8_t*)s_kptr[{i}];",
+         f"const uint8_t *kb0 = (const uint8_t*)s_kptr[{i}], *kb1 = (const uint8_t*)s_kptr[8 + {i}];\n"
+         f"      const int ksplit = (int)s_kptr[16 + {i}];")
+        for i in ("0", "1", "ahead")
+    ),
 ):
     if source.count(old) != 1:
         raise SystemExit(f"device.cuh changed: {old}")
     source = source.replace(old, new)
+# The score kernel comes first in the file; its _w0 twin is not used.
+head, tail = source.split("    score_kernel_w0(", 1)
+for old, new, count in (
+    ("long S, int ntiles_per_cta, int row0, int row1)",
+     "long S, int ntiles_per_cta, int row0, int row1, int prows, long pbytes, int tcols)", 1),
+    ("kb + n * IDIM + c * 16", "(n < ksplit ? kb0 : kb1) + n * IDIM + c * 16", 3),
+):
+    if head.count(old) != count:
+        raise SystemExit(f"device.cuh changed: {old} x{head.count(old)}")
+    head = head.replace(old, new)
+source = head + "    score_kernel_w0(" + tail
 open(sys.argv[2], "w").write(source)
 PY
 if [ -z "${NVCC:-}" ]; then

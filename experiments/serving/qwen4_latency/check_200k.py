@@ -152,6 +152,7 @@ def select() -> None:
     row counts per request are multiples of 1,024 where the reference needs it."""
     from vllm.models.qwen4_exp.nvidia.ops.qsa_indexer import qsa_select_paged_prefill
 
+    # vLLM's cache here: 528 rows per page, other layers' pages in between.
     cases = [(f"full_{n}", [(0, n)], 0, n) for n in LENGTHS]
     cases += [
         ("cached_prefix", [(20000, 3072)], 0, 32768),
@@ -165,12 +166,15 @@ def select() -> None:
         tokens = sum(n for _, n in requests) + pad
         fp8 = torch.float8_e4m3fn
         q = (torch.randn(tokens, 4, 128, device=CUDA, generator=g)).to(fp8)
-        pages = 128
+        page_rows, pages, apart = 528, 16, 3
         count = len(requests) + empty
-        keys = torch.randn(256 + 1, 64, 1, 128, device=CUDA, generator=g).to(fp8)
+        store = torch.randn(
+            (64 + 1) * apart, page_rows, 1, 128, device=CUDA, generator=g
+        ).to(fp8)
+        keys = store[1::apart]
         table = torch.zeros(count, pages, dtype=torch.int32, device=CUDA)
         for r in range(len(requests)):
-            table[r] = torch.randperm(256, device=CUDA, generator=g)[:pages] + 1
+            table[r] = torch.randperm(64, device=CUDA, generator=g)[:pages] + 1
         starts, pos, owner = [0], [], []
         for r, (first, n) in enumerate(requests):
             pos.append(torch.arange(first, first + n, device=CUDA))

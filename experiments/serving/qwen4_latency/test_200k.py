@@ -48,10 +48,10 @@ def test_nvfp4_copy_goes_only_to_the_learned_consumer(monkeypatch) -> None:
 
 
 def test_block_table_columns_cover_the_longest_prompt() -> None:
-    assert qsa_select.pages_needed(1, 128, 4) == 1
-    assert qsa_select.pages_needed(256, 128, 4) == 1
-    assert qsa_select.pages_needed(257, 128, 4) == 2
-    assert qsa_select.pages_needed(10**6, 128, 4) == 128
+    assert qsa_select.tiles_needed(1, 8448, 4) == 1
+    assert qsa_select.tiles_needed(256, 8448, 4) == 1
+    assert qsa_select.tiles_needed(257, 8448, 4) == 2
+    assert qsa_select.tiles_needed(10**6, 8448, 4) == 132
 
 
 def test_scale_headroom_is_a_power_of_two_that_fits() -> None:

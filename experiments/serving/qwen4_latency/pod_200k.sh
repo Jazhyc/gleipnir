@@ -28,11 +28,17 @@ runtime() {
     VLLM_WORKER_MULTIPROC_METHOD=spawn HF_HOME=/root/hf-qwen4 HF_HUB_OFFLINE=1 \
     GLEIPNIR_CANONICAL_TOPK=stock GLEIPNIR_CANONICAL_SETTLE=split $RT/bin/python "$@"
 }
+# Scores to compare with: today's adopted stack once it has run, else the recorded one.
+BASE_SCORES=$R/graphs_16k_v2/profile/scores.json
+[ -f $R/r2_base/trial.json ] && BASE_SCORES=$R/r2_base/profile/scores.json
+# Keep the server and engine on the GPU's CPU socket: vLLM's own NUMA binding is
+# unavailable in Runpod containers.
+PIN=${PIN-$(cat /sys/bus/pci/devices/$(nvidia-smi --query-gpu=pci.bus_id --format=csv,noheader | head -1 | tr A-F a-f | sed 's/^0000//')/local_cpulist)}
 trial() { # name, patches, FP4 hand-over, rows to trace
   [ -f $R/$1/trial.json ] && { echo "$1 already done"; return; }
   # trial.sh writes trial.json through tee, so check that it is complete.
-  TRIAL=$1 PATCHES=$2 GLEIPNIR_HC_FP4=$3 SUBSET=$4 BASE=${5:-$R/r2_base/profile/scores.json} \
-    bash $E/trial.sh > $L/$1.log 2>&1 || { rm -f $R/$1/trial.json; echo "$1 FAILED"; tail -20 $L/$1.log; return 1; }
+  TRIAL=$1 PATCHES=$2 GLEIPNIR_HC_FP4=$3 SUBSET=$4 BASE=${5:-$BASE_SCORES} \
+    ${PIN:+taskset -c $PIN} bash $E/trial.sh > $L/$1.log 2>&1 || { rm -f $R/$1/trial.json; echo "$1 FAILED"; tail -20 $L/$1.log; return 1; }
   echo "$1 $(cat $R/$1/trial.json)"
 }
 
@@ -53,6 +59,8 @@ for step in ${*:-check calibrate base hc fp4 select fold all}; do
     select) trial r2_select "$ADOPTED qsa_fused_select" 0 4 ;;
     fold) trial r2_fold "$FOLD" 0 4 ;;
     all) trial r2_all "$FOLD hc_fp8 nvfp4_from_mix qsa_fused_select" 1 24 ;;
+    # The same with prefill graphs to 32K: eager prompts wait on kernel launches.
+    all32) COMPILATION=$(cat $E/graphs_32k_fine.json) trial ${NAME:-r2_all_g32} "$FOLD hc_fp8 nvfp4_from_mix qsa_fused_select" 1 6 ;;
     *) echo "unknown step $step"; exit 2 ;;
   esac
 done
