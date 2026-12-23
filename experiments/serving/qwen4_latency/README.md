@@ -527,3 +527,61 @@ Each row adds to the adopted rows above it.
   at 83% of BF16 peak, the hyper-connection norm near HBM bandwidth), apart
   from the sparse-attention kernel (about 24% of BF16 peak at 11K tokens) and
   the NVFP4 expert GEMMs.
+
+## Round 2: toward 200K tokens/s (kernels written 2026-12-23, not yet run on a GPU)
+
+**Target (user).** 200K prompt tokens/s one request at a time: the 96
+trajectories in 5.97 s, from 7.03 s with text requests. The kernels were
+written, compiled and reviewed without a GPU so that Pod time goes to
+measuring. **No kernel below has executed yet**; every saving is an estimate
+from the recorded profile (6.56 s of busy GPU time over the 96 prompts).
+
+| Arm | What changes | GPU time it touches | Expected saving |
+|---|---|---:|---:|
+| `r2_hc_fp8` | Hyper-connections keep their normalized streams in E4M3: a Triton combine and two CUDA kernels ([`hc_fp8.py`](hc_fp8.py), [`csrc/hc_fp8.cu`](csrc/hc_fp8.cu)), from 1,024 tokens | 1.58 s | 0.30 s |
+| `r2_hc_fp8_fp4` | The up + mix kernel also writes its output in NVFP4, which the next GEMM otherwise quantizes itself | 0.16 s | 0.13 s |
+| `r2_select` | Scores, top 512 and tie order of block selection in one kernel ([`csrc/qsa_select.cu`](csrc/qsa_select.cu)) | 0.25 s | 0.15 s |
+| `r2_fold` | The shared expert, BF16 today, becomes an NVFP4 expert of the routed kernel ([`shared_fold.py`](shared_fold.py)) | 0.32 s | 0.20 s |
+| `r2_all` | Everything | | 0.78 s: 6.25 s, 191K tokens/s |
+
+So these alone are expected to fall short of 200K. The remaining 0.28 s would
+have to come from the cuDNN Gated DeltaNet prefill (`gdn_cudnn`, about 0.14 s;
+the user kept FlashInfer because prefix caching needs its state checkpoints)
+and the host's 2 ms per request.
+
+- **Hypothesis.** The hyper-connection kernels are bound by memory bandwidth,
+  so halving the streams' bytes shortens them; the other arms remove passes.
+- **Accepted when** repeats are equal and the 96 scores stay close to
+  `r2_base` (look closer above 0.3 or at several flips). `r2_hc_fp8_fp4` and
+  `r2_select` do the same arithmetic as what they replace, so they should
+  match their base bitwise; a difference there is a bug, not noise.
+- **Stop** an arm that fails [`check_200k.py`](check_200k.py), or that saves
+  under 0.05 s offline.
+- **What moves scores.** E4M3 streams and down weights add 3.7–3.8% relative
+  error to the down projection against 0.16–0.17% in BF16 (six real sublayers
+  of layers 1, 20 and 38, random streams). The scale per sublayer is chosen so
+  the streams cannot saturate. Training saw the shared expert and the streams
+  in BF16.
+- **Selection.** The device code is FlashInfer v0.7.8's SM103 indexer, which
+  takes full prefills only because it bounds a request's keys by its query
+  span. `csrc/build.sh` changes two lines to bound them by the block table, so
+  cached prefixes and CUDA graphs padded with empty requests work; rows are
+  still limited by their visible blocks. Prompts past 32K tokens keep vLLM's
+  path.
+- **Fold.** FlashInfer's routing sort needs a multiple of four experts, so
+  three empty experts pad 257 to 260.
+- **Checked without a GPU:** `csrc/build.sh` compiles both CUDA files with
+  nvcc 13.4.92; the combine kernel compiles to PTX with saturating E4M3
+  conversion and vector loads and stores; every patch applies to the pinned
+  sources ([`check_patches.py`](check_patches.py)); the folded weights match
+  vLLM's own expert layout byte for byte; CPU tests in `test_200k.py`.
+
+Run on a B300 after copying the library and artifacts the script names:
+
+```bash
+bash experiments/serving/qwen4_latency/csrc/build.sh      # off the Pod, no GPU
+bash experiments/serving/qwen4_latency/pod_200k.sh        # on the Pod
+```
+
+`check` runs first and stops the script if a kernel is wrong. Trials took 4–5
+minutes each in the first round.

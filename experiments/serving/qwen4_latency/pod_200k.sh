@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# The 200K-tokens/s round on one B300 (README, "Round 2"). Needs, in the
+# checkout: csrc/libgleipnir_qwen4.so (built off the Pod by csrc/build.sh) and,
+# from the box, results/gleipnir2_first_round/nvfp4-lr5e-5-s2/ and
+# results/qwen4_latency/{fp4proj/scales.json,graphs_16k_v2/}; the fp4proj
+# checkpoint at $MODEL and the runtime of qwen4_ood/setup.sh. Steps are
+# resumable: a finished one is skipped.
+#   bash pod_200k.sh [step ...]
+set -euo pipefail
+cd /workspace/gleipnir
+export MODEL=${MODEL:-/root/merged/nvfp4-lr5e-5-s2-fp4proj}
+Q=experiments.serving.qwen4_latency E=experiments/serving/qwen4_latency
+R=results/qwen4_latency L=logs/runpod/qwen4_latency/200k RT=/root/qwen4-vllm C=/root/cache/qwen4_vllm
+mkdir -p $L
+export VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS=trtllm_batch_decode_mla
+export GLEIPNIR_SHARED_SCALES=$PWD/$R/r2_shared_scales.json
+export MOE=flashinfer_cutedsl ENGRAM='{"cpu_offload": false}' CACHE=nvfp4 TEXT=1
+export COMPILATION=$(cat $E/graphs_16k.json)
+KEEP="gated_norm_strided_gate trim_qsa_rows qsa_nvfp4_g16 qsa_fp8_query qwen4_fast_tokenize"
+ADOPTED="$KEEP cutedsl_deterministic_finalize trim_last_layer_attn"
+FOLD="$KEEP cutedsl_fold_shared trim_last_layer_attn_fold_shared"
+[ -f $E/csrc/libgleipnir_qwen4.so ] || { echo "build csrc first"; exit 1; }
+
+runtime() {
+  env PYTHONPATH=$PWD/src:$PWD PATH=$RT/bin:/usr/local/cuda/bin:/usr/bin:/bin \
+    CUDA_HOME=/usr/local/cuda VLLM_CACHE_ROOT=$C/vllm TRITON_CACHE_DIR=$C/triton \
+    TORCHINDUCTOR_CACHE_DIR=$C/inductor FLASHINFER_WORKSPACE_BASE=$C/flashinfer \
+    VLLM_WORKER_MULTIPROC_METHOD=spawn HF_HOME=/root/hf-qwen4 HF_HUB_OFFLINE=1 \
+    GLEIPNIR_CANONICAL_TOPK=stock GLEIPNIR_CANONICAL_SETTLE=split $RT/bin/python "$@"
+}
+trial() { # name, patches, FP4 hand-over, rows to trace
+  [ -f $R/$1/trial.json ] && { echo "$1 already done"; return; }
+  # trial.sh writes trial.json through tee, so check that it is complete.
+  TRIAL=$1 PATCHES=$2 GLEIPNIR_HC_FP4=$3 SUBSET=$4 BASE=${5:-$R/r2_base/profile/scores.json} \
+    bash $E/trial.sh > $L/$1.log 2>&1 || { rm -f $R/$1/trial.json; echo "$1 FAILED"; tail -20 $L/$1.log; return 1; }
+  echo "$1 $(cat $R/$1/trial.json)"
+}
+
+runtime -m experiments.evaluation.qwen4_ood.canonical_topk > $L/canonical_topk.txt
+for step in ${*:-check calibrate base hc fp4 select fold all}; do
+  echo "== $step $(date -Is)"
+  case $step in
+    check) runtime -m $Q.check_200k > $L/check.jsonl 2> $L/check.err ||
+      { grep -h '"ok": false\|FAILED' $L/check.jsonl; tail -5 $L/check.err; exit 1; }
+      tail -1 $L/check.jsonl ;;
+    calibrate) [ -f $GLEIPNIR_SHARED_SCALES ] || runtime -m $Q.calibrate_projections \
+      --shared --model $MODEL --output $GLEIPNIR_SHARED_SCALES > $L/calibrate.log 2>&1 ;;
+    # The adopted stack again: today's time, a fresh profile, and the scores
+    # the arms below are compared with.
+    base) trial r2_base "$ADOPTED" 0 24 $R/graphs_16k_v2/profile/scores.json ;;
+    hc) trial r2_hc_fp8 "$ADOPTED hc_fp8" 0 4 ;;
+    fp4) trial r2_hc_fp8_fp4 "$ADOPTED hc_fp8 nvfp4_from_mix" 1 4 $R/r2_hc_fp8/profile/scores.json ;;
+    select) trial r2_select "$ADOPTED qsa_fused_select" 0 4 ;;
+    fold) trial r2_fold "$FOLD" 0 4 ;;
+    all) trial r2_all "$FOLD hc_fp8 nvfp4_from_mix qsa_fused_select" 1 24 ;;
+    *) echo "unknown step $step"; exit 2 ;;
+  esac
+done
+echo "ALL_DONE $(date -Is)"

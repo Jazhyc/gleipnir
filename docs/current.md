@@ -1,7 +1,7 @@
 # Current state
 
 Status: current; update this page whenever a selection, release or open item
-changes. Date: 2026-12-17.
+changes. Date: 2026-12-23.
 
 What is in force now. Each line links to the document that owns the detail;
 read that before acting on it. Historical notes are not a live compute
@@ -20,6 +20,7 @@ inventory: check the provider before assuming a machine or volume exists.
   - **Serving stack:** adopted on a B300, with NVFP4 experts and projections,
     an NVFP4 KV cache, 16K prefill graphs, Gigatoken and split tie settling
     ([serving record](../experiments/serving/qwen4_latency/README.md)).
+    Kernels aimed at 200K tokens/s are written but untested on a GPU (2026-12-23).
   - **Speed:** about 170K prompt tokens/s one request at a time on the 96
     agent trajectories, and 11.1 s for a 1M-token prompt. That is about 3×
     cheaper per token than Gleipnir 27B at 4K–16K tokens and 9.6× faster at

@@ -1,0 +1,75 @@
+"""CPU tests of the 200K-tokens/s kernels' Python side (no library, no vLLM)."""
+
+from types import SimpleNamespace
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from experiments.serving.qwen4_latency import hc_fp8, qsa_select, shared_fold  # noqa: E402
+
+
+def test_stream_scale_never_saturates() -> None:
+    weight = torch.tensor([-0.5, 0.2, 7.09]).to(torch.bfloat16)
+    scale = hc_fp8.stream_scale(weight)
+    bound = hc_fp8.HIDDEN**0.5 * float((1 + weight.float()).abs().max())
+    assert bound * scale <= hc_fp8.E4M3_MAX < 2 * bound * scale
+
+
+def test_down_weight_round_trips_within_e4m3_precision() -> None:
+    torch.manual_seed(0)
+    weight = torch.randn(272, 64) * 0.01
+    w8, scale = hc_fp8.quantize_down_weight(weight)
+    assert w8.shape == (260, 64) and w8.dtype == torch.float8_e4m3fn
+    error = (w8.float() * scale - weight[:260]).abs()
+    assert bool((error <= weight[:260].abs() / 16 + scale * 2**-10).all())
+
+
+def test_nvfp4_copy_goes_only_to_the_learned_consumer(monkeypatch) -> None:
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(hc_fp8, "FP4_TARGETS", {})
+    module, out = object(), torch.zeros(3, hc_fp8.HIDDEN, dtype=torch.bfloat16)
+    gscale, copy = torch.full((256,), 5.0), (torch.zeros(1), torch.zeros(1))
+    # First pass: nothing to hand over, the consumer is learned.
+    hc_fp8.remember(module, out, None, None)
+    assert hc_fp8.lookup_nvfp4(out.clone(), gscale, False, None) is None
+    assert not hc_fp8.FP4_TARGETS  # another tensor is not the mix's output
+    assert hc_fp8.lookup_nvfp4(out, gscale, False, None) is None
+    target = hc_fp8.FP4_TARGETS[id(module)]
+    assert target[:2] == (hc_fp8.LINEAR, 5.0)
+    # Second pass: the copy goes out once, and only for that scale and layout.
+    hc_fp8.remember(module, out, copy, target)
+    assert hc_fp8.lookup_nvfp4(out, gscale, False, None) is copy
+    assert hc_fp8.lookup_nvfp4(out, gscale, False, None) is None
+    hc_fp8.remember(module, out, copy, target)
+    assert hc_fp8.lookup_nvfp4(out, gscale, True, None) is None
+    hc_fp8.remember(module, out, copy, target)
+    assert hc_fp8.lookup_nvfp4(out, gscale.clone(), False, None) is None
+
+
+def test_block_table_columns_cover_the_longest_prompt() -> None:
+    assert qsa_select.pages_needed(1, 128, 4) == 1
+    assert qsa_select.pages_needed(256, 128, 4) == 1
+    assert qsa_select.pages_needed(257, 128, 4) == 2
+    assert qsa_select.pages_needed(10**6, 128, 4) == 128
+
+
+def test_scale_headroom_is_a_power_of_two_that_fits() -> None:
+    assert shared_fold.scale_headroom(4.0, 3.0) == 1.0
+    assert shared_fold.scale_headroom(4.0, 4.0) == 1.0
+    assert shared_fold.scale_headroom(4.0, 9.0) == 4.0
+
+
+def test_shared_expert_is_appended_to_the_routing() -> None:
+    ids = torch.tensor([[3, 7], [1, 2]], dtype=torch.int32)
+    weights = torch.tensor([[0.75, 0.25], [0.5, 0.5]], dtype=torch.bfloat16)
+    stock = SimpleNamespace(global_num_experts=256)
+    assert shared_fold.append_shared(stock, ids, weights) == (ids, weights)
+    gate = torch.tensor([[0.1], [0.9]])
+    folded = SimpleNamespace(global_num_experts=260, _gleipnir_gate=gate)
+    new_ids, new_weights = shared_fold.append_shared(folded, ids, weights)
+    assert new_ids.tolist() == [[3, 7, 256], [1, 2, 256]]
+    assert new_ids.dtype == torch.int32
+    assert torch.equal(new_weights[:, 2:], gate)
+    with pytest.raises(RuntimeError):  # the gate is used once
+        shared_fold.append_shared(folded, ids, weights)

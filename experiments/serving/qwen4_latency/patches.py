@@ -423,6 +423,113 @@ PATCHES["qwen4_fast_tokenize"] = {
     ],
 }
 
+# ---- Toward 200K tokens/s (2026-12-23): kernels of csrc/, built by build.sh ----
+
+# Hyper-connection sublayers of long prefills over E4M3 normalized streams.
+PATCHES["hc_fp8"] = {
+    "file": "models/qwen4_exp/nvidia/hyperconnection.py",
+    "stock_sha256": "8d1910dea9354fe5bae42dec1c0bc0faa2cd1799af95e7b744701953c77eaec4",  # noqa: E501
+    "anchor": "        hidden_states, xn = hc_combine_norm(\n",
+    "insert_before": (
+        "        from experiments.serving.qwen4_latency.hc_fp8 import (\n"
+        "            combine_and_mix_fp8,\n"
+        "        )\n"
+        "\n"
+        "        done = combine_and_mix_fp8(\n"
+        "            self, hidden_states, prev_block_output, prev_injection\n"
+        "        )\n"
+        "        if done is not None:\n"
+        "            return done\n"
+    ),
+}
+
+# With GLEIPNIR_HC_FP4=1, take a block input's NVFP4 copy from the hc_fp8 mix
+# that made it instead of quantizing it again (same arithmetic).
+PATCHES["nvfp4_from_mix"] = {
+    "file": "_custom_ops.py",
+    "stock_sha256": "94283c832be80dc9d45b5d9e63ba775471c5199f3832b913580105856ebf188b",  # noqa: E501
+    "anchor": (
+        "    if use_8x4_sf_layout:\n"
+        "        output, output_scale = flashinfer_quant_nvfp4_8x4_sf_layout(\n"
+    ),
+    "insert_before": (
+        "    if not use_8x4_sf_layout:\n"
+        "        from experiments.serving.qwen4_latency.hc_fp8 import lookup_nvfp4\n"
+        "\n"
+        "        ready = lookup_nvfp4(\n"
+        "            input, input_global_scale, is_sf_swizzled_layout, padded_n\n"
+        "        )\n"
+        "        if ready is not None:\n"
+        "            return ready\n"
+    ),
+}
+
+# QSA prefill selection in one kernel (scores, top 512, ties to the lower block).
+PATCHES["qsa_fused_select"] = {
+    "file": "models/qwen4_exp/nvidia/qsa_indexer.py",
+    "stock_sha256": "36099fd07515359669518fbbbefc0bd59de7afe3ac382e76d020f699d4516202",  # noqa: E501
+    "anchor": "            prefill_slice = slice(num_decode_tokens, num_tokens)\n",
+    "insert_before": (
+        "            from experiments.serving.qwen4_latency.qsa_select import (\n"
+        "                select_fused,\n"
+        "            )\n"
+        "\n"
+        "            if select_fused(\n"
+        "                q,\n"
+        "                compressed_key_cache,\n"
+        "                compressed_metadata,\n"
+        "                visible_blocks,\n"
+        "                block_indices,\n"
+        "            ):\n"
+        "                return out, main_outputs\n"
+    ),
+}
+
+# The shared expert as expert 256 of the routed kernel; both patches together
+# (each also carries the adopted patch of its file).
+PATCHES["cutedsl_fold_shared"] = {
+    "file": PATCHES["cutedsl_deterministic_finalize"]["file"],
+    "stock_sha256": PATCHES["cutedsl_deterministic_finalize"]["stock_sha256"],
+    "edits": [
+        (
+            PATCHES["cutedsl_deterministic_finalize"]["anchor"],
+            PATCHES["cutedsl_deterministic_finalize"]["replace"],
+        ),
+        (
+            "        per_token_kwargs = (\n",
+            "        from experiments.serving.qwen4_latency.shared_fold import (\n"
+            "            append_shared,\n"
+            "        )\n"
+            "\n"
+            "        topk_ids, topk_weights = append_shared(self, topk_ids, topk_weights)\n"  # noqa: E501
+            "        per_token_kwargs = (\n",
+        ),
+    ],
+}
+_FOLD_CALL = (
+    "            return super().forward(hidden_states, already_sequence_parallel)\n"
+    "\n"
+    "        stream = self._shared_stream\n"
+)
+PATCHES["trim_last_layer_attn_fold_shared"] = {
+    "file": PATCHES["trim_last_layer_attn"]["file"],
+    "stock_sha256": PATCHES["trim_last_layer_attn"]["stock_sha256"],
+    "edits": [
+        *PATCHES["trim_last_layer_attn"]["edits"],
+        (
+            _FOLD_CALL,
+            "            return super().forward(hidden_states, already_sequence_parallel)\n"  # noqa: E501
+            "\n"
+            "        from experiments.serving.qwen4_latency.shared_fold import folded_moe\n"  # noqa: E501
+            "\n"
+            "        folded = folded_moe(self, hidden_states)\n"
+            "        if folded is not None:\n"
+            "            return folded\n"
+            "        stream = self._shared_stream\n",
+        ),
+    ],
+}
+
 
 def patched(source: str, patch: dict) -> str:
     """Apply a patch's edits: ``edits`` [(anchor, replacement)], or one
