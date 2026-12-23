@@ -163,6 +163,27 @@ for step in ${*:-check calibrate base hc fp4 select fold all}; do
     # path_* with token ids packed once and shorter Triton launches.
     path2_*) GLEIPNIR_QSA_KERNEL=${step#path2_} GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 \
       regular r4_$step${REP:-} "${QSA/qsa_direct /qsa_direct_late } $META $PATHWAY $PATHWAY2" graphs_32k_fine.json 1 ;;
+    # The ID set on the whole stack, for quality and cost: prefix caching off
+    # (CACHING=1 turns it on; every prompt stays fresh). The request path's exact
+    # patches (PATHWAY*) are the server's, and this scores in-process.
+    id_*) [ -f $R/id_r4_${step#id_}/report.json ] || ENGINE=$(python3 -c 'import json, sys
+print(json.dumps({"engram_config": {"cpu_offload": False}, "moe_backend": "flashinfer_cutedsl",
+    "enable_prefix_caching": sys.argv[2] == "1", "compilation_config": json.load(open(sys.argv[1]))}))' $E/graphs_32k_fine.json ${CACHING:-0}) \
+      NAME=r4_${step#id_} PATCHES="${QSA/qsa_direct /qsa_direct_late } $META gdn_cp_from_2048" \
+      GLEIPNIR_QSA_KERNEL=${step#id_} GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 GLEIPNIR_HC_FP4=1 \
+      GLEIPNIR_CANONICAL_SETTLE=split GLEIPNIR_GIGATOKEN_JSON=$C/gigatoken/qwen4-tokenizer.json \
+      ${PIN:+taskset -c $PIN} bash $E/id_check.sh || { tail -20 logs/runpod/qwen4_latency/id_r4_${step#id_}/score.log; exit 1; } ;;
+    # The benchmark Gleipnir 1's price comes from: the 96 trajectories through the
+    # server, one at a time, prefix caching off, on the whole stack.
+    price_*) name=r4_$step; [ -d $R/$name ] && { echo "$name already done"; continue; }
+      runtime -m $Q.patches revert > $L/$name.patches
+      runtime -m $Q.patches apply ${QSA/qsa_direct /qsa_direct_late } $META $PATHWAY $PATHWAY2 gdn_cp_from_2048 >> $L/$name.patches
+      GLEIPNIR_QSA_KERNEL=${step#price_} GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 GLEIPNIR_HC_FP4=1 \
+        GLEIPNIR_GIGATOKEN_JSON=$C/gigatoken/qwen4-tokenizer.json TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4 \
+        VLLM_ENGINE_READY_TIMEOUT_S=3600 runtime -m experiments.evaluation.qwen4_ood.agent_bench --output $R/$name \
+        --model-dir $MODEL --cache nvfp4 --single --text --engram-config "$ENGRAM" --moe-backend $MOE \
+        --compilation-config "$(cat $E/graphs_32k_fine.json)" > $L/$name.log 2>&1 || { echo "$name FAILED"; tail -20 $L/$name.log; }
+      runtime -m $Q.patches revert >> $L/$name.patches ;;
     # 40K to 1M tokens, vLLM's attention against one of the variants.
     long_expert8) SERVE=--long GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular r4_long_expert8 "$DEFER $META" graphs_32k_fine.json 1 ;;
     long_kernel_*) SERVE=--long GLEIPNIR_QSA_KERNEL=${step#long_kernel_} GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 \

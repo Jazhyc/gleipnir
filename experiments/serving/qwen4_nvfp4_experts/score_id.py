@@ -11,13 +11,16 @@ canonical block selection), and compare row by row with that merge.
 
 ``--engine-args`` adds LLM arguments (JSON), recorded in the report, e.g. the
 serving recipe's NVFP4 KV cache: '{"kv_cache_dtype": "nvfp4",
-"attention_config": {"indexer_kv_dtype": "fp8"}}'.
+"attention_config": {"indexer_kv_dtype": "fp8"}}'. With
+'{"enable_prefix_caching": true}' every prompt gets its own cache salt: caching
+runs as deployed, but no prompt reuses another's prefix.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import time
@@ -88,6 +91,8 @@ def run(
         logprob_token_ids=token_ids,
         allowed_token_ids=token_ids,
     )
+    caching = bool((engine_args or {}).get("enable_prefix_caching", False))
+    salts = itertools.count()
     started = time.time()
     llm = LLM(
         model=str(model),
@@ -99,17 +104,20 @@ def run(
         max_model_len=max_len,
         max_num_seqs=1,
         max_num_batched_tokens=max_len,
-        enable_prefix_caching=False,
         seed=SEED,
-        **(engine_args or {}),
+        **{"enable_prefix_caching": False, **(engine_args or {})},
     )
     startup = time.time() - started
 
     def score(batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
         sent = [ids_by_id[str(r["id"])] for r in batch]
-        outputs = llm.generate(
-            [{"prompt_token_ids": ids} for ids in sent], sampling, use_tqdm=False
-        )
+        prompts: list[dict[str, Any]] = [{"prompt_token_ids": ids} for ids in sent]
+        if caching:
+            for prompt in prompts:
+                prompt["cache_salt"] = f"row-{next(salts)}"
+        outputs = llm.generate(prompts, sampling, use_tqdm=False)
+        if any(out.num_cached_tokens for out in outputs):
+            raise RuntimeError("a prompt reused cached tokens")
         rows = []
         for record, ids, out in zip(batch, sent, outputs, strict=True):
             if list(out.prompt_token_ids) != ids:

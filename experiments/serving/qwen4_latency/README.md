@@ -1040,3 +1040,42 @@ Same Pod and stack as `path2_lean`; every arm ran on two server starts.
   against 137 µs). Its unsplit kernel has no build for our call.
 - **Not pursued:** NVFP4 hyper-connection streams (user). At most 0.15 s, they
   change scores, and we found nobody who has done it.
+
+### ID check and cost (2026-12-23)
+
+The whole stack with prefix caching off (user: the price comparison does not
+use it), on the Pod above.
+
+**ID** (`id_lean`; 3,012 rows, scored in-process, one sequence at a time):
+
+| | BF16 merge | Adopted stack (2026-12-17) | This stack |
+|---|---:|---:|---:|
+| Macro pAUROC@20 | 0.9207 | 0.9241 | 0.9236 |
+| Macro AUROC | 0.9812 | 0.9812 | 0.9815 |
+| Brier | 0.0572 | 0.0577 | 0.0614 |
+| Recall / FPR at 0.5 | 0.938 / 0.084 | 0.905 / 0.046 | 0.898 / 0.046 |
+| Scoring seconds | 305 | 197.9 | **174.3** (193.8K tokens/s) |
+
+Against the adopted stack, scores move by 0.027 on average (signed −0.011, max
+0.46) and 51 decisions flip at 0.5 (31 down, 20 up). Against the BF16 merge:
+mean 0.071 (signed −0.069), 151 flips (146 down, 5 up), mostly from the NVFP4
+projections. The 16 repeated rows are identical. ID selected the seed, so this
+is not a fresh test; OOD is not run. Fit thresholds on the stack that is deployed.
+
+**Cost** (`price_lean`), by the
+[v1 pricing decision](../../../docs/decisions/serving/price_release_models_on_the_released_stack.md):
+the 96 trajectories over HTTP, one at a time, median of three passes.
+
+| | GPU, on demand | Prompt tokens/s | USD per million prompt tokens |
+|---|---|---:|---:|
+| Gleipnir 4B | B200, $7.99/h | 204,673 | 0.0108 |
+| Gleipnir 27B | B200, $7.99/h | 50,788 | 0.0437 |
+| Gleipnir 2 35B, this stack | B300, $9.29/h | 187,657 (184,355–191,661) | **0.0138** |
+
+- The 27B costs 3.2 times as much per token; the 4B costs 21% less.
+- The trajectories have 1,194,381 tokens here and 1,193,325 for Gleipnir 1, so
+  per-token and per-trajectory costs compare alike.
+- The GPUs differ, and this stack has not run on a B200. The Gleipnir 1 rate is
+  the one the decision fixed; Runpod charged $8.99/h for a B200 on 2026-12-08.
+- Turning prefix caching off gave no measurable gain: 187.7K tokens/s against
+  186.5–187.2K with it on, within the spread of the passes.

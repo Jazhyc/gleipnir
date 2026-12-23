@@ -20,8 +20,10 @@ inventory: check the provider before assuming a machine or volume exists.
   - **Serving stack:** adopted on a B300, with NVFP4 experts and projections,
     an NVFP4 KV cache, 16K prefill graphs, Gigatoken and split tie settling
     ([serving record](../experiments/serving/qwen4_latency/README.md)).
-    New kernels reach about 187K tokens/s one request at a time with prefix
-    caching on, short of the 200K target (2026-12-23; not adopted yet).
+    New kernels reach about 187K tokens/s one request at a time, short of the
+    200K target, and keep ID ranking (pAUROC@20 0.924). That is $0.0138 per
+    million prompt tokens on demand, against $0.0437 for Gleipnir 27B and
+    $0.0108 for the 4B (2026-12-23; not adopted yet).
   - **Speed:** about 170K prompt tokens/s one request at a time (caching off) on the 96
     agent trajectories, and 11.1 s for a 1M-token prompt. That is about 3×
     cheaper per token than Gleipnir 27B at 4K–16K tokens and 9.6× faster at
