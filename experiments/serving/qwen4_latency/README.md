@@ -1011,3 +1011,32 @@ Only the up kernel, about a third of the step, has room:
 - **Power.** Launched back to back, this kernel hits the 1,100 W cap and drops
   from 2,032 to about 1,300 MHz, so isolated timings need gaps between launches.
   On the server the clock averages 1,990 MHz (`r4_path2_lean_clocks`): 2% at most.
+
+### After round 4 (2026-12-23): NVFP4 stores and the recurrence's switch point
+
+Same Pod and stack as `path2_lean`; every arm ran on two server starts.
+
+| Arm | Text prompts, one at a time | One-at-a-time scores |
+|---|---|---|
+| `path2_lean` | 6.44–6.52 s | the reference |
+| `path2_lean_fp4store`: block-wise NVFP4 stores | 6.41–6.43 s | bit-identical |
+| `path2_lean_cp2048`: both changes | **6.38–6.41 s** (186.5–187.2K tokens/s) | max diff 0.12 (0.19 multi-turn), no flips; repeats equal |
+
+- **NVFP4 stores** (in [`csrc/hc_fp8.cu`](csrc/hc_fp8.cu)). The up kernel stages
+  the tile's values and scales in shared memory, then stores values with TMA and
+  a row's scales as one word. The wide tile gives up one of four load stages for
+  the space. At 28.7K tokens: 151 to 134 µs before the MoE, 131 to 127 before
+  the projections. Equal bytes at 16 lengths (1 to 28,744) in all three layouts.
+- **Switch point** (`gdn_cp_from_2048`). vLLM runs the split (context-parallel)
+  recurrence from 8,192 tokens. When a prefill saves a state checkpoint, the
+  unsplit one is much slower: 362 against 186 µs at 7.7K tokens, 140 against 109
+  at 2.6K. The 40 prompts between 2,112 and 8,192 tokens take 1.43 s, not 1.47.
+  That is a third of what those timings predict; the likely reason, unchecked, is
+  that most fresh prompts save none. The earlier test without prefix caching
+  found no gain. The kernels differ by 0.3%, so scores move.
+- **FlashInfer's Cake recurrence: dropped** ([`bench_gdn_cake.py`](bench_gdn_cake.py),
+  same BF16 and FP32 precision). Its split kernel is 1.7 to 3.8 times slower than
+  ours when it saves a checkpoint, and without one wins only at 4.2K tokens (125
+  against 137 µs). Its unsplit kernel has no build for our call.
+- **Not pursued:** NVFP4 hyper-connection streams (user). At most 0.15 s, they
+  change scores, and we found nobody who has done it.

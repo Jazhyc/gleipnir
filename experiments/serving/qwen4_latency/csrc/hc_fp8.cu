@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <type_traits>
 
 namespace {
 
@@ -579,8 +580,12 @@ constexpr int kEpiWarp0 = 4;
 // dense tcgen05 GEMMs, or row-major scales (FlashInfer's CuTe DSL MoE).
 enum : int { kNoFp4 = 0, kFp4Swizzled = 1, kFp4Linear = 2 };
 
-template <int BC_, int kStages_, int kAccStages_, int kXStages_, int kCtas_>
+// kValues: the NVFP4 values are staged in shared memory too and stored with TMA,
+// not by each thread (the scales always are staged).
+template <int BC_, int kStages_, int kAccStages_, int kXStages_, int kCtas_,
+          bool kValues_>
 struct UpCfg {
+  static constexpr bool kValues = kValues_;
   static constexpr int BC = BC_, kStages = kStages_, kAccStages = kAccStages_,
                        kXStages = kXStages_, kCtas = kCtas_;
   static constexpr int NUM_K_BLOCKS = R / UBK;
@@ -605,6 +610,9 @@ struct UpCfg {
     // Output staging, double-buffered: one UBM x kChunk block per epilogue
     // warpgroup.
     alignas(1024) uint16_t o[2][kEpiWarpGroups][UBM * kChunk];
+    // The tile's NVFP4 copy, double-buffered like `o`.
+    alignas(128) uint2 values[2][kValues ? UBM : 1][kEpiWarpGroups];
+    alignas(16) uint8_t scales[2][UBM][kEpiWarpGroups];
     alignas(8) uint64_t full[kStages], empty[kStages];
     alignas(8) uint64_t x_full[kXStages], x_empty[kXStages];
     alignas(8) uint64_t tmem_full[kAccStages], tmem_empty[kAccStages];
@@ -678,7 +686,8 @@ __global__ void __launch_bounds__(Cfg::kThreads, 1)
     hc_up_fp8_kernel(const __grid_constant__ CUtensorMap tm_lowrank,
                      const __grid_constant__ CUtensorMap tm_w_up,
                      const __grid_constant__ CUtensorMap tm_xn,
-                     const __grid_constant__ CUtensorMap tm_out, int M,
+                     const __grid_constant__ CUtensorMap tm_out,
+                     const __grid_constant__ CUtensorMap tm_values, int M,
                      float mix_scale, uint2* __restrict__ fp4,
                      uint8_t* __restrict__ fp4_sf, float fp4_global_scale) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000 && __CUDA_ARCH__ < 1100
@@ -885,17 +894,17 @@ __global__ void __launch_bounds__(Cfg::kThreads, 1)
       }
 
       if constexpr (kFp4 != kNoFp4) {
-        const int m = m0 + row, block = (c0 + j) / kChunk;
-        if (m < M) {
-          uint2 packed;
-          const uint8_t sf = quantize_nvfp4(y, fp4_global_scale, packed);
-          fp4[int64_t(m) * (H / kChunk) + block] = packed;
-          fp4_sf[kFp4 == kFp4Swizzled ? swizzled_scale_offset(m, block)
-                                      : int64_t(m) * (H / kChunk) + block] = sf;
-        } else if (kFp4 == kFp4Swizzled && m < (M + 127) / 128 * 128) {
-          // The GEMM may read the padded rows' scales.
-          fp4_sf[swizzled_scale_offset(m, block)] = 0;
+        // Rows past M are zeros: the GEMM may read their scales.
+        uint2 packed = {0, 0};
+        uint8_t sf = 0;
+        if (m0 + row < M) {
+          sf = quantize_nvfp4(y, fp4_global_scale, packed);
+          if constexpr (!Cfg::kValues) {
+            fp4[int64_t(m0 + row) * (H / kChunk) + (c0 + j) / kChunk] = packed;
+          }
         }
+        if constexpr (Cfg::kValues) sm.values[iter & 1][row][wg] = packed;
+        sm.scales[iter & 1][row][wg] = sf;
       }
 
       fence_proxy_async_smem();
@@ -903,10 +912,34 @@ __global__ void __launch_bounds__(Cfg::kThreads, 1)
       if (store_thread) {
         asm volatile("cp.async.bulk.wait_group.read 0;" : : : "memory");
       }
-      bar_sync(1 + wg, 128);
+      // The NVFP4 copy is stored by row of the whole tile, so it needs every
+      // warpgroup's part.
+      if constexpr (kFp4 != kNoFp4) {
+        bar_sync(1, kEpiThreads);
+      } else {
+        bar_sync(1 + wg, 128);
+      }
       if (store_thread) {
         tma_store_2d(&tm_out, staged, c0 + j, m0);
+        if constexpr (kFp4 != kNoFp4 && Cfg::kValues) {
+          if (wg == 0) {
+            tma_store_2d(&tm_values, sm.values[iter & 1], c0 / 2, m0);
+          }
+        }
         asm volatile("cp.async.bulk.commit_group;" : : : "memory");
+      }
+      if constexpr (kFp4 != kNoFp4) {
+        // One store for the row's scales: single bytes are partial writes.
+        const int m = m0 + row, block = c0 / kChunk;
+        constexpr bool kSwizzled = kFp4 == kFp4Swizzled;
+        if (wg == 0 && m < (kSwizzled ? (M + 127) / 128 * 128 : M)) {
+          using Row = std::conditional_t<BC == 64, uint32_t, uint16_t>;
+          static_assert(sizeof(Row) == Cfg::kEpiWarpGroups);
+          *reinterpret_cast<Row*>(
+              fp4_sf + (kSwizzled ? swizzled_scale_offset(m, block)
+                                  : int64_t(m) * (H / kChunk) + block)) =
+              *reinterpret_cast<const Row*>(sm.scales[iter & 1][row]);
+        }
       }
       tcgen05_before_thread_sync();
       mbarrier_arrive_relaxed<kCtas>(&sm.tmem_empty[acc]);
@@ -1413,7 +1446,7 @@ struct UpArgs {
 
 template <typename Cfg, int kFp4>
 int launch_up(const UpArgs& a) {
-  CUtensorMap tm_low, tm_w, tm_xn, tm_out;
+  CUtensorMap tm_low, tm_w, tm_xn, tm_out, tm_values = {};
   const auto u16 = CU_TENSOR_MAP_DATA_TYPE_UINT16;
   int err = make_map(&tm_low, a.lowrank, u16, a.M, R, R * 2, UBK, UBM,
                      CU_TENSOR_MAP_SWIZZLE_128B);
@@ -1426,6 +1459,9 @@ int launch_up(const UpArgs& a) {
   if (!err)
     err = make_map(&tm_out, a.out, u16, a.M, H, H * 2, kChunk, UBM,
                    CU_TENSOR_MAP_SWIZZLE_32B);
+  if (!err && kFp4 != kNoFp4 && Cfg::kValues)
+    err = make_map(&tm_values, a.fp4, CU_TENSOR_MAP_DATA_TYPE_UINT8, a.M, H / 2,
+                   H / 2, Cfg::BC / 2, UBM, CU_TENSOR_MAP_SWIZZLE_NONE);
   if (err) return 1000 + err;
   static_assert(sizeof(typename Cfg::SharedStorage) <= kMaxSmem);
   auto* kernel = hc_up_fp8_kernel<Cfg, kFp4>;
@@ -1440,7 +1476,7 @@ int launch_up(const UpArgs& a) {
                   a.stream);
   if (err) return 2000 + err;
   return cudaLaunchKernelEx(&config, kernel, tm_low, tm_w, tm_xn, tm_out,
-                            static_cast<int>(a.M), a.mix_scale,
+                            tm_values, static_cast<int>(a.M), a.mix_scale,
                             static_cast<uint2*>(a.fp4),
                             static_cast<uint8_t*>(a.fp4_sf),
                             a.fp4_global_scale);
@@ -1449,8 +1485,9 @@ int launch_up(const UpArgs& a) {
 template <int kFp4>
 int dispatch_up(const UpArgs& a) {
   // vLLM's crossover between the two tile shapes (1,600 rows, on a GB300).
-  if (a.M >= 1600) return launch_up<UpCfg<64, 4, 2, 2, 2>, kFp4>(a);
-  return launch_up<UpCfg<32, 4, 4, 2, 1>, kFp4>(a);
+  // The wide shape gives up a load stage to fit the NVFP4 values.
+  if (a.M >= 1600) return launch_up<UpCfg<64, 3, 2, 2, 2, true>, kFp4>(a);
+  return launch_up<UpCfg<32, 4, 4, 2, 1, true>, kFp4>(a);
 }
 
 int launch_fuse(FuseArgs a, const void* w, int mode, int sms, void* stream) {
@@ -1516,7 +1553,7 @@ extern "C" int gleipnir_hc_up_fp8(void* out, const void* lowrank,
   if (major != 10 || M <= 0 || M > INT32_MAX - 512 || !(xn_scale > 0.f) ||
       !aligned(out, 16) || !aligned(lowrank, 16) || !aligned(xn, 16) ||
       !aligned(w_up, 16) || fp4_layout < 0 || fp4_layout > 2 ||
-      (fp4_layout && (!fp4 || !fp4_sf || !aligned(fp4, 8))))
+      (fp4_layout && (!fp4 || !fp4_sf || !aligned(fp4, 16) || !aligned(fp4_sf, 4))))
     return -1;
   args.mix_scale = 0x1p120f / (xn_scale * HC);
   if (fp4_layout == kFp4Swizzled) return dispatch_up<kFp4Swizzled>(args);
