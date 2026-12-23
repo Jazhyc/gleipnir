@@ -108,6 +108,8 @@ def main() -> None:
         kv_cache_dtype="nvfp4",
         attention_config={"indexer_kv_dtype": "fp8"},
         engram_config={"cpu_offload": False},
+        # The backend whose expert outputs are observed (shared_fold needs it).
+        **({"moe_backend": "flashinfer_cutedsl"} if args.experts else {}),
     )
     targets, expected = (SHARED_TARGETS, 40) if args.shared else (TARGETS, 80)
     if args.experts:

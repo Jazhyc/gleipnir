@@ -62,6 +62,23 @@ regular() { # name, patches, graph sizes, FP4 hand-over
   runtime -m $Q.patches revert >> $L/$1.patches; tail -45 $L/$1.log
 }
 
+trace() { # name, patches; kernel traces of six prompts, no server
+  [ -f $R/$1/profile/timings.json ] && { echo "$1 already done"; return; }
+  runtime -m $Q.patches revert > $L/$1.patches; runtime -m $Q.patches apply $2 >> $L/$1.patches
+  mkdir -p $R/$1; python3 - "$MODEL" "$(cat $E/graphs_32k_fine.json)" > $R/$1/profile.json <<'PY'
+import json, sys
+print(json.dumps({"model": {"path": sys.argv[1], "dtype": "bfloat16"}, "engine": {
+    "max_model_len": 32768, "gpu_memory_utilization": 0.9, "max_num_batched_tokens": 32768,
+    "seed": 20260830, "cache_args": {"kv_cache_dtype": "nvfp4", "attention_config": {"indexer_kv_dtype": "fp8"},
+        "engram_config": {"cpu_offload": False}, "moe_backend": "flashinfer_cutedsl",
+        "compilation_config": json.loads(sys.argv[2])}}}))
+PY
+  GLEIPNIR_HC_FP4=1 GLEIPNIR_GIGATOKEN_JSON=$C/gigatoken/qwen4-tokenizer.json TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4 \
+    runtime -m experiments.evaluation.qwen4_ood.profile_prefill run --scores --subset 6 \
+    --config $R/$1/profile.json --output $R/$1/profile > $L/$1.log 2>&1 || { echo "$1 FAILED"; tail -20 $L/$1.log; }
+  runtime -m $Q.patches revert >> $L/$1.patches
+}
+
 host() { # name, options; the full stack, in-process
   local name=$1; shift
   runtime -m $Q.patches revert > $L/$name.patches
@@ -121,6 +138,9 @@ for step in ${*:-check calibrate base hc fp4 select fold all}; do
     regular_qsa_bf16) regular regular_qsa_bf16 "$QSA_BF16 $META" graphs_32k_fine.json 1 ;;
     # Everything that was faster in the checks (not the fused kernel).
     regular_round3) GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular regular_round3 "$QSA $META" graphs_32k_fine.json 1 ;;
+    # Kernel traces of the selected stack and of the combined one.
+    trace_defer) trace r3_trace_defer "$DEFER" ;;
+    trace_round3) GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 trace r3_trace_all "$QSA" ;;
     host_profile) EXTRA=$META host r2_host_profile --prefix-caching --cprofile ;;
     server_profile) SERVE="--only text --profile-server" regular r2_server_profile "$NEW $META" graphs_32k_fine.json 1 ;;
     # Prompts of 40K to 1M tokens, where the new kernels hand over to vLLM's.

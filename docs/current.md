@@ -20,7 +20,7 @@ inventory: check the provider before assuming a machine or volume exists.
   - **Serving stack:** adopted on a B300, with NVFP4 experts and projections,
     an NVFP4 KV cache, 16K prefill graphs, Gigatoken and split tie settling
     ([serving record](../experiments/serving/qwen4_latency/README.md)).
-    New kernels reach 173K tokens/s one request at a time with prefix caching
+    New kernels reach 176K tokens/s one request at a time with prefix caching
     on, short of the 200K target (2026-12-23; not adopted yet).
   - **Speed:** about 170K prompt tokens/s one request at a time (caching off) on the 96
     agent trajectories, and 11.1 s for a 1M-token prompt. That is about 3×

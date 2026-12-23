@@ -685,7 +685,8 @@ NVFP4, about 0.09 s; trimming CPU steps one by one, perhaps 0.1 s).
 
 ### Round 3, designed (2026-12-23): combine, norm and down in one kernel
 
-**Written and compiled without a GPU; nothing here is measured yet.**
+Written before renting; the results are in
+[Round 3, measured](#round-3-measured-2026-12-23).
 
 - **Why not one kernel for the model.** Kernels keep the GPU busy through the
   forward pass, and its cost per token is flat from about 12K tokens (5.0 µs,
@@ -722,7 +723,8 @@ NVFP4, about 0.09 s; trimming CPU steps one by one, perhaps 0.1 s).
 
 ### Round 3, designed (2026-12-23): expert outputs in E4M3
 
-**Written and compiled without a GPU; nothing here is measured yet.**
+Written before renting; the results are in
+[Round 3, measured](#round-3-measured-2026-12-23).
 
 - **Where the MoE's time goes** (kernel time not overlapped by an earlier
   kernel, µs per layer, round 2 traces):
@@ -770,7 +772,8 @@ NVFP4, about 0.09 s; trimming CPU steps one by one, perhaps 0.1 s).
 
 ### Round 3, designed (2026-12-23): direct sparse attention
 
-**Written and compiled without a GPU; nothing here is measured yet.**
+Written before renting; the results are in
+[Round 3, measured](#round-3-measured-2026-12-23).
 
 - **Where the time goes** (GPU time over the 96 prompts, round 2 traces):
   attention 0.62 s, prepare 0.12, selection 0.12, scoring 0.04, gate
@@ -806,3 +809,58 @@ NVFP4, about 0.09 s; trimming CPU steps one by one, perhaps 0.1 s).
 - **To run:** `pod_200k.sh check qsa_check regular_qsa regular_qsa_bf16
   regular_round3` with the steps above; `regular_round3` combines all three
   kernels.
+
+### Round 3, measured (2026-12-23)
+
+B300 Pod `4vmgr0rjh72czl`, 17:49 to 18:35 UTC, prefix caching on, stack
+`regular_defer` as the baseline. Its 96 scores equal those of the earlier B300.
+Seconds for the 96 trajectories (two passes), and the score differences from
+the baseline:
+
+| Arm | Text, one at a time | Best | Multi-turn, fresh / cached | Max \|Δ score\|, flips |
+|---|---|---|---|---|
+| `regular_defer` (baseline) | 6.920, 6.999 | 172.6K tokens/s | 5.765 / 3.516 | |
+| `regular_sum` (our sum kernel, BF16) | 6.908, 6.957 | 172.9K | 5.812 / 3.522 | 0, 0 |
+| `regular_expert8` (E4M3 expert outputs) | 6.780, 6.803 | 176.2K | 5.818 / 3.728 | 0.154, 2 |
+| `regular_round3` (the same with direct attention) | 6.843, 6.849 | 174.5K | 5.582 / 3.285 | 0.174, 1 |
+| `regular_fuse` (fused hyper-connections) | 7.526, 7.503 | 159.2K | 6.413 / 3.775 | 0, 0 |
+
+Repeats are identical in every arm. The flipped verdicts score 0.47 to 0.62.
+
+- **E4M3 expert outputs: faster**, 0.14 and 0.20 s. In the traces the sum
+  and FC2 take 0.25 s less. The cached multi-turn pass was 0.21 s slower, but
+  0.23 s faster in `regular_round3`, which has the same expert kernels. Each
+  ran once, so repeat that scenario before adopting.
+- **Our sum kernel: exact, and 0.01 to 0.05 s faster** in the four one-at-a-time
+  passes. The other scenarios moved by up to 0.05 s either way.
+- **Fused hyper-connections: exact but 0.5 to 0.6 s slower**; `fuse_check` had it
+  40 to 100% slower at every length. Dropped under its stop rule.
+- **Direct attention: slower on fresh prompts.** Attention takes 0.82 s of the
+  traced prompts against 0.61 s, 0.65 s with the gate multiply it absorbs. It
+  only ties at 1.7K tokens. `regular_qsa` and `regular_qsa_bf16` were not run:
+  the evidence is `regular_round3` against `regular_expert8`, the traces and the
+  timings below.
+- **Why it is slower.** `qsa_check` used random block selections, which hid most
+  of the gap. On selections dumped from real prompts (ms per layer; "hot" puts
+  every K/V page at one address, which removes most memory loading):
+
+  | Prompt, layer | Ours, E4M3 QK | Ours, BF16 | vLLM, FP8 | Hot: ours E4M3 / BF16 / vLLM FP8 |
+  |---|---|---|---|---|
+  | 28.7K, 0 | 2.43 | 2.28 | 1.99 | 2.10 / 1.91 / 1.88 |
+  | 28.7K, 4 | 3.01 | 2.80 | 2.39 | 2.60 / 2.35 / 2.27 |
+  | 28.7K, 9 | 2.30 | 2.16 | 1.87 | 1.99 / 1.81 / 1.77 |
+  | 26.9K, 9 | 2.61 | 2.48 | 2.17 | 2.58 / 2.46 / 2.16 |
+
+  Loading explains about half of the gap at 28.7K and almost none at 26.9K, so
+  most of it is work on chip. E4M3 QK does not beat BF16, so multiplication is
+  not the limit either. Decoding the 4-bit rows and writing them to shared
+  memory is the likely cause, not isolated by a test. The fork does beat vLLM's
+  BF16 kernel by about 20%.
+
+**Where that leaves 200K.** The best stack takes 6.78 s, 0.81 s from the target.
+Largest traced kernel times in the combined stack: attention 0.81 s (about 0.61
+on vLLM's path), GDN recurrence 0.80, FC1 0.50, FC2 0.39, dense GEMMs 0.53,
+hyper-connections 1.11 together. No kernel here has a known saving that size.
+
+Results are in `results/qwen4_latency/` (`r3_*`, `regular_*`; the dumped
+selections in `r3_selections/`).
