@@ -23,9 +23,14 @@ fast canonical block selection (`GLEIPNIR_CANONICAL_TOPK=stock`), one B300.
 - **Kernel checks** ([`check_kernels.py`](check_kernels.py)) compare a
   replacement with the stock op on serving shapes, bitwise, on the GPU.
 
+**Current stack (user, 2026-12-23):** [`adopted_stack.json`](adopted_stack.json),
+measured in rounds 2 to 4 below and adopted by
+[decision](../../../docs/decisions/serving/gleipnir2_35b_serving_stack.md).
+"Adopted" in the records below means the stack of 2026-12-17, described next.
+
 ## Results (2026-12-17, B300 Pod `5efmk41r6ij9pr`)
 
-**Adopted stack (9.43 → about 7.08 s, −25%):** the NVFP4 dense-projection export
+**Stack adopted on 2026-12-17 (9.43 → about 7.08 s, −25%), since replaced:** the NVFP4 dense-projection export
 (`/root/merged/nvfp4-lr5e-5-s2-fp4proj`, [`export_projections.py`](export_projections.py)),
 `--moe-backend flashinfer_cutedsl`, `--engram-config '{"cpu_offload": false}'`,
 prefill CUDA graphs up to 16,384 tokens

@@ -1,0 +1,57 @@
+{
+ "adopted": "2026-12-23",
+ "gpu": "B300 (SM103)",
+ "vllm": "0.35.0rc1.dev879+g926d5b192",
+ "model": "nvfp4-lr5e-5-s2-fp4proj",
+ "patches": {
+  "gated_norm_strided_gate": "b0afa8f75222fe890a6782def57fc41040597a9a0ec7b8783afae47d86fcf069",
+  "trim_qsa_rows": "51feb8db98ca2be7a88a453ebbfdd5e48e70f6c07934d2c1b4d8d7575dc7f84e",
+  "qsa_direct_late": "f0cbd9b37a17ba33e1452c6888805e81c15ac2987e404355b4cef52b721ace54",
+  "qsa_fp8_query_gate_view": "661a0ed145a1a0beb68de556ffda4aab8a3b61b9447cd3ac9605aa8eff13a08c",
+  "qwen4_fast_tokenize": "e41d694c9a1e3b0a82bdffb7b0a08349f39df9d6ff304539f069469d0160ee02",
+  "cutedsl_fold_shared": "14efd9ca943566de0ed7630405121146ea3f5a9d9783172d56db853f9b92e9f4",
+  "defer_residual": "b0141dcf4975b5a4a3d0ec8e501fac9260357d5f9e195da0b2a0e4549e276f9c",
+  "hc_fp8": "2a9b6ac778e41fb47ffb373b4f9797a2c18ce86a67b41f571de9bad1d985a481",
+  "nvfp4_from_mix": "b773f04ba9ed72e16dd7136f3eaaa8c43edcaae31bfa845d5fae7c82c4cd9aa6",
+  "qsa_fused_select": "e27da66f9f189a0811c2194e84666f03aafd3a5376ed66bd88b82323a739a85d",
+  "share_checkpoint_metadata": "cd47dd7b0addbaf36ca5dadc7c0a76f8a320d8a9bbc5e499a08f79faf0ab1252",
+  "lazy_conv_tables": "32963a2f0dc7bd3cc5a9aa117306ad6a9b3445de86a0f3f00f021650117c33b2",
+  "lazy_conv_tables_fallback": "2271635017d1c027f7625003e78d4b46ca42ac9ccd5be75a538837ea846931fb",
+  "engine_direct_io": "dd50142216bf3bf5d95b835036a158f0144d581ccb9103ac6192dad7a612271f",
+  "output_event_spin": "840108251a9b85dd4ea94c5f0ffbf2922b8bcc2954c9e1d9f068a110dd18d8e9",
+  "hash_packed_tokens": "ac8696f8667ded16df2d4dfd85b0fdf4594cf2df7ed917d79b873d9ebc08d634",
+  "late_sampler_writes": "225859f1bd04007d116758be093753592bfd344d01baf1592f527398a9fa6576",
+  "pack_ids_once_check": "5937ef30ebc329f91bf66dc1b611e045f96ad66e66b4aa89206f86c6d579972f",
+  "pack_ids_once_send": "6360bcaff505a4a88c76050628b7f2c25961e0b11b207504f6b736abcb219127",
+  "triton_short_launch": "b34f97657da63284e1293771bb743f4615d96b23cd4095fc85ffd76f62ca3507",
+  "gdn_cp_from_2048": "e160a032331b75683bec440309d0665284a6f29535525d7d3875ed8507b3ad41"
+ },
+ "server_args": {
+  "--kv-cache-dtype": "nvfp4",
+  "--attention-config.indexer_kv_dtype": "fp8",
+  "--engram-config": "{\"cpu_offload\": false}",
+  "--moe-backend": "flashinfer_cutedsl",
+  "--compilation-config": "@graphs_32k_fine.json"
+ },
+ "environment": {
+  "GLEIPNIR_QSA_KERNEL": "lean",
+  "GLEIPNIR_EXPERT_FP8": "@results/qwen4_latency/r2_expert_ranges.json",
+  "GLEIPNIR_EXPERT_FINALIZE": "1",
+  "GLEIPNIR_HC_FP4": "1",
+  "GLEIPNIR_SHARED_SCALES": "@results/qwen4_latency/r2_shared_scales.json",
+  "GLEIPNIR_CANONICAL_TOPK": "stock",
+  "GLEIPNIR_CANONICAL_SETTLE": "split",
+  "GLEIPNIR_GIGATOKEN_JSON": "@gigatoken/qwen4-tokenizer.json (setup.sh)",
+  "VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS": "trtllm_batch_decode_mla",
+  "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
+  "TOKENIZERS_PARALLELISM": "false",
+  "OMP_NUM_THREADS": "4"
+ },
+ "cpu": "pin the server to the GPU's socket (taskset; PIN in pod_200k.sh)",
+ "sha256": {
+  "graphs_32k_fine.json": "68b014e43832e3d26e13202dea4408706b64ae0f805b91dd59d49f3d81eaf38b",
+  "r2_expert_ranges.json": "777e19024a6450d139ede2da3f7930ab0a9b216da7622405da46c98ac8fe610e",
+  "r2_shared_scales.json": "871a37460dd797705c1fee05422026abbd6795d1e48f2e0c4ffc3e44ba4faba8",
+  "csrc/libgleipnir_qwen4.so": "351c17a039c7eb28432a4e0ce0180b70e0b963b95d2ff27bd54cfe36eab63dad"
+ }
+}

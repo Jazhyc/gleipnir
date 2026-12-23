@@ -9,6 +9,7 @@ one of three statuses:
 
 | Date | Area | Status | Decision |
 | --- | --- | --- | --- |
+| 2026-12-23 | serving | current | [Serve Gleipnir 2 35B on the round 4 kernels](serving/gleipnir2_35b_serving_stack.md) |
 | 2026-12-15 | systems | current | [Qwen 4 training: BF16 residual stream, the speed options and NVFP4 experts](systems/qwen4_training_speed_recipe.md) |
 | 2026-12-12 | evaluation | current | [Qwen4-35B-A3B as the base of Gleipnir 2](evaluation/qwen4_35b_gleipnir2_base.md) |
 | 2026-11-27 | serving | current | [Serve the optimized B200 stack from gleipnir.serving.stack](serving/promote_serving_stack.md) |
