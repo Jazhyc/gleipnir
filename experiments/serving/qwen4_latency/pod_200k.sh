@@ -163,6 +163,23 @@ for step in ${*:-check calibrate base hc fp4 select fold all}; do
     # path_* with token ids packed once and shorter Triton launches.
     path2_*) GLEIPNIR_QSA_KERNEL=${step#path2_} GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 \
       regular r4_$step${REP:-} "${QSA/qsa_direct /qsa_direct_late } $META $PATHWAY $PATHWAY2" graphs_32k_fine.json 1 ;;
+    # Short prompts (256 to 4,096 tokens), prefix caching off, adding the pieces of
+    # the stack one group at a time.
+    short_*) name=r4_$step; [ -d $R/$name ] && { echo "$name already done"; continue; }
+      ALL="${QSA/qsa_direct /qsa_direct_late } $META"; FP4=1 RANGES=$EXPERTS GRAPHS=graphs_32k_fine.json
+      case $step in *_16k) GRAPHS=graphs_16k.json ;; esac
+      case ${step#short_} in
+        adopted|adopted_16k) P=$ADOPTED FP4=0 RANGES= ;; fold) P=$FOLD FP4=0 RANGES= ;;
+        hc) P="$FOLD hc_fp8 nvfp4_from_mix" RANGES= ;; new) P=$NEW RANGES= ;; defer) P=$DEFER ;;
+        attention) P=$ALL ;; all|all_16k) P="$ALL $PATHWAY $PATHWAY2 gdn_cp_from_2048" ;;
+      esac
+      runtime -m $Q.patches revert > $L/$name.patches; runtime -m $Q.patches apply $P >> $L/$name.patches
+      GLEIPNIR_QSA_KERNEL=lean GLEIPNIR_EXPERT_FP8=$RANGES GLEIPNIR_EXPERT_FINALIZE=${RANGES:+1} GLEIPNIR_HC_FP4=$FP4 \
+        GLEIPNIR_GIGATOKEN_JSON=$C/gigatoken/qwen4-tokenizer.json TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4 \
+        VLLM_ENGINE_READY_TIMEOUT_S=3600 runtime -m experiments.evaluation.qwen4_ood.agent_bench --output $R/$name \
+        --model-dir $MODEL --cache nvfp4 --sweep --sweep-max 4096 --text --engram-config "$ENGRAM" --moe-backend $MOE \
+        --compilation-config "$(cat $E/$GRAPHS)" > $L/$name.log 2>&1 || { echo "$name FAILED"; tail -20 $L/$name.log; }
+      runtime -m $Q.patches revert >> $L/$name.patches ;;
     # The whole stack with prefix caching on or off: ten text passes, one at a time.
     caching_*) case $step in *off*) off=--no-caching ;; *) off= ;; esac
       SERVE="--only text --text-passes 8 $off" GLEIPNIR_QSA_KERNEL=lean GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 \

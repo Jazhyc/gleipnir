@@ -241,7 +241,7 @@ async def measure(
     return summary
 
 
-def sweep_rows(tokenizer) -> list[dict]:
+def sweep_rows(tokenizer, longest: int = LONG_MAX_MODEL_LEN) -> list[dict]:
     """Gleipnir 1's synthetic plain text at SWEEP_TOKENS, as built by
     `synthetic()` in experiments/serving/b200_long_context/run.py (copied, not
     imported: that module loads three other experiments), with Qwen 4's
@@ -252,7 +252,7 @@ def sweep_rows(tokenizer) -> list[dict]:
         for i in range(256)
     )
     out = []
-    for length in SWEEP_TOKENS:
+    for length in (n for n in SWEEP_TOKENS if n <= longest):
         text = body * (length // 1024 + 2)
         for _ in range(8):
             ids = encode(text)
@@ -329,6 +329,9 @@ def main() -> None:
         "--sweep", action="store_true", help="Gleipnir 1's length sweep, 256 to 1M"
     )
     parser.add_argument(
+        "--sweep-max", type=int, default=LONG_MAX_MODEL_LEN, help="longest length"
+    )
+    parser.add_argument(
         "--text", action="store_true", help="send prompt text; the server tokenizes"
     )
     parser.add_argument(
@@ -391,7 +394,9 @@ def main() -> None:
         print(f"server ready after {startup:.0f}s", flush=True)
         if args.sweep:
             summary = asyncio.run(
-                measure_sweep(args.output, sweep_rows(tokenizer), token_ids)
+                measure_sweep(
+                    args.output, sweep_rows(tokenizer, args.sweep_max), token_ids
+                )
             )
         elif args.long:
             summary = asyncio.run(measure_long(args.output, rows, token_ids))

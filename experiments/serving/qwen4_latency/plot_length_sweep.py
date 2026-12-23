@@ -91,7 +91,7 @@ def main() -> None:
         "Same synthetic text, one request at a time, text requests. Gleipnir 1 "
         "uses YaRN from 256K tokens; Gleipnir 2 is native to 1M\n(top point "
         "1,048,575 tokens). Different GPUs: Gleipnir 1 on a B200, Gleipnir 2 "
-        "on a B300.",
+        "on a B300 (17 Dec and new kernels on different machines).",
         ha="center", fontsize=8, color="#555555",
     )  # fmt: skip
     fig.tight_layout(rect=(0, 0.07, 1, 0.95))

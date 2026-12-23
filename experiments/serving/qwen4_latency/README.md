@@ -1108,7 +1108,20 @@ Gleipnir 2 on a B300; "17 Dec" is the adopted stack with split settling.
 - At 1M tokens the 35B is 3.5 times as fast as the 4B and 12 times as fast as the
   27B. It now matches the 4B from 32K tokens (was 64K) and peaks at 210K tokens/s
   at 32K.
-- **Slower below about 2K tokens** (256: 17.3 against 11.4 ms; 512: 16.6 against
-  13.5; 2,048: 21.2 against 19.7). Latency no longer falls below about 16.5 ms.
-  Cause unknown: both runs capture the same graph sizes there and compiled no
-  extra kernel. The shortest of the 96 trajectories (1,716 tokens) is not slower.
+- **The "Against 17 Dec" column compares two Pods**, so it is not the kernels'
+  effect alone. Rerun on this Pod, the 17 Dec stack is about twice as slow on
+  the shortest prompts as it was then, and the new stack beats it at every length
+  tested (medians, ms):
+
+  | Tokens | 17 Dec stack, its Pod | 17 Dec stack, this Pod | Same, 32K graph set | New stack, this Pod |
+  |---:|---:|---:|---:|---:|
+  | 256 | 11.4 | 21.3 | 20.6 | 17.3 |
+  | 512 | 13.5 | 21.1 | 21.1 | 16.6 |
+  | 1,024 | 16.0 | 21.2 | 20.6 | 16.7 |
+  | 2,048 | 19.7 | 21.8 | 21.8 | 21.2 |
+  | 4,096 | 29.5 | 32.1 | 31.9 | 28.4 |
+
+  The graph set makes no difference, so the Pod does. The likely part is the CPU
+  side, which limits prompts this short; that is not confirmed. Above 4,096 tokens
+  the 17 Dec stack was not rerun here. Not pursued (user: 256-token traces are
+  rare). Runs: `r4_short_adopted_16k`, `r4_short_adopted`, `r4_sweep_lean`.

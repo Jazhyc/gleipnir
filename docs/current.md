@@ -23,8 +23,8 @@ inventory: check the provider before assuming a machine or volume exists.
     New kernels reach about 187K tokens/s one request at a time, short of the
     200K target, and keep ID ranking (pAUROC@20 0.924). That is $0.0138 per
     million prompt tokens on demand, against $0.0437 for Gleipnir 27B and
-    $0.0108 for the 4B. A 1M-token prompt takes 10.3 s; prompts under 2K tokens
-    got slower (2026-12-23; not adopted yet).
+    $0.0108 for the 4B. A 1M-token prompt takes 10.3 s
+    (2026-12-23; not adopted yet).
   - **Speed:** about 170K prompt tokens/s one request at a time (caching off) on the 96
     agent trajectories, and 11.1 s for a 1M-token prompt. That is about 3×
     cheaper per token than Gleipnir 27B at 4K–16K tokens and 9.6× faster at
