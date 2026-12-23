@@ -605,6 +605,22 @@ PATCHES["lazy_conv_tables_fallback"] = {
 }
 
 
+# Leave a layer's attention residual unwritten; its MLP combine redoes the sum
+# bit for bit (hc_fp8.DeferredResidual). Not in the last, trimmed layer.
+PATCHES["defer_residual"] = {
+    "file": PATCHES["trim_last_layer_attn_fold_shared"]["file"],
+    "stock_sha256": PATCHES["trim_last_layer_attn_fold_shared"]["stock_sha256"],
+    "edits": [
+        *PATCHES["trim_last_layer_attn_fold_shared"]["edits"],
+        (
+            "            hidden_states, block_input, injection = attn_hc.combine_and_mix(\n",  # noqa: E501
+            "            attn_hc._gleipnir_defer = trim_rows is None\n"
+            "            hidden_states, block_input, injection = attn_hc.combine_and_mix(\n",  # noqa: E501
+        ),
+    ],
+}
+
+
 def patched(source: str, patch: dict) -> str:
     """Apply a patch's edits: ``edits`` [(anchor, replacement)], or one
     ``anchor`` with ``replace`` or ``insert_before``."""

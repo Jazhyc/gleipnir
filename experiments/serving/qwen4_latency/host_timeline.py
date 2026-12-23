@@ -152,6 +152,9 @@ def main() -> None:
     parser.add_argument("--passes", type=int, default=2)
     parser.add_argument("--prefix-caching", action="store_true")
     parser.add_argument("--trace", type=int, default=0)
+    parser.add_argument(
+        "--cprofile", action="store_true", help="also profile a pass by function"
+    )
     args = parser.parse_args()
 
     wrapped = [t for t, e in TARGETS if wrap(t, e)]
@@ -263,6 +266,20 @@ def main() -> None:
         + "\n"
     )
     summarize(out, untimed, missing)
+    if args.cprofile:
+        import cProfile
+        import pstats
+
+        profile = cProfile.Profile()
+        for row in rows:
+            request = prompt(row)
+            torch.cuda.synchronize()
+            profile.enable()
+            llm.generate(request, sampling, use_tqdm=False)
+            profile.disable()
+        profile.dump_stats(args.output / "host.pstats")
+        for order in ("tottime", "cumtime"):
+            pstats.Stats(profile).sort_stats(order).print_stats(70)
     if args.trace:
         kernels = {}
         for _, row in traced_rows(rows, args.trace):

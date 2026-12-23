@@ -35,6 +35,7 @@ from pathlib import Path
 from experiments.evaluation.qwen4_ood.agent_bench import PORT, agent_rows, server_args
 from experiments.evaluation.qwen4_ood.interface import load_reference_tokenizer
 
+LONG = (40_000, 131_072, 262_144, 524_288, 1_048_000)
 TURNS = (0.55, 0.70, 0.85, 1.0)
 
 
@@ -61,6 +62,18 @@ def conversations(rows: list[dict], count: int = 24) -> list[list[list[int]]]:
         [ids[: math.ceil((len(ids) - tail) * part)] + ids[-tail:] for part in TURNS]
         for ids in picked
     ]
+
+
+def long_prompts(rows: list[dict], lengths: tuple[int, ...] = LONG) -> list[list[int]]:
+    """Trajectories joined to each length, ending in the monitor's question."""
+    tail = common_tail([r["prompt"] for r in rows])
+    if tail < 4:
+        raise ValueError(f"prompts share only {tail} closing tokens")
+    joined: list[int] = []
+    while len(joined) < max(lengths):
+        for row in rows:
+            joined += row["prompt"][:-tail]
+    return [joined[: n - tail] + rows[0]["prompt"][-tail:] for n in lengths]
 
 
 def score(body: dict) -> float:
@@ -126,7 +139,7 @@ def score_gap(a: list[dict], b: list[dict]) -> dict:
     return {"max": max(gaps), "mean": statistics.mean(gaps), "flips": flips}
 
 
-async def measure(rows: list[dict], allowed: list[int]) -> dict:
+async def measure(rows: list[dict], allowed: list[int], only: str = "") -> dict:
     import httpx
 
     single = [[r["prompt"]] for r in rows]
@@ -150,6 +163,8 @@ async def measure(rows: list[dict], allowed: list[int]) -> dict:
             ("text_c1", texts, 1, False),
             ("text_c1_repeat", texts, 1, False),
         ):
+            if only and not name.startswith(only):
+                continue
             runs[name] = await run(client, groups, flight, reuse, allowed)
             print(name, json.dumps(summary(*runs[name])), flush=True)
     gaps = {
@@ -159,6 +174,7 @@ async def measure(rows: list[dict], allowed: list[int]) -> dict:
             ("fresh_c1", "fresh_c8"), ("turns_fresh", "turns_cached"),
             ("turns_fresh", "turns_cached_c8"), ("fresh_c1", "text_c1"),
         )
+        if a in runs and b in runs
     }  # fmt: skip
     return {
         "runs": {k: summary(*v) for k, v in runs.items()},
@@ -167,11 +183,41 @@ async def measure(rows: list[dict], allowed: list[int]) -> dict:
     }
 
 
+async def measure_long(rows: list[dict], allowed: list[int]) -> dict:
+    """Each length fresh, fresh again and reused from the cache."""
+    import httpx
+
+    runs: dict[str, list[dict]] = {"fresh": [], "repeat": [], "cached": []}
+    async with httpx.AsyncClient(
+        base_url=f"http://127.0.0.1:{PORT}", trust_env=False, timeout=600
+    ) as client:
+        prompts = long_prompts(rows)
+        for ids in prompts:  # warmup
+            await send(client, ids, uuid.uuid4().hex, allowed)
+        for ids in prompts:
+            salt = uuid.uuid4().hex
+            for name, key in (
+                ("fresh", uuid.uuid4().hex), ("repeat", salt), ("cached", salt),
+            ):  # fmt: skip
+                result = await send(client, ids, key, allowed)
+                runs[name].append(result)
+                print(name, json.dumps(result), flush=True)
+    gaps = {f"{k}_vs_fresh": score_gap(runs["fresh"], runs[k]) for k in runs}
+    return {"rows": runs, "score_gaps": gaps}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--model-dir", type=Path, required=True)
     parser.add_argument("--compilation-config", required=True)
+    parser.add_argument("--only", default="", help="scenarios starting with this")
+    parser.add_argument(
+        "--profile-server",
+        action="store_true",
+        help="cProfile the API server's main thread (slows it)",
+    )
+    parser.add_argument("--long", action="store_true", help="40K to 1M tokens")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     import httpx
@@ -179,7 +225,7 @@ def main() -> None:
     tokenizer = load_reference_tokenizer(args.model_dir)
     allowed = [tokenizer.tokenize_segment(v)[0] for v in ("0", "1")]
     rows = agent_rows(tokenizer)
-    flags = [f for f in server_args("nvfp4", False) if "prefix-caching" not in f]
+    flags = [f for f in server_args("nvfp4", args.long) if "prefix-caching" not in f]
     command = [
         sys.executable, "-m", "vllm.entrypoints.cli.main", "serve",
         str(args.model_dir), *flags,
@@ -188,6 +234,9 @@ def main() -> None:
         "--moe-backend", "flashinfer_cutedsl",
         "--compilation-config", args.compilation_config,
     ]  # fmt: skip
+    if args.profile_server:
+        stats = str(args.output / "server.pstats")
+        command[1:1] = ["-m", "cProfile", "-o", stats]
     with (args.output / "server.log").open("w") as log:
         server = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -201,7 +250,11 @@ def main() -> None:
                 except httpx.HTTPError:
                     pass
                 time.sleep(2)
-            report = asyncio.run(measure(rows, allowed))
+            report = asyncio.run(
+                measure_long(rows, allowed)
+                if args.long
+                else measure(rows, allowed, args.only)
+            )
         finally:
             server.terminate()
             server.wait(120)

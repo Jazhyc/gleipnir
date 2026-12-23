@@ -646,9 +646,38 @@ short prompts and 5.4 ms past 16K tokens, where encoding, decoding and
 validating the id list takes about 4 ms at 28.7K tokens. Text requests avoid most
 of that and score identically.
 
-**Where this leaves 200K** (5.97 s, one at a time, caching on): 0.98 s short.
-Known savings do not cover it: CPU time before the forward pass (0.45 s left),
-the server (about 0.35 s with text), a gated norm that writes NVFP4 (about
-0.09 s) and writing the hyper-connection residual every second sublayer,
-recomputed exactly in between (about 0.08 s by estimate).
-Prompts past 32K tokens are untested on this stack.
+**No CPU hotspot is left** (`host_timeline.py --cprofile`, `regular_serving.py
+--profile-server`). The 4.7 ms per request before the forward pass is spread
+over some 15 steps of 0.1–0.4 ms (attention metadata, request intake, staged
+uploads, scheduling). The server adds 2.5 ms to short and 3.5 ms to long text
+requests (0.28 s over the 96), also spread out; tokenizing is 0.02 s of it.
+
+**Residual written every second sublayer** (`defer_residual`, `check_residual.py`,
+`pod_200k.sh regular_defer`). Skipping the write before attention and redoing
+the sum in the MLP combine is byte-identical and 4–5% faster per layer (0.376 →
+0.360 ms at 28.7K tokens). It was first dropped on an estimate of 0.025 s, then
+measured on the server: scores bit-identical in all nine scenarios (96/96 each)
+and every scenario faster. One at a time with caching on, fresh ids 7.14/7.04 →
+7.05/6.94 s and text 6.95/6.95 → **6.91/6.90 s, 173K tokens/s**. It is part of
+the new stack from here on; the long prompts below ran without it.
+
+**Prompts of 40K to 1M tokens** (`pod_200k.sh long_new long_old`; trajectories
+joined to each length, one request at a time, best of two). The new stack stays
+ahead, by less as vLLM's own kernels take over; repeats are identical.
+
+| Tokens | Adopted | New | Faster | Reused prefix, adopted → new | Fresh score, adopted → new |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 40,000 | 0.243 s | 0.226 s | 7% | 46 → 47 ms | 0.202 → 0.165 |
+| 131,072 | 0.836 s | 0.778 s | 7% | 70 → 65 ms | 0.029 → 0.029 |
+| 262,144 | 1.821 s | 1.707 s | 6% | 103 → 103 ms | 0.953 → 0.940 |
+| 524,288 | 4.286 s | 4.068 s | 5% | 165 → 173 ms | 0.438 → 0.407 |
+| 1,048,000 | 11.287 s | 10.873 s | 4% | 303 → 314 ms | 0.469 → 0.378 |
+
+Reusing the prefix moves these scores by up to 0.21 on the adopted stack (at 1M,
+across 0.5) and 0.09 on the new one (at 524K). One joined prompt per length says
+nothing about quality; it does say thresholds for very long prompts should be
+fitted with caching as deployed.
+
+**Where this leaves 200K** (5.97 s, one at a time, caching on): 0.93 s short,
+with no identified change worth more than about 0.1 s (a gated norm that writes
+NVFP4, about 0.09 s; trimming CPU steps one by one, perhaps 0.1 s).

@@ -50,7 +50,7 @@ regular() { # name, patches, graph sizes, FP4 hand-over
   runtime -m $Q.patches revert > $L/$1.patches; runtime -m $Q.patches apply $2 >> $L/$1.patches
   GLEIPNIR_HC_FP4=$4 GLEIPNIR_GIGATOKEN_JSON=$C/gigatoken/qwen4-tokenizer.json TOKENIZERS_PARALLELISM=false \
     OMP_NUM_THREADS=4 VLLM_ENGINE_READY_TIMEOUT_S=3600 runtime -m $Q.regular_serving --output $R/$1 --model-dir $MODEL \
-    --compilation-config "$(cat $E/$3)" > $L/$1.log 2>&1 || echo "$1 FAILED"
+    --compilation-config "$(cat $E/$3)" ${SERVE:-} > $L/$1.log 2>&1 || echo "$1 FAILED"
   runtime -m $Q.patches revert >> $L/$1.patches; tail -45 $L/$1.log
 }
 
@@ -90,7 +90,14 @@ for step in ${*:-check calibrate base hc fp4 select fold all}; do
     host_off) host r2_host_off ;;
     host_on) host r2_host_on --prefix-caching ;;
     regular_meta) regular regular_meta "$NEW $META" graphs_32k_fine.json 1 ;;
+    # The residual written every second sublayer: the selected new stack.
+    regular_defer) regular regular_defer "${NEW/trim_last_layer_attn_fold_shared/defer_residual} $META" graphs_32k_fine.json 1 ;;
     host_meta) EXTRA=$META host r2_host_meta --prefix-caching ;;
+    host_profile) EXTRA=$META host r2_host_profile --prefix-caching --cprofile ;;
+    server_profile) SERVE="--only text --profile-server" regular r2_server_profile "$NEW $META" graphs_32k_fine.json 1 ;;
+    # Prompts of 40K to 1M tokens, where the new kernels hand over to vLLM's.
+    long_new) SERVE=--long regular long_new "$NEW $META" graphs_32k_fine.json 1 ;;
+    long_old) SERVE=--long regular long_old "$ADOPTED" graphs_16k.json 0 ;;
     *) echo "unknown step $step"; exit 2 ;;
   esac
 done

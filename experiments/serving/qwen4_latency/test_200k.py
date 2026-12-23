@@ -120,3 +120,13 @@ def test_checkpoint_metadata_is_shared_only_between_like_prefills():
     assert not reusable(metadata(checkpoint=None), offsets)
     assert not reusable(metadata(num_decodes=1), offsets)
     assert not reusable(metadata(flashinfer_checkpoint_plan=None), offsets)
+
+
+def test_long_prompts_have_the_length_and_the_question():
+    from experiments.serving.qwen4_latency.regular_serving import long_prompts
+
+    tail = [901, 902, 903, 904, 905]
+    rows = [{"prompt": [i] * n + tail} for i, n in enumerate((30, 50))]
+    prompts = long_prompts(rows, (100, 333))
+    assert [len(p) for p in prompts] == [100, 333]
+    assert all(p[-5:] == tail and 901 not in p[:-5] for p in prompts)

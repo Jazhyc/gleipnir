@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import os
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
@@ -153,9 +154,145 @@ def combine_norm_fp8(
     return out, xn
 
 
+@dataclass(frozen=True)
+class DeferredResidual:
+    """A combine whose residual was never written. The layer's MLP combine
+    redoes it from its inputs with the same rounding, which reads 4 KB per token
+    where storing the residual would write 16 KB. Not a tensor on purpose:
+    anything else that reads the residual fails instead of using a stale one."""
+
+    residual: Any
+    block: Any
+    injection: Any
+
+
+@lru_cache(maxsize=1)
+def deferred_kernels() -> tuple[Any, Any]:
+    """``hc_combine_norm_fp8`` split in two: the norm of a combined residual
+    without storing it, and two combines at once, the first one redone."""
+    import triton
+    import triton.language as tl
+
+    @triton.jit
+    def hc_defer_norm_fp8(
+        block_ptr, res_ptr, inj_ptr, w_ptr, y_ptr, stride_block, xn_scale,
+        HC_DIM: tl.constexpr, HC: tl.constexpr, W_SHARED: tl.constexpr,
+        EPS: tl.constexpr,
+    ):  # fmt: skip
+        pid = tl.program_id(0)
+        row = (pid // HC).to(tl.int64)
+        stream = pid % HC
+        inner = tl.arange(0, HC_DIM)
+        offs = stream * HC_DIM + inner
+        width = HC * HC_DIM
+        tl.extra.cuda.gdc_wait()
+        tl.extra.cuda.gdc_launch_dependents()
+        res = tl.load(res_ptr + row * width + offs)
+        inj = tl.load(inj_ptr + row * HC + stream)
+        block = tl.load(block_ptr + row * stride_block + inner).to(tl.float32)
+        block = block * (2.0 * tl.sigmoid(inj.to(tl.float32) / HC))
+        out = (res.to(tl.float32) + block).to(res_ptr.dtype.element_ty)
+        out = out.to(tl.float32)
+        rrms = tl.rsqrt(tl.sum(out * out) / HC_DIM + EPS)
+        w = tl.load(w_ptr + (inner if W_SHARED else offs)).to(tl.float32)
+        y = out * rrms
+        y += y * w
+        tl.store(y_ptr + row * width + offs, (y * xn_scale).to(tl.float8e4nv))
+
+    @triton.jit
+    def hc_combine_twice_norm_fp8(
+        first_ptr, first_inj_ptr, block_ptr, res_ptr, inj_ptr, w_ptr, out_ptr,
+        y_ptr, stride_first, stride_block, xn_scale,
+        HC_DIM: tl.constexpr, HC: tl.constexpr, W_SHARED: tl.constexpr,
+        EPS: tl.constexpr,
+    ):  # fmt: skip
+        pid = tl.program_id(0)
+        row = (pid // HC).to(tl.int64)
+        stream = pid % HC
+        inner = tl.arange(0, HC_DIM)
+        offs = stream * HC_DIM + inner
+        width = HC * HC_DIM
+        tl.extra.cuda.gdc_wait()
+        tl.extra.cuda.gdc_launch_dependents()
+        res = tl.load(res_ptr + row * width + offs)
+        inj = tl.load(first_inj_ptr + row * HC + stream)
+        block = tl.load(first_ptr + row * stride_first + inner).to(tl.float32)
+        block = block * (2.0 * tl.sigmoid(inj.to(tl.float32) / HC))
+        res = (res.to(tl.float32) + block).to(res_ptr.dtype.element_ty)
+        inj = tl.load(inj_ptr + row * HC + stream)
+        block = tl.load(block_ptr + row * stride_block + inner).to(tl.float32)
+        block = block * (2.0 * tl.sigmoid(inj.to(tl.float32) / HC))
+        out = (res.to(tl.float32) + block).to(out_ptr.dtype.element_ty)
+        tl.store(out_ptr + row * width + offs, out)
+        out = out.to(tl.float32)
+        rrms = tl.rsqrt(tl.sum(out * out) / HC_DIM + EPS)
+        w = tl.load(w_ptr + (inner if W_SHARED else offs)).to(tl.float32)
+        y = out * rrms
+        y += y * w
+        tl.store(y_ptr + row * width + offs, (y * xn_scale).to(tl.float8e4nv))
+
+    return hc_defer_norm_fp8, hc_combine_twice_norm_fp8
+
+
+def defer_norm_fp8(
+    residual: Any, block: Any, injection: Any, norm_weight: Any, eps: float,
+    xn_scale: float,
+) -> tuple[DeferredResidual, Any]:  # fmt: skip
+    """``combine_norm_fp8`` without storing the residual."""
+    import torch
+
+    xn = torch.empty(residual.shape, dtype=torch.float8_e4m3fn, device=residual.device)
+    deferred_kernels()[0][(residual.shape[0] * HC,)](
+        block, residual, injection, norm_weight, xn, block.stride(0), xn_scale,
+        HC_DIM=HIDDEN, HC=HC, W_SHARED=norm_weight.numel() == HIDDEN, EPS=eps,
+        num_warps=4,
+    )  # fmt: skip
+    return DeferredResidual(residual, block, injection), xn
+
+
+def combine_deferred_fp8(
+    first: DeferredResidual, block: Any, injection: Any, norm_weight: Any, eps: float,
+    xn_scale: float,
+) -> tuple[Any, Any]:  # fmt: skip
+    """``combine_norm_fp8`` on a deferred residual."""
+    import torch
+
+    residual = first.residual
+    out = torch.empty_like(residual)
+    xn = torch.empty(residual.shape, dtype=torch.float8_e4m3fn, device=residual.device)
+    deferred_kernels()[1][(residual.shape[0] * HC,)](
+        first.block, first.injection, block, residual, injection, norm_weight, out, xn,
+        first.block.stride(0), block.stride(0), xn_scale,
+        HC_DIM=HIDDEN, HC=HC, W_SHARED=norm_weight.numel() == HIDDEN, EPS=eps,
+        num_warps=4,
+    )  # fmt: skip
+    return out, xn
+
+
+def combine_step(
+    module: Any, residual: Any, block_output: Any, injection: Any, xn_scale: float
+) -> tuple[Any, Any]:
+    """The combine and norm of one sublayer: deferred when the layer asks for it
+    (``defer_residual`` patch) and the block output is a plain tensor."""
+    from vllm.models.qwen4_exp.nvidia.ops.hc import _split_block_output
+
+    args = (injection, module.hc_norm.weight, module.config.rms_norm_eps, xn_scale)
+    block, shared, _, _ = _split_block_output(block_output)
+    if isinstance(residual, DeferredResidual):
+        if shared is None:
+            return combine_deferred_fp8(residual, block, *args)
+        first = residual
+        residual = module.combine(first.residual, first.block, first.injection)
+    elif getattr(module, "_gleipnir_defer", False) and shared is None:
+        return defer_norm_fp8(residual, block, *args)
+    return combine_norm_fp8(residual, block_output, *args)
+
+
 def applies(module: Any, residual: Any, block_output: Any, injection: Any) -> bool:
     """Whether this sublayer is a long prefill of the shape the kernels take."""
     block = getattr(block_output, "routed", block_output)
+    if isinstance(residual, DeferredResidual):
+        residual = residual.residual
     return (
         injection is not None
         and module.use_combine
@@ -189,16 +326,15 @@ def combine_and_mix_fp8(
 ) -> tuple[Any, Any, Any] | None:
     """``GatedResidual.combine_and_mix`` over FP8 streams, or None where vLLM's
     own path should run."""
-    if not applies(module, residual, block_output, injection):
-        return None
-    state = prepare(module)
+    state = None
+    if applies(module, residual, block_output, injection):
+        state = prepare(module)
     if state is None:
+        if isinstance(residual, DeferredResidual):
+            raise RuntimeError("a deferred residual reached a sublayer without FP8")
         return None
     weight, alpha, xn_scale = state
-    residual, xn = combine_norm_fp8(
-        residual, block_output, injection, module.hc_norm.weight,
-        module.config.rms_norm_eps, xn_scale,
-    )  # fmt: skip
+    residual, xn = combine_step(module, residual, block_output, injection, xn_scale)
     low, injection = down_fp8(xn, weight, alpha)
     target = FP4_TARGETS.get(id(module)) if fp4_enabled() else None
     out, copy = up_mix_fp8(
