@@ -24,6 +24,7 @@ def library() -> ctypes.CDLL:
     lib.gleipnir_hc_up_fp8.argtypes = [
         ptr, ptr, ptr, ptr, i64, f32, ctypes.c_int, ptr, ptr, f32, ptr,
     ]  # fmt: skip
+    lib.gleipnir_moe_finalize.argtypes = [ptr] * 4 + [i64] * 4 + [ptr]
     lib.gleipnir_qsa_select.argtypes = [ptr] * 8 + [i64, ptr] + [i64] * 6 + [ptr]
     return lib
 

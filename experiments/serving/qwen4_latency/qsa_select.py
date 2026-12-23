@@ -25,10 +25,8 @@ def refusal(q: Any, keys: Any, metadata: Any, visible: Any, out: Any) -> str | N
     """Why vLLM's path should run instead, or None."""
     import torch
 
-    ints = (
-        metadata.block_table, metadata.query_start_loc, metadata.logical_positions,
-        visible, out,
-    )  # fmt: skip
+    # logical_positions is int64 in vLLM and cast below.
+    ints = (metadata.block_table, metadata.query_start_loc, visible, out)
     fp8 = torch.float8_e4m3fn
     if metadata.num_decode_tokens:
         return "decode rows"
@@ -78,7 +76,7 @@ def select_fused(
     call(
         "gleipnir_qsa_select", q, keys, table.contiguous(),
         metadata.query_start_loc.contiguous(),
-        metadata.logical_positions[:tokens].contiguous(), visible,
+        metadata.logical_positions[:tokens].int().contiguous(), visible,
         torch.empty(tokens, PACKED, dtype=torch.int32, device=q.device),
         torch.empty(workspace, dtype=torch.uint8, device=q.device), workspace,
         out, tokens, table.shape[0], tiles,

@@ -75,7 +75,8 @@ FLAGS=(-O3 -std=c++20 --allow-unsupported-compiler --expt-relaxed-constexpr -Xco
 # hc_fp8 reads E4M3 subnormals as float subnormals: no --use_fast_math there.
 "$NVCC" "${FLAGS[@]}" "$@" -c hc_fp8.cu -o "$TOOLS/hc_fp8.o" & A=$!
 "$NVCC" "${FLAGS[@]}" "$@" --use_fast_math -c qsa_select.cu -o "$TOOLS/qsa_select.o" & B=$!
-wait $A; wait $B
-"$NVCC" -shared -Xcompiler -fPIC --allow-unsupported-compiler "$@" "$TOOLS/hc_fp8.o" "$TOOLS/qsa_select.o" \
+"$NVCC" "${FLAGS[@]}" "$@" -c moe_finalize.cu -o "$TOOLS/moe_finalize.o" & C=$!
+wait $A; wait $B; wait $C
+"$NVCC" -shared -Xcompiler -fPIC --allow-unsupported-compiler "$@" "$TOOLS/hc_fp8.o" "$TOOLS/qsa_select.o" "$TOOLS/moe_finalize.o" \
   -o libgleipnir_qwen4.so -cudart=static
 sha256sum libgleipnir_qwen4.so

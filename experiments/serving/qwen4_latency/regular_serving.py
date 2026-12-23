@@ -1,0 +1,209 @@
+"""Regular serving of the latency stack: prefix caching on, overlapping
+requests and growing conversations, not one fresh prompt at a time.
+
+One `vllm serve` with prefix caching, then:
+
+- ``fresh_cN``: the 96 trajectories, N requests in flight, nothing cached (a
+  new ``cache_salt`` per pass);
+- ``turns_cached`` / ``turns_fresh``: 24 trajectories, each sent as four
+  growing turns (55, 70, 85 and 100% of the trajectory, then the question),
+  with and without reuse of the earlier turns; ``turns_cached_c8`` runs eight
+  conversations at once.
+
+Scores (P("1") from the literal 0/1 logprobs) are compared across scenarios:
+the stock stack's own differences are the yardstick. Lengths are the prompts'
+own, so nothing here depends on a repeated length.
+
+    python -m experiments.serving.qwen4_latency.regular_serving \\
+        --output results/qwen4_latency/regular_new --model-dir MODEL \\
+        --compilation-config "$(cat graphs_32k_fine.json)"
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import math
+import statistics
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+from experiments.evaluation.qwen4_ood.agent_bench import PORT, agent_rows, server_args
+from experiments.evaluation.qwen4_ood.interface import load_reference_tokenizer
+
+TURNS = (0.55, 0.70, 0.85, 1.0)
+
+
+def common_tail(prompts: list[list[int]]) -> int:
+    """Tokens every prompt ends with: the monitor's question and answer turn."""
+    shortest = min(map(len, prompts))
+    for n in range(shortest):
+        if len({ids[-1 - n] for ids in prompts}) > 1:
+            return n
+    return shortest
+
+
+def conversations(rows: list[dict], count: int = 24) -> list[list[list[int]]]:
+    """``count`` trajectories spread over the lengths, as growing prompts. Each
+    turn is a longer part of the trajectory followed by the same question, as a
+    monitor would send it."""
+    ordered = sorted(rows, key=lambda r: (r["prompt_tokens"], r["id"]))
+    tail = common_tail([r["prompt"] for r in ordered])
+    if tail < 4:
+        raise ValueError(f"prompts share only {tail} closing tokens")
+    step = (len(ordered) - 1) / (count - 1)
+    picked = [ordered[round(i * step)]["prompt"] for i in range(count)]
+    return [
+        [ids[: math.ceil((len(ids) - tail) * part)] + ids[-tail:] for part in TURNS]
+        for ids in picked
+    ]
+
+
+def score(body: dict) -> float:
+    """A missing answer token is an error: it would read as a score of 0 or 1."""
+    top = body["choices"][0]["logprobs"]["top_logprobs"][0]
+    return 1.0 / (1.0 + math.exp(top["0"] - top["1"]))
+
+
+async def send(client, ids: list[int], salt: str, allowed: list[int]) -> dict:
+    before = time.perf_counter()
+    response = await client.post(
+        "/v1/completions",
+        json={
+            "model": "qwen4", "prompt": ids, "max_tokens": 1, "temperature": 0,
+            "logprobs": 2, "allowed_token_ids": allowed, "cache_salt": salt,
+        },
+    )  # fmt: skip
+    response.raise_for_status()
+    elapsed = time.perf_counter() - before
+    body = response.json()
+    details = body["usage"].get("prompt_tokens_details") or {}
+    return {
+        "tokens": len(ids),
+        "cached": details.get("cached_tokens") or 0,
+        "seconds": elapsed,
+        "score": score(body),
+    }
+
+
+async def run(client, groups: list[list[list[int]]], flight: int, reuse: bool, allowed):
+    """Each group is sent in order; ``flight`` groups at a time."""
+    gate = asyncio.Semaphore(flight)
+
+    async def one(group):
+        async with gate:
+            salt = uuid.uuid4().hex
+            return [
+                await send(client, ids, salt if reuse else uuid.uuid4().hex, allowed)
+                for ids in group
+            ]
+
+    before = time.perf_counter()
+    done = await asyncio.gather(*(one(g) for g in groups))
+    wall = time.perf_counter() - before
+    return [r for group in done for r in group], wall
+
+
+def summary(results: list[dict], wall: float) -> dict:
+    tokens, cached = (sum(r[k] for r in results) for k in ("tokens", "cached"))
+    return {
+        "requests": len(results), "tokens": tokens, "cached_tokens": cached,
+        "wall_seconds": wall, "tokens_per_second": tokens / wall,
+        "computed_tokens_per_second": (tokens - cached) / wall,
+        "p50_ms": 1000 * statistics.median(r["seconds"] for r in results),
+    }  # fmt: skip
+
+
+def score_gap(a: list[dict], b: list[dict]) -> dict:
+    gaps = [abs(x["score"] - y["score"]) for x, y in zip(a, b, strict=True)]
+    flips = sum(
+        (x["score"] > 0.5) != (y["score"] > 0.5) for x, y in zip(a, b, strict=True)
+    )
+    return {"max": max(gaps), "mean": statistics.mean(gaps), "flips": flips}
+
+
+async def measure(rows: list[dict], allowed: list[int]) -> dict:
+    import httpx
+
+    single = [[r["prompt"]] for r in rows]
+    talks = conversations(rows)
+    async with httpx.AsyncClient(
+        base_url=f"http://127.0.0.1:{PORT}", trust_env=False, timeout=600
+    ) as client:
+        await run(client, single, 8, False, allowed)  # warmup
+        await run(client, talks, 1, True, allowed)
+        runs = {}
+        for name, groups, flight, reuse in (
+            ("fresh_c1", single, 1, False),
+            ("fresh_c1_repeat", single, 1, False),
+            ("fresh_c2", single, 2, False),
+            ("fresh_c8", single, 8, False),
+            ("turns_fresh", talks, 1, False),
+            ("turns_cached", talks, 1, True),
+            ("turns_cached_c8", talks, 8, True),
+        ):
+            runs[name] = await run(client, groups, flight, reuse, allowed)
+            print(name, json.dumps(summary(*runs[name])), flush=True)
+    gaps = {
+        f"{b}_vs_{a}": score_gap(runs[a][0], runs[b][0])
+        for a, b in (
+            ("fresh_c1", "fresh_c1_repeat"), ("fresh_c1", "fresh_c2"),
+            ("fresh_c1", "fresh_c8"), ("turns_fresh", "turns_cached"),
+            ("turns_fresh", "turns_cached_c8"),
+        )
+    }  # fmt: skip
+    return {
+        "runs": {k: summary(*v) for k, v in runs.items()},
+        "score_gaps": gaps,
+        "rows": {k: v[0] for k, v in runs.items()},
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--model-dir", type=Path, required=True)
+    parser.add_argument("--compilation-config", required=True)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=False)
+    import httpx
+
+    tokenizer = load_reference_tokenizer(args.model_dir)
+    allowed = [tokenizer.tokenize_segment(v)[0] for v in ("0", "1")]
+    rows = agent_rows(tokenizer)
+    flags = [f for f in server_args("nvfp4", False) if "prefix-caching" not in f]
+    command = [
+        sys.executable, "-m", "vllm.entrypoints.cli.main", "serve",
+        str(args.model_dir), *flags,
+        "--enable-prefix-caching", "--enable-prompt-tokens-details",
+        "--engram-config", '{"cpu_offload": false}',
+        "--moe-backend", "flashinfer_cutedsl",
+        "--compilation-config", args.compilation_config,
+    ]  # fmt: skip
+    with (args.output / "server.log").open("w") as log:
+        server = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            while True:
+                if server.poll() is not None:
+                    raise RuntimeError("vLLM server exited during startup")
+                try:
+                    url = f"http://127.0.0.1:{PORT}/health"
+                    if httpx.get(url, timeout=5).is_success:
+                        break
+                except httpx.HTTPError:
+                    pass
+                time.sleep(2)
+            report = asyncio.run(measure(rows, allowed))
+        finally:
+            server.terminate()
+            server.wait(120)
+    (args.output / "report.json").write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps(report["score_gaps"], indent=1))
+
+
+if __name__ == "__main__":
+    main()

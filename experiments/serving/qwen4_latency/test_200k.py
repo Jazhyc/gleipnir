@@ -73,3 +73,22 @@ def test_shared_expert_is_appended_to_the_routing() -> None:
     assert torch.equal(new_weights[:, 2:], gate)
     with pytest.raises(RuntimeError):  # the gate is used once
         shared_fold.append_shared(folded, ids, weights)
+
+
+def test_conversation_turns_keep_the_closing_question():
+    from experiments.serving.qwen4_latency.regular_serving import (
+        common_tail,
+        conversations,
+    )
+
+    tail = [901, 902, 903, 904, 905]
+    rows = [
+        {"id": str(i), "prompt_tokens": n + 5, "prompt": [i] * n + tail}
+        for i, n in enumerate((100, 200, 300))
+    ]
+    assert common_tail([r["prompt"] for r in rows]) == 5
+    talks = conversations(rows, count=3)
+    lengths = [len(t) for t in talks[1]]
+    assert lengths == sorted(set(lengths)) and lengths[-1] == 205
+    assert all(turn[-5:] == tail for talk in talks for turn in talk)
+    assert talks[2][-1] == rows[2]["prompt"]

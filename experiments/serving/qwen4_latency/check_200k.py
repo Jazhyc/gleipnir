@@ -187,7 +187,7 @@ def select() -> None:
         cu = torch.tensor(starts, dtype=torch.int32, device=CUDA)
         metadata = SimpleNamespace(
             num_decode_tokens=0, compress_ratio=4, block_table=table,
-            query_start_loc=cu, logical_positions=pos, max_seq_len=max_len,
+            query_start_loc=cu, logical_positions=pos.long(), max_seq_len=max_len,
         )  # fmt: skip
         out = torch.full((tokens, 512), -7, dtype=torch.int32, device=CUDA)
         theirs = out.clone()

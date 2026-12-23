@@ -26,7 +26,7 @@ runtime() {
     CUDA_HOME=/usr/local/cuda VLLM_CACHE_ROOT=$C/vllm TRITON_CACHE_DIR=$C/triton \
     TORCHINDUCTOR_CACHE_DIR=$C/inductor FLASHINFER_WORKSPACE_BASE=$C/flashinfer \
     VLLM_WORKER_MULTIPROC_METHOD=spawn HF_HOME=/root/hf-qwen4 HF_HUB_OFFLINE=1 \
-    GLEIPNIR_CANONICAL_TOPK=stock GLEIPNIR_CANONICAL_SETTLE=split $RT/bin/python "$@"
+    GLEIPNIR_CANONICAL_TOPK=stock GLEIPNIR_CANONICAL_SETTLE=split ${PIN:+taskset -c $PIN} $RT/bin/python "$@"
 }
 # Scores to compare with: today's adopted stack once it has run, else the recorded one.
 BASE_SCORES=$R/graphs_16k_v2/profile/scores.json
@@ -40,6 +40,15 @@ trial() { # name, patches, FP4 hand-over, rows to trace
   TRIAL=$1 PATCHES=$2 GLEIPNIR_HC_FP4=$3 SUBSET=$4 BASE=${5:-$BASE_SCORES} \
     ${PIN:+taskset -c $PIN} bash $E/trial.sh > $L/$1.log 2>&1 || { rm -f $R/$1/trial.json; echo "$1 FAILED"; tail -20 $L/$1.log; return 1; }
   echo "$1 $(cat $R/$1/trial.json)"
+}
+
+regular() { # name, patches, graph sizes, FP4 hand-over
+  [ -f $R/$1/report.json ] && { echo "$1 already done"; return; }
+  runtime -m $Q.patches revert > $L/$1.patches; runtime -m $Q.patches apply $2 >> $L/$1.patches
+  GLEIPNIR_HC_FP4=$4 GLEIPNIR_GIGATOKEN_JSON=$C/gigatoken/qwen4-tokenizer.json TOKENIZERS_PARALLELISM=false \
+    OMP_NUM_THREADS=4 VLLM_ENGINE_READY_TIMEOUT_S=3600 runtime -m $Q.regular_serving --output $R/$1 --model-dir $MODEL \
+    --compilation-config "$(cat $E/$3)" > $L/$1.log 2>&1 || echo "$1 FAILED"
+  runtime -m $Q.patches revert >> $L/$1.patches; tail -45 $L/$1.log
 }
 
 runtime -m experiments.evaluation.qwen4_ood.canonical_topk > $L/canonical_topk.txt
@@ -61,6 +70,10 @@ for step in ${*:-check calibrate base hc fp4 select fold all}; do
     all) trial r2_all "$FOLD hc_fp8 nvfp4_from_mix qsa_fused_select" 1 24 ;;
     # The same with prefill graphs to 32K: eager prompts wait on kernel launches.
     all32) COMPILATION=$(cat $E/graphs_32k_fine.json) trial ${NAME:-r2_all_g32} "$FOLD hc_fp8 nvfp4_from_mix qsa_fused_select" 1 6 ;;
+    # Prefix caching, overlapping requests and growing conversations, on the
+    # adopted stack and on this one.
+    regular_old) regular regular_old "$ADOPTED" graphs_16k.json 0 ;;
+    regular_new) regular regular_new "$FOLD hc_fp8 nvfp4_from_mix qsa_fused_select" graphs_32k_fine.json 1 ;;
     *) echo "unknown step $step"; exit 2 ;;
   esac
 done
