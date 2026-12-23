@@ -332,6 +332,89 @@ PATCHES["qsa_fp8_query"] = {
     ),
 }
 
+# FlashInfer's direct sparse-attention kernel, forked (qsa_direct.py). It carries
+# qsa_nvfp4_g16 (same file). The gate may arrive as a strided view of QKV.
+PATCHES["qsa_direct"] = {
+    "file": PATCHES["qsa_nvfp4_g16"]["file"],
+    "stock_sha256": PATCHES["qsa_nvfp4_g16"]["stock_sha256"],
+    "edits": [
+        (
+            PATCHES["qsa_nvfp4_g16"]["anchor"],
+            PATCHES["qsa_nvfp4_g16"]["insert_before"]
+            + PATCHES["qsa_nvfp4_g16"]["anchor"],
+        ),
+        (
+            "    k_hnd, v_hnd = k.transpose(1, 2), v.transpose(1, 2)\n",
+            "    from experiments.serving.qwen4_latency.qsa_direct import prefill_direct\n"  # noqa: E501
+            "\n"
+            "    if prefill_direct(\n"
+            "        q, k, v, block_ids, table, token_to_req, positions, metadata,\n"
+            "        1 if force_single_query else metadata.group, compress_ratio,\n"
+            "        is_prefill, out, gate,\n"
+            "    ):\n"
+            "        return\n"
+            "    gate = gate.contiguous()\n"
+            "    k_hnd, v_hnd = k.transpose(1, 2), v.transpose(1, 2)\n",
+        ),
+        (  # Its scratch and offsets must exist before a graph captures them.
+            "    return QSAPrimTSMetadata(\n"
+            "        group,\n"
+            "        routes,\n"
+            "        offsets,\n"
+            "        query_layout,\n"
+            "        eager_plan_limit,\n"
+            "        prefill_plan_limit,\n"
+            "        max_seq_len,\n"
+            "        device,\n"
+            "        workspace_buffer,\n"
+            "        cache_group,\n"
+            "    )\n",
+            "    from experiments.serving.qwen4_latency.qsa_direct import prepare_direct\n"  # noqa: E501
+            "\n"
+            "    return prepare_direct(QSAPrimTSMetadata(\n"
+            "        group, routes, offsets, query_layout, eager_plan_limit,\n"
+            "        prefill_plan_limit, max_seq_len, device, workspace_buffer,\n"
+            "        cache_group,\n"
+            "    ))\n",
+        ),
+    ],
+}
+
+# Prepare hands on the gate as a view of QKV instead of copying it; only
+# qsa_direct reads such a view without a copy.
+_QSA_GATE_VIEW = [
+    (
+        "            gate = tl.load(src + MAIN_D + dims)\n"
+        "            tl.store(main_gate_out_ptr + out + dims, gate)\n",
+        "",
+    ),
+    (
+        "    main_gate_out = main_qkv.new_empty(num_tokens, num_main_q_heads, main_head_dim)\n",  # noqa: E501
+        "    main_gate_out = main_qkv[\n"
+        "        :num_tokens, : 2 * num_main_q_heads * main_head_dim\n"
+        "    ].unflatten(1, (num_main_q_heads, 2, main_head_dim))[:, :, 1]\n",
+    ),
+    (
+        "    main_q_out = torch.empty_like(main_gate_out, dtype=main_q_dtype)\n",
+        "    main_q_out = torch.empty(\n"
+        "        main_gate_out.shape, dtype=main_q_dtype, device=main_qkv.device\n"
+        "    )\n",
+    ),
+]
+PATCHES["qsa_gate_view"] = {  # BF16 queries
+    "file": PATCHES["qsa_fp8_query"]["file"],
+    "stock_sha256": PATCHES["qsa_fp8_query"]["stock_sha256"],
+    "edits": _QSA_GATE_VIEW,
+}
+PATCHES["qsa_fp8_query_gate_view"] = {
+    "file": PATCHES["qsa_fp8_query"]["file"],
+    "stock_sha256": PATCHES["qsa_fp8_query"]["stock_sha256"],
+    "edits": [
+        (PATCHES["qsa_fp8_query"]["anchor"], PATCHES["qsa_fp8_query"]["replace"]),
+        *_QSA_GATE_VIEW,
+    ],
+}
+
 # GDN prefill on FlashInfer's cuDNN backend (cuDNN's fused SM100 linear
 # attention) wherever the call needs no state checkpoints and no separate
 # write rows, which that backend lacks; FlashInfer's own kernels otherwise.

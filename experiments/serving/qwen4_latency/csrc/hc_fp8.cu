@@ -1557,4 +1557,4 @@ extern "C" int gleipnir_hc_fuse_fp8(
   return launch_fuse(a, w, first ? kTwice : out ? kPlain : kDefer, sms, stream);
 }
 
-extern "C" int gleipnir_hc_fp8_abi() { return 3; }
+extern "C" int gleipnir_hc_fp8_abi() { return 4; }

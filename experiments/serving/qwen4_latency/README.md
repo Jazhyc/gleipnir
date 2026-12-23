@@ -755,7 +755,7 @@ NVFP4, about 0.09 s; trimming CPU steps one by one, perhaps 0.1 s).
   experts per token.
 - **Expected saving:** at most 0.18 s from the sum and 0.2 s from FC2 if memory
   is what limits both; likely 0.15–0.35 s. With the fused hyper-connection
-  kernel that is roughly 180–190K tokens/s, still short of 200K.
+  kernel that is roughly 180–190K tokens/s, still short of 200K without the sparse attention below.
 - **Accepted when** `expert_check` ([`check_expert_fp8.py`](check_expert_fp8.py))
   passes, `regular_sum` (BF16 rows, our sum kernel) scores identically to
   `regular_defer` and is faster, and `regular_expert8` is faster than
@@ -763,7 +763,46 @@ NVFP4, about 0.09 s; trimming CPU steps one by one, perhaps 0.1 s).
   server gains nothing or scores move by more than about 0.3 or flip several
   verdicts.
 - **To run**, in the same session as the fused kernel (library interface
-  version 3): `pod_200k.sh fuse_check expert_check calibrate_experts
+  version 4): `pod_200k.sh fuse_check expert_check calibrate_experts
   regular_defer regular_fuse regular_sum regular_expert8 regular_expert8_fuse`. `regular_defer`
   is repeated on the new machine, so leave its old results off the Pod. Set the
   tokens per block (`GLEIPNIR_EXPERT_BLOCK`, 4) from `expert_check`'s times.
+
+### Round 3, designed (2026-12-23): direct sparse attention
+
+**Written and compiled without a GPU; nothing here is measured yet.**
+
+- **Where the time goes** (GPU time over the 96 prompts, round 2 traces):
+  attention 0.62 s, prepare 0.12, selection 0.12, scoring 0.04, gate
+  multiply 0.04, unpacking the selection 0.03, attention metadata 0.02.
+- **Attention** ([`qsa_direct.py`](qsa_direct.py), patch `qsa_direct`). A fork of
+  FlashInfer's direct NVFP4 kernel, newer than the server's version:
+  `csrc/build_qsa_prims.sh` fetches it at a pinned commit and applies
+  [`csrc/qsa_prims.patch`](csrc/qsa_prims.patch). It decodes the selected 4-bit
+  K/V rows on chip instead of through a conversion kernel's memory. The fork
+  - runs QK on E4M3 (half the multiplication time of BF16) and keeps V exact in
+    BF16, where the present path rounds both;
+  - multiplies by the gate's sigmoid while storing, so the separate multiply
+    goes, and reads the gate from the QKV projection, so prepare stops copying
+    it (`qsa_fp8_query_gate_view`): about 32 of 60 KB of traffic per token;
+  - accepts vLLM's cache layout (K beside V, any page stride), which upstream
+    would silently hand to its slower path;
+  - blends a tile split between two CTAs in a fixed order, not in the order they
+    finish, so that repeats are identical.
+- **Selection** ([`csrc/qsa_select.cu`](csrc/qsa_select.cu)) writes block ids
+  directly; the unpacking kernel and its buffer are gone. Same bytes intended.
+- **Expected saving:** about 0.14 s from the attention kernel, up to 0.1 s from
+  the gate and 0.03–0.05 s from selection: 0.2–0.3 s of the 0.93 s that
+  separates 173K from 200K tokens/s. With the two kernels above, 0.45–0.9 s.
+- **Regular serving.** One compiled kernel serves every length, cached prefix
+  and batch. vLLM's own path stays for decoding, for prompts whose metadata does
+  not fit in shared memory, and wherever the kernel declines (it says why once).
+- **Accepted when** `check` (selection) and `qsa_check`
+  ([`check_qsa_direct.py`](check_qsa_direct.py): error against FP32 at most 1.1
+  times the present kernel's, equal bytes on repeats and in CUDA graphs) pass,
+  and `regular_qsa` is faster than `regular_defer` with close, repeatable scores
+  (not exact: V is no longer rounded). `regular_qsa_bf16` is the fallback if the
+  E4M3 scores move too far. **Stop** if neither is faster on the server.
+- **To run:** `pod_200k.sh check qsa_check regular_qsa regular_qsa_bf16
+  regular_round3` with the steps above; `regular_round3` combines all three
+  kernels.

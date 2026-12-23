@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The 200K-tokens/s round on one B300 (README, "Round 2"). Needs, in the
-# checkout: csrc/libgleipnir_qwen4.so (built off the Pod by csrc/build.sh) and,
+# checkout: csrc/libgleipnir_qwen4.so and csrc/qsa_prims/ (built off the Pod by
+# csrc/build.sh and csrc/build_qsa_prims.sh) and,
 # from the box, results/gleipnir2_first_round/nvfp4-lr5e-5-s2/ and
 # results/qwen4_latency/{fp4proj/scales.json,graphs_16k_v2/}; the fp4proj
 # checkpoint at $MODEL and the runtime of qwen4_ood/setup.sh. Steps are
@@ -22,10 +23,14 @@ FOLD="$KEEP cutedsl_fold_shared trim_last_layer_attn_fold_shared"
 NEW="$FOLD hc_fp8 nvfp4_from_mix qsa_fused_select"
 # The selected stack: the residual written every second sublayer.
 DEFER=${NEW/trim_last_layer_attn_fold_shared/defer_residual}
+# The direct sparse-attention kernel (qsa_direct.py), E4M3 or BF16 queries.
+QSA=${DEFER/qsa_nvfp4_g16 qsa_fp8_query/qsa_direct qsa_fp8_query_gate_view}
+QSA_BF16=${DEFER/qsa_nvfp4_g16 qsa_fp8_query/qsa_direct qsa_gate_view}
 EXPERTS=$PWD/$R/r2_expert_ranges.json
 # CPU work prefix caching adds per prompt; no kernel or score may change.
 META="share_checkpoint_metadata lazy_conv_tables lazy_conv_tables_fallback"
-[ -f $E/csrc/libgleipnir_qwen4.so ] || { echo "build csrc first"; exit 1; }
+[ -f $E/csrc/libgleipnir_qwen4.so ] && [ -f $E/csrc/qsa_prims/__init__.py ] ||
+  { echo "run csrc/build.sh and csrc/build_qsa_prims.sh first"; exit 1; }
 
 runtime() {
   env PYTHONPATH=$PWD/src:$PWD PATH=$RT/bin:/usr/local/cuda/bin:/usr/bin:/bin \
@@ -110,6 +115,12 @@ for step in ${*:-check calibrate base hc fp4 select fold all}; do
     regular_sum) GLEIPNIR_EXPERT_FINALIZE=1 regular regular_sum "$DEFER $META" graphs_32k_fine.json 1 ;;
     regular_expert8) GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular regular_expert8 "$DEFER $META" graphs_32k_fine.json 1 ;;
     regular_expert8_fuse) GLEIPNIR_HC_FUSE=1 GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular regular_expert8_fuse "$DEFER $META" graphs_32k_fine.json 1 ;;
+    # The direct sparse-attention kernel: GPU check, then both query types.
+    qsa_check) runtime -m $Q.check_qsa_direct || exit 1 ;;
+    regular_qsa) regular regular_qsa "$QSA $META" graphs_32k_fine.json 1 ;;
+    regular_qsa_bf16) regular regular_qsa_bf16 "$QSA_BF16 $META" graphs_32k_fine.json 1 ;;
+    # Everything together.
+    regular_round3) GLEIPNIR_HC_FUSE=1 GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular regular_round3 "$QSA $META" graphs_32k_fine.json 1 ;;
     host_profile) EXTRA=$META host r2_host_profile --prefix-caching --cprofile ;;
     server_profile) SERVE="--only text --profile-server" regular r2_server_profile "$NEW $META" graphs_32k_fine.json 1 ;;
     # Prompts of 40K to 1M tokens, where the new kernels hand over to vLLM's.

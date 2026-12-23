@@ -10,23 +10,17 @@
 //
 // This file replaces FlashInfer's launcher: no TVM FFI, a caller-owned score
 // workspace, smaller key tasks (tables padded to the longest prompt leave
-// most of a wide task empty), and vLLM's output of 512 block ids per row.
+// most of a wide task empty). build.sh makes the kernel store vLLM's output, 512
+// block ids per row.
 #include "qsa_device.cuh"
 
 namespace gleipnir {
 
-// Packed rows hold token ids, block * 4 in every fourth column. Rows that see
-// at most 512 blocks keep them all.
-static __global__ void Unpack(const int* packed, const int* visible, int* out,
-                              int64_t rows) {
-  for (int64_t r = blockIdx.x; r < rows; r += gridDim.x) {
-    const int seen = visible[r];
-    for (int j = threadIdx.x; j < BTOPK; j += blockDim.x) {
-      int block = j < seen ? j : -1;
-      if (seen > BTOPK) block = packed[r * PWIDTH + CRATIO * j] >> 2;
-      out[r * BTOPK + j] = block;
-    }
-  }
+// Every row sees at most 512 blocks and keeps them all.
+static __global__ void KeepAll(const int* visible, int* out, int64_t rows) {
+  for (int64_t r = blockIdx.x; r < rows; r += gridDim.x)
+    for (int j = threadIdx.x; j < BTOPK; j += blockDim.x)
+      out[r * BTOPK + j] = j < visible[r] ? j : -1;
 }
 
 template <typename Kernel, typename... Args>
@@ -49,13 +43,12 @@ static cudaError_t Launch(cudaStream_t stream, dim3 grid, int threads, int smem,
 
 // q [T, 4, 128] E4M3; k: cache pages of page_rows contiguous 128-byte E4M3 rows,
 // page_bytes apart; pages [B, table_cols]; max_pages counts 64-row tiles, not
-// cache pages; cu [B + 1] row offsets from 0, pos and visible [T] absolute; packed [T, 2052]
-// and ws are scratch; out [T, 512]. 0 on success, a cudaError_t, or -1 for
-// arguments it does not take.
+// cache pages; cu [B + 1] row offsets from 0, pos and visible [T] absolute; ws is
+// scratch; out [T, 512]. 0 on success, a cudaError_t, or -1 for arguments it
+// does not take.
 extern "C" int gleipnir_qsa_select(const void* q, const void* k, const void* pages,
                                    const void* cu, const void* pos, const void* visible,
-                                   void* packed, void* ws, int64_t ws_bytes, void* out, int64_t T,
-                                   int64_t B, int64_t max_pages, int64_t page_rows,
+                                   void* ws, int64_t ws_bytes, void* out, int64_t T, int64_t B, int64_t max_pages, int64_t page_rows,
                                    int64_t page_bytes, int64_t table_cols, void* stream_ptr) {
   const cudaStream_t stream = static_cast<cudaStream_t>(stream_ptr);
   if (T <= 0 || B <= 0 || max_pages <= 0 || T > (1 << 22) || max_pages > (1 << 16)) return -1;
@@ -63,10 +56,13 @@ extern "C" int gleipnir_qsa_select(const void* q, const void* k, const void* pag
   const auto* cu_ = static_cast<const int*>(cu);
   const auto* pos_ = static_cast<const int*>(pos);
   const auto* vis_ = static_cast<const int*>(visible);
-  auto* packed_ = static_cast<int*>(packed);
+  auto* out_ = static_cast<int*>(out);
 
   const long S = max_pages * CPAGE;  // score columns: one page is one tile
-  if (S > BTOPK) {
+  if (S <= BTOPK)
+    return gleipnir::Launch(stream, dim3(static_cast<unsigned>(min(T, int64_t{2048}))), 256, 0,
+                            false, gleipnir::KeepAll, vis_, out_, T);
+  {
     const int64_t fit = ws_bytes / (S * 4) / M_TILE * M_TILE;
     const int chunk = static_cast<int>(min(min(fit, T), int64_t{65535} * M_TILE));
     if (chunk <= 0) return -1;
@@ -94,13 +90,11 @@ extern "C" int gleipnir_qsa_select(const void* q, const void* k, const void* pag
                              static_cast<int>(table_cols));
       if (err != cudaSuccess) return err;
       err = gleipnir::Launch(stream, dim3(row1 - row0), SEL_THREADS, 0, true, select,
-                             static_cast<const uint32_t*>(ws), pos_, vis_, cu_, packed_,
+                             static_cast<const uint32_t*>(ws), pos_, vis_, cu_, out_,
                              static_cast<int>(T), static_cast<int>(B), static_cast<int>(S), 0, S,
                              row0);
       if (err != cudaSuccess) return err;
     }
   }
-  return gleipnir::Launch(stream, dim3(static_cast<unsigned>(min(T, int64_t{2048}))), 256, 0,
-                          false, gleipnir::Unpack, static_cast<const int*>(packed_), vis_,
-                          static_cast<int*>(out), T);
+  return 0;
 }

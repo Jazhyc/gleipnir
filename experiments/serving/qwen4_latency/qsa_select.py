@@ -9,7 +9,7 @@ from typing import Any
 
 from experiments.serving.qwen4_latency.native import call
 
-BLOCKS, TILE, PACKED = 512, 64, 2052  # TILE: key rows per score tile
+BLOCKS, TILE = 512, 64  # TILE: key rows per score tile
 # Longer block tables keep vLLM's path: the kernel scores every visible block
 # into a [rows, blocks] FP32 workspace, sized for prompts up to 32K tokens.
 MAX_TILES = int(os.environ.get("GLEIPNIR_QSA_FUSED_MAX_TILES", "128"))
@@ -77,7 +77,6 @@ def select_fused(
         "gleipnir_qsa_select", q, keys, table.contiguous(),
         metadata.query_start_loc.contiguous(),
         metadata.logical_positions[:tokens].int().contiguous(), visible,
-        torch.empty(tokens, PACKED, dtype=torch.int32, device=q.device),
         torch.empty(workspace, dtype=torch.uint8, device=q.device), workspace,
         out, tokens, table.shape[0], tiles,
         page_rows, keys.stride(0), table.shape[1],

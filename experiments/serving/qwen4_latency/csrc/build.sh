@@ -15,7 +15,7 @@ export TMPDIR=$TOOLS/tmp
   "https://raw.githubusercontent.com/flashinfer-ai/flashinfer/$FI_COMMIT/$FI_FILE"
 echo "$FI_SHA256  $TOOLS/device.cuh" | sha256sum -c --quiet
 python3 - "$TOOLS/device.cuh" "$TOOLS/qsa_device.cuh" <<'PY'
-import sys
+import re, sys
 source = open(sys.argv[1]).read()
 for old, new in (
     ("const int nblk = min(max(0, (cu[r + 1] - cu[r]) / CRATIO), MAXCP * CPAGE);",
@@ -47,6 +47,37 @@ for old, new in (
     if source.count(old) != 1:
         raise SystemExit(f"device.cuh changed: {old}")
     source = source.replace(old, new)
+# vLLM takes 512 block ids a row, not FlashInfer's 2052 token indices: store
+# them directly, a quarter of the bytes and no pass to unpack them.
+source, stores = re.subn(
+    r"st_cs_v4\(out \+ (\w+) \* CRATIO, b, b \+ 1, b \+ 2, b \+ 3\);",
+    r"st_cs_id(out + \1, b >> 2);", source)
+if stores != 6:
+    raise SystemExit(f"device.cuh changed: {stores} selection stores")
+for old, new in (
+    ("*(int4*)(out + rank * CRATIO) = make_int4(i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 3);",
+     "out[rank] = i;"),
+    ("__device__ __forceinline__ int packed_meta_value(",
+     """__device__ __forceinline__ void st_cs_id(int* p, int id) {
+  asm volatile("st.global.cs.u32 [%0], %1;\\n" ::"l"(p), "r"(id) : "memory");
+}
+
+__device__ __forceinline__ int packed_meta_value("""),
+    ("  int* out = packed + (size_t)t * PWIDTH;\n", "  int* out = packed + (size_t)t * BTOPK;\n"),
+    # Rows that see at most 512 blocks keep them all. They still wait for the
+    # score grid, so that its workspace is idle once this grid has ended.
+    ("  if (v <= BTOPK) {  // every visible block survives: indices are 0..p\n    if (canonical_meta) {",
+     """  if (v <= BTOPK) {
+    for (int q = tid; q < BTOPK; q += SEL_THREADS) st_cs_id(out + q, q < v ? q : -1);
+    if constexpr (PDL_GENERIC) asm volatile("griddepcontrol.wait;\\n" ::: "memory");
+    return;
+    if (canonical_meta) {"""),
+    ("  if (tid == 0) {  // causal tail of the open block + the valid-count column\n", "  if (false) {\n"),
+):
+    if old not in source:
+        raise SystemExit(f"device.cuh changed: {old}")
+    # The first match is in (or before) select_kernel; a later twin is not used.
+    source = source.replace(old, new, 1)
 # The score kernel comes first in the file; its _w0 twin is not used.
 head, tail = source.split("    score_kernel_w0(", 1)
 for old, new, count in (

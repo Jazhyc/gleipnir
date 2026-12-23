@@ -10,6 +10,7 @@ torch = pytest.importorskip("torch")
 from experiments.serving.qwen4_latency import (  # noqa: E402
     expert_fp8,
     hc_fp8,
+    qsa_direct,
     qsa_select,
     shared_fold,
 )
@@ -206,3 +207,50 @@ def test_expert_range_is_bounded():
     for amax in (0.0, 2.0**15):
         with pytest.raises(ValueError):
             expert_fp8.output_range(amax)
+
+
+def _direct_case(stride=1):
+    page, rows = 2112, 100
+    storage = torch.empty(2 * stride * page * 576, dtype=torch.uint8)
+    cache = storage.as_strided((2, page, 2, 288), (stride * page * 576, 576, 288, 1))
+    qkv = torch.empty(rows, 2 * 18 * 256, dtype=torch.bfloat16)
+    gate = qkv[:, : 2 * 16 * 256].view(rows, 16, 2, 256)[:, :, 1]
+    q, out = (torch.empty(rows, 16, 256, dtype=torch.bfloat16) for _ in "ab")
+    ids = torch.empty(rows, 512, dtype=torch.int32)
+    return dict(q=q, k=cache[..., :144], v=cache[..., 144:], block_ids=ids, gate=gate,
+                out=out, group=16, ratio=4, is_prefill=True)  # fmt: skip
+
+
+def test_the_direct_attention_refuses_what_it_cannot_run(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (10, 3))
+    for stride in (1, 3):
+        assert qsa_direct.refusal(**_direct_case(stride=stride)) is None
+    case = _direct_case()
+    for change in (
+        {"group": 1},
+        {"is_prefill": False},
+        {"q": case["q"].float()},
+        {"out": case["out"].transpose(0, 1).transpose(0, 1)[:, :8]},
+        {"v": case["k"]},
+        {"k": case["k"][:, ::2], "v": case["v"][:, ::2]},
+        {"block_ids": case["block_ids"][:, :256]},
+        {"gate": case["gate"].float()},
+    ):
+        assert qsa_direct.refusal(**(case | change)), change
+
+
+def test_the_direct_attention_sizes():
+    assert qsa_direct.locator_shift(2112) == 10  # 528 fragments
+    assert qsa_direct.locator_shift(2048) == 9
+    # Short prompts are bounded by their length, long ones by 16 selections.
+    assert qsa_direct.table_shapes(7, 2112) == ((7, 528), (7, 264))
+    assert qsa_direct.table_shapes(7, 10**6) == ((7, 8208), (7, 4104))
+
+
+def test_direct_attention_scratch_is_never_made_during_capture(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    monkeypatch.setattr(qsa_direct, "_SCRATCH", {})
+    with pytest.raises(RuntimeError, match="before graph capture"):
+        qsa_direct.scratch(torch.device("cpu"))
+    monkeypatch.setenv("GLEIPNIR_QSA_DIRECT", "0")
+    assert not qsa_direct.prefill_direct(*[None] * 13)
