@@ -851,6 +851,10 @@ Repeats are identical in every arm. The flipped verdicts score 0.47 to 0.62.
   | 28.7K, 9 | 2.30 | 2.16 | 1.87 | 1.99 / 1.81 / 1.77 |
   | 26.9K, 9 | 2.61 | 2.48 | 2.17 | 2.58 / 2.46 / 2.16 |
 
+  These vLLM times are at 8 queries per group, its default; the server runs it
+  at 16, as our kernel does, so read the gap from the traces instead: at 28.7K
+  about 2.0 ms a layer against 2.65.
+
   Loading explains about half of the gap at 28.7K and almost none at 26.9K, so
   most of it is work on chip. E4M3 QK does not beat BF16, so multiplication is
   not the limit either. Decoding the 4-bit rows and writing them to shared
@@ -864,3 +868,59 @@ hyper-connections 1.11 together. No kernel here has a known saving that size.
 
 Results are in `results/qwen4_latency/` (`r3_*`, `regular_*`; the dumped
 selections in `r3_selections/`).
+
+### Round 4, designed (2026-12-23): the direct attention kernel again
+
+Written and compiled without a GPU; nothing here is measured.
+
+- **Hypothesis.** The round 3 kernel loses to vLLM's on work per tile, not on
+  geometry: both use groups of 16, 128-row tiles and the same split of threads.
+  Per tile of 128 keys at 28.7K, ours takes about 4,200 clocks and vLLM's 3,050
+  (from trace times and tile counts). vLLM decodes K and V to E4M3 with
+  one multiply per four values; ours converts values to BF16, multiplies
+  in pairs, converts K back, and keeps V in BF16, twice the bytes in shared
+  memory. Which of these costs the time is not known, so each change is a
+  variant of its own (`GLEIPNIR_QSA_KERNEL`, `VARIANTS` in
+  [`qsa_direct.py`](qsa_direct.py)):
+
+  | Variant | Change | Same bytes as `round3` |
+  |---|---|---|
+  | `round3` | none (default) | |
+  | `packed` | K decoded with the four-value multiply | intended |
+  | `defer` | output rescaled only when a row's maximum grows 2^8-fold | no |
+  | `fp8v` | `packed`, with V and the probabilities in E4M3 | no |
+  | `deep` | `fp8v`, with six tiles of loads in flight, not three | no |
+  | `round4` | `deep`, rescaling at 2^3-fold growth | no |
+
+- **Precision.** `fp8v` rounds V to E4M3, as vLLM's kernel does now.
+  Probabilities carry a factor that fills E4M3's range; the row sums carry it
+  too, so it cancels, also where two halves of a route are blended. In a CPU
+  model on random data, E4M3 V and probabilities add 2 to 3% error to the
+  output, and deferring adds at most 0.1% up to the thresholds used.
+- **Deferred rescaling.** A new row maximum makes the softmax wait for the
+  previous multiplication and rewrite the whole output tile. In the CPU model
+  about 90% of tiles do this. Deferring removes nearly all of it when attention
+  is spread out and little when it is peaked, so only real scores can tell.
+- **Checked without a GPU.** All six variants compile for the B300 with the
+  server's CuTe version and spill no registers. The decode loop falls from 314
+  to 145 instructions in `fp8v`, with no conversions left. The default kernels
+  keep their instruction mix, up to barrier setup and one duplicated scale
+  conversion.
+- **Expected saving:** about 0.1 s over the 96 prompts against
+  `regular_expert8` if the kernel catches up with vLLM's per tile, from the gate
+  multiply and copy it absorbs. That is about 179K tokens/s, not 200K.
+- **Accepted when** `qsa_check` passes (error at most 1.1 times vLLM's, equal
+  bytes on repeats and graph replay, `packed` equal to `round3`) and a variant
+  beats `r4_expert8` on the server in both passes with close, repeatable scores.
+  `packed` is kept over `round3` wherever that kernel is used if it is any
+  faster. **Stop** the direct kernel if no variant beats `r4_expert8`; the
+  timings on real selections alone do not decide it.
+- **To run:** `pod_200k.sh qsa_check qsa_time expert8_repeat kernel_round3
+  kernel_packed kernel_defer kernel_fp8v kernel_deep kernel_round4
+  trace_round4`, after the usual setup, with `csrc/build_qsa_prims.sh` rerun and
+  `r2_shared_scales.json`, `r2_expert_ranges.json` and `r3_selections/` copied
+  from the box. `expert8_repeat` also repeats the cached multi-turn pass that
+  round 3 left open.
+- **Not done.** Groups of 32 would decode about 40% less per query but score
+  21 to 25% more keys and need two CTAs per tile; it does not pay once decoding
+  is cheap.

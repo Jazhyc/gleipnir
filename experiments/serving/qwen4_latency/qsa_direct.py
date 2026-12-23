@@ -9,7 +9,8 @@ Against the kernel vLLM calls now, it
 - is compiled once and has no plan per layer.
 
 The ``qsa_direct`` patch calls ``prefill_direct``; ``GLEIPNIR_QSA_DIRECT=0``
-turns it off without reverting the patch.
+turns it off without reverting the patch, and ``GLEIPNIR_QSA_KERNEL`` names one
+of ``VARIANTS`` for E4M3 queries.
 """
 
 from __future__ import annotations
@@ -25,6 +26,26 @@ ROW, PAIR = 144, 288  # bytes: an NVFP4 K or V row with its scales; K beside V
 PLANES = 2  # membership planes of a 16-token group
 # Halves of the last 64 routes, 128 rows each, which the kernel blends.
 TAIL_ROWS = 2 * 64 * 128
+# Round 4 of the kernel for E4M3 queries, one change at a time. "packed" gives
+# the bytes of "round3"; the others round differently.
+VARIANTS: dict[str, dict[str, Any]] = {
+    "round3": {},
+    # Decode K with one multiply per four values instead of conversions.
+    "packed": {"packed_decode": True},
+    # Rescale the output only when a row's maximum grows 2^8-fold.
+    "defer": {"softmax_rescale_threshold_log2": 8.0},
+    # V and P in E4M3, as in vLLM's kernel.
+    "fp8v": {"packed_decode": True, "fp8_pv": True},
+    # The shared memory that frees holds three more tiles of loads in flight.
+    "deep": {"packed_decode": True, "fp8_pv": True, "raw_stages": 6},
+    # A 2^3 threshold leaves E4M3 P 12 binades of full precision.
+    "round4": {
+        "packed_decode": True,
+        "fp8_pv": True,
+        "raw_stages": 6,
+        "softmax_rescale_threshold_log2": 3.0,
+    },
+}
 
 
 def locator_shift(page_tokens: int) -> int:
@@ -97,7 +118,16 @@ def metadata_fits(max_seq_len: int, shared_memory: int) -> bool:
     return 0 <= needed <= shared_memory
 
 
-def kernel_config(fp8: bool, page: int, gate_head_bytes: int, sms: int) -> Any:
+def variant() -> str:
+    name = os.environ.get("GLEIPNIR_QSA_KERNEL", "round3")
+    if name not in VARIANTS:
+        raise ValueError(f"GLEIPNIR_QSA_KERNEL={name}: not in {sorted(VARIANTS)}")
+    return name
+
+
+def kernel_config(
+    fp8: bool, page: int, gate_head_bytes: int, sms: int, name: str = "round3"
+) -> Any:
     from experiments.serving.qwen4_latency.csrc.qsa_prims.config import (
         Nvfp4PrimsConfig,
     )
@@ -109,15 +139,17 @@ def kernel_config(fp8: bool, page: int, gate_head_bytes: int, sms: int) -> Any:
         use_route_order=True, use_split_kv=False, use_pdl=True, flat_locator_heads=1,
         sm_count=sms, storage_page_size=page, is_nhd_kv=True, fp8_qk=fp8,
         kv_row_bytes=PAIR, locator_shift=locator_shift(page), fuse_gate=True,
-        gate_head_bytes=gate_head_bytes,
+        gate_head_bytes=gate_head_bytes, **(VARIANTS[name] if fp8 else {}),
     )  # fmt: skip
 
 
 @cache
-def compiled(fp8: bool, page: int, gate_head_bytes: int, sms: int) -> Any:
+def compiled(
+    fp8: bool, page: int, gate_head_bytes: int, sms: int, name: str = "round3"
+) -> Any:
     from experiments.serving.qwen4_latency.qsa_direct_launch import compile_kernel
 
-    return compile_kernel(kernel_config(fp8, page, gate_head_bytes, sms))
+    return compile_kernel(kernel_config(fp8, page, gate_head_bytes, sms, name))
 
 
 _SCRATCH: dict[Any, tuple[Any, Any, Any, Any]] = {}
@@ -185,7 +217,8 @@ def prefill_direct(
     if not metadata_fits(max_len, device_info.shared_memory_per_block_optin):
         _tell(f"declined: metadata of {max_len} tokens")
         return False
-    _tell(f"active on {q.dtype} queries")
+    name = variant()
+    _tell(f"active on {q.dtype} queries, kernel {name}")
     partial, stats, counters, order_counter = scratch(device)
     routes, offsets = metadata.routes, metadata.qo_indptr
     if torch.cuda.is_current_stream_capturing():
@@ -212,7 +245,7 @@ def prefill_direct(
 
     # The launcher reads the longest possible route, not the longest prompt.
     longest = min(fragments_shape[1] * RATIO, max_len)
-    compiled(q.dtype == torch.float8_e4m3fn, page, 2 * gate.stride(1), sms)(
+    compiled(q.dtype == torch.float8_e4m3fn, page, 2 * gate.stride(1), sms, name)(
         *map(first, (q, k, v, gate, out, lengths, offsets, fragments, members)),
         first(partial), first(stats), first(counters), q.shape[0], routes,
         fragments_shape[1], members_shape[1], k.shape[0], k.stride(0),

@@ -1,22 +1,59 @@
 --- a/config.py
 +++ b/config.py
-@@ -23,9 +23,8 @@
+@@ -23,9 +23,9 @@
  from __future__ import annotations
  
  from dataclasses import dataclass
 -from typing import Any
++import math
  
 -from ....common.tuning import (
 +from .tuning import (
      DEFAULT_SOFTMAX_RESCALE_THRESHOLD_LOG2,
      canonicalize_softmax_rescale_threshold_log2,
  )
-@@ -188,7 +187,23 @@
+@@ -53,7 +53,8 @@
+ # ---------------------------------------------------------------------------
+ 
+ # 36 x 8-byte mbarrier objects (288 B, 8-byte aligned).
+-META_MBAR_OFF = 0
++# Gleipnir: moved from 0 to make room for six raw stages.
++META_MBAR_OFF = 512
+ # Allocated TMEM base column written by warp 0 and broadcast to all warps.
+ META_TMEM_OFF = 304
+ # 16-byte hardware CLC try_cancel response buffer.
+@@ -73,8 +74,8 @@
+ MB_Q_FULL = 0
+ MB_Q_EMPTY = 2
+ # 3-stage raw NVFP4 K/V staging ring (TMA payload + HND scale gather4).
+-MB_RAW_FULL = 4
+-MB_RAW_EMPTY = 7
++MB_RAW_FULL = 36
++MB_RAW_EMPTY = 42
+ # 4-slot unified 32-KiB D128 K/V transform ring (3 active on Q128/persistent Q64).
+ MB_XF_FULL = 10
+ MB_XF_EMPTY = 14
+@@ -94,7 +95,7 @@
+ MB_P_HI = 31
+ # Dedicated 3-stage mbarrier for asynchronous cp.async.cg NHD separate-scale loads.
+ MB_SF_FULL = 33
+-NUM_MBARS = 36
++NUM_MBARS = 48
+ 
+ # Int32 stride of one work-ring entry:
+ # (route_idx, h_k, seq_len_kv, q_tok_off, q_len, is_valid, q1_req/tail_slot, q1_vis/split_id).
+@@ -188,13 +189,37 @@
      # Log2-unit deferred online-softmax rescaling threshold (0.0 = exact rescaling).
      softmax_rescale_threshold_log2: float = DEFAULT_SOFTMAX_RESCALE_THRESHOLD_LOG2
  
 +    # Gleipnir: E4M3 Q with K rounded to E4M3 for QK; V and PV stay exact BF16.
 +    fp8_qk: bool = False
++    # Gleipnir: V and P in E4M3 too, so PV runs on FP8 and the K/V ring halves.
++    fp8_pv: bool = False
++    # Gleipnir: decode to E4M3 with the packed E2M1 x E4M3 multiply (same bytes).
++    packed_decode: bool = False
++    # Gleipnir: raw K/V stages, that is tiles whose loads are in flight.
++    raw_stages: int = 3
 +    # Gleipnir: bytes between the KV heads' rows (vLLM stores K and V side by side).
 +    kv_row_bytes: int = 144
 +    # Gleipnir: when set, cache pages may sit at any stride (vLLM interleaves
@@ -29,13 +66,22 @@
 +
      def __post_init__(self) -> None:
 +        assert not self.fp8_qk or (self.tile_q == 128 and self.interleaved_kv)
++        assert self.fp8_qk or not (self.fp8_pv or self.packed_decode)
++        assert 3 <= self.raw_stages <= 6 and self.total_smem_bytes <= 227 * 1024
 +        assert not self.locator_shift or (self.is_nhd_kv and not self.is_direct_q1)
 +        assert self.subpages_per_page <= 1 << (self.locator_shift or 31)
 +        assert not self.fuse_gate or (self.tile_q == 128 and self.use_persistent)
          object.__setattr__(
              self,
              "softmax_rescale_threshold_log2",
-@@ -282,7 +297,8 @@
+             canonicalize_softmax_rescale_threshold_log2(
+                 self.softmax_rescale_threshold_log2,
+-                p_dtype="bfloat16",
++                p_dtype="e4m3" if self.fp8_pv else "bfloat16",
+             ),
+         )
+ 
+@@ -282,12 +307,33 @@
      @property
      def num_xf_stages(self) -> int:
          """Number of 32-KiB D128 transformed K/V SMEM stages (4 on static Q64, 3 otherwise)."""
@@ -45,7 +91,33 @@
  
      @property
      def num_raw_stages(self) -> int:
-@@ -297,12 +313,26 @@
+         """Number of raw NVFP4 K/V staging buffers in the loader-to-transform ring."""
+-        return 3
++        return self.raw_stages
++
++    @property
++    def p_bias_log2(self) -> float:
++        """log2 of the factor on E4M3 P: a row's P reaches 448 at the threshold.
++
++        O and the row's sum carry it alike, so the output does not.
++        """
++        if not self.fp8_pv:
++            return 0.0
++        return math.log2(448.0) - self.softmax_rescale_threshold_log2
++
++    @property
++    def pv_mmas(self) -> int:
++        """PV MMAs per tile and D128 half: 32 E4M3 or 16 BF16 keys each."""
++        return 4 if self.fp8_pv else 8
++
++    @property
++    def pv_step(self) -> int:
++        """Bytes of V rows that one PV MMA reads from a 128-byte wide slab."""
++        return 128 * 128 // self.pv_mmas
+ 
+     @property
+     def q_tma_tokens(self) -> int:
+@@ -297,12 +343,26 @@
      @property
      def q_stage_bytes(self) -> int:
          """Byte size of one Q SMEM stage (4 slabs of ``tile_q x 64`` BF16)."""
@@ -74,7 +146,16 @@
  
      @property
      def raw_tma_tx_bytes(self) -> int:
-@@ -348,108 +378,3 @@
+@@ -322,7 +382,7 @@
+     @property
+     def xf_stage_bytes(self) -> int:
+         """Byte size of one D128 half-stage (2 SW128 slabs of 128 x 64 BF16 = 32 KiB)."""
+-        return 32768
++        return 16384 if self.fp8_pv else 32768
+ 
+     @property
+     def smem_q_offset(self) -> int:
+@@ -348,108 +408,3 @@
      def total_smem_bytes(self) -> int:
          """Total CTA shared-memory footprint in bytes (fits within 227 KiB on SM100/SM103)."""
          return self.smem_meta_offset + 2048
@@ -226,7 +307,7 @@
                  "cp.async.bulk.tensor.3d.shared::cta.global.tile.mbarrier::complete_tx::bytes "
 --- a/kv_transform.py
 +++ b/kv_transform.py
-@@ -23,6 +23,7 @@
+@@ -23,11 +23,13 @@
  
  from .config import MB_RAW_EMPTY, MB_XF_EMPTY, MB_XF_FULL, Nvfp4PrimsConfig
  from .ptx_intrinsics import (
@@ -234,10 +315,50 @@
      dequant_chunk16_and_store_sw128,
      ld_shared_b32,
      ld_shared_v4_b32,
-@@ -185,6 +186,57 @@
+     load_v_sep_scale_word,
+     mbar_wait,
++    packed_chunk16_and_store_e4m3_sw128,
+     sf4_to_bf16x2_pairs,
+ )
+ 
+@@ -185,6 +187,87 @@
  
  
  @cute.jit
++def store_half_row_e4m3(
++    w0: Int32,
++    w1: Int32,
++    w2: Int32,
++    w3: Int32,
++    w4: Int32,
++    w5: Int32,
++    w6: Int32,
++    w7: Int32,
++    sf_word: Int32,
++    stage: Int32,
++    token: Int32,
++    slab_in_half: Int32,
++    *,
++    cfg: cutlass.Constexpr[Nvfp4PrimsConfig],
++) -> None:
++    """Gleipnir: write 64 channels of a row as E4M3 into a 128 x 128 slab."""
++    swz = token & Int32(7)
++    row = stage + token * Int32(128)
++    seg = slab_in_half << Int32(2)
++    d0 = row + ((seg ^ swz) << Int32(4))
++    d1 = row + (((seg + Int32(1)) ^ swz) << Int32(4))
++    d2 = row + (((seg + Int32(2)) ^ swz) << Int32(4))
++    d3 = row + (((seg + Int32(3)) ^ swz) << Int32(4))
++    if cutlass.const_expr(cfg.packed_decode):
++        packed_chunk16_and_store_e4m3_sw128(w0, w1, w2, w3, sf_word, d0, d1, 0)
++        packed_chunk16_and_store_e4m3_sw128(w4, w5, w6, w7, sf_word, d2, d3, 2)
++    else:
++        sf0, sf1, sf2, sf3 = sf4_to_bf16x2_pairs(sf_word)
++        dequant_chunk16_and_store_e4m3_sw128(w0, w1, w2, w3, sf0, sf1, d0, d1)
++        dequant_chunk16_and_store_e4m3_sw128(w4, w5, w6, w7, sf2, sf3, d2, d3)
++
++
++@cute.jit
 +def store_half_row(
 +    w0: Int32,
 +    w1: Int32,
@@ -247,10 +368,7 @@
 +    w5: Int32,
 +    w6: Int32,
 +    w7: Int32,
-+    sf0: Int32,
-+    sf1: Int32,
-+    sf2: Int32,
-+    sf3: Int32,
++    sf_word: Int32,
 +    stage: Int32,
 +    token: Int32,
 +    slab_in_half: Int32,
@@ -258,31 +376,30 @@
 +    *,
 +    cfg: cutlass.Constexpr[Nvfp4PrimsConfig],
 +) -> None:
-+    """Gleipnir: write 64 channels of a row, K as E4M3 under ``cfg.fp8_qk``.
++    """Gleipnir: write 64 channels of a row, K as E4M3 under ``cfg.fp8_qk`` and
++    V too under ``cfg.fp8_pv``.
 +
 +    An E4M3 half is one 128 x 128 SW128 slab: both 64-channel parts of a
 +    token share its 128-byte row (segments 0-3 and 4-7).
 +    """
 +    swz = token & Int32(7)
-+    if cutlass.const_expr(cfg.fp8_qk):
++    if cutlass.const_expr(cfg.fp8_pv):
++        store_half_row_e4m3(
++            w0, w1, w2, w3, w4, w5, w6, w7, sf_word, stage, token, slab_in_half, cfg=cfg
++        )
++    elif cutlass.const_expr(cfg.fp8_qk):
 +        if is_k:
-+            row = stage + token * Int32(128)
-+            seg = slab_in_half << Int32(2)
-+            dequant_chunk16_and_store_e4m3_sw128(
-+                w0, w1, w2, w3, sf0, sf1,
-+                row + ((seg ^ swz) << Int32(4)),
-+                row + (((seg + Int32(1)) ^ swz) << Int32(4)),
-+            )  # fmt: skip
-+            dequant_chunk16_and_store_e4m3_sw128(
-+                w4, w5, w6, w7, sf2, sf3,
-+                row + (((seg + Int32(2)) ^ swz) << Int32(4)),
-+                row + (((seg + Int32(3)) ^ swz) << Int32(4)),
++            store_half_row_e4m3(
++                w0, w1, w2, w3, w4, w5, w6, w7, sf_word, stage, token, slab_in_half,
++                cfg=cfg,
 +            )  # fmt: skip
 +        else:
++            sf0, sf1, sf2, sf3 = sf4_to_bf16x2_pairs(sf_word)
 +            row = stage + slab_in_half * Int32(16384) + token * Int32(128)
 +            dequant_chunk16_and_store_sw128(w0, w1, w2, w3, sf0, sf1, row, swz, 0)
 +            dequant_chunk16_and_store_sw128(w4, w5, w6, w7, sf2, sf3, row, swz, 4)
 +    else:
++        sf0, sf1, sf2, sf3 = sf4_to_bf16x2_pairs(sf_word)
 +        row = stage + slab_in_half * Int32(16384) + token * Int32(128)
 +        dequant_chunk16_and_store_sw128(w0, w1, w2, w3, sf0, sf1, row, swz, 0)
 +        dequant_chunk16_and_store_sw128(w4, w5, w6, w7, sf2, sf3, row, swz, 4)
@@ -292,7 +409,7 @@
  def transform_rows_tile_both_halves(
      r_addr: Int32,
      xf_base_addr: Int32,
-@@ -193,6 +245,7 @@
+@@ -193,6 +276,7 @@
      raw_slot: Int32,
      token: Int32,
      slab_in_half: Int32,
@@ -300,7 +417,7 @@
      mbar_arr,
      *,
      cfg: cutlass.Constexpr[Nvfp4PrimsConfig],
-@@ -203,7 +256,6 @@
+@@ -203,7 +287,6 @@
          if cfg.is_nhd_kv
          else token * Int32(144)
      )
@@ -308,7 +425,7 @@
      # Single 0-way bank-conflict 16-byte ld.shared loads ALL 4 slab scale words at once!
      sfa, sfb, sfc, sfd = ld_shared_v4_b32(row_addr + Int32(128))
      sf_d0 = sfa
-@@ -217,15 +269,12 @@
+@@ -217,15 +300,11 @@
      w0, w1, w2, w3 = ld_shared_v4_b32(p0)
      w4, w5, w6, w7 = ld_shared_v4_b32(p0 + Int32(16))
      mbar_wait(mbar_arr.subview(MB_XF_EMPTY + xf_slot).data_ptr(), xf_empty_phase)
@@ -317,19 +434,18 @@
 -        + xf_slot * Int32(cfg.xf_stage_bytes)
 -        + slab_in_half * Int32(16384)
 -        + token * Int32(128)
--    )
 +    stage0 = xf_base_addr + xf_slot * Int32(cfg.xf_stage_bytes)
-     sf0, sf1, sf2, sf3 = sf4_to_bf16x2_pairs(sf_d0)
++    store_half_row(
++        w0, w1, w2, w3, w4, w5, w6, w7, sf_d0,
++        stage0, token, slab_in_half, is_k, cfg=cfg,
+     )
+-    sf0, sf1, sf2, sf3 = sf4_to_bf16x2_pairs(sf_d0)
 -    dequant_chunk16_and_store_sw128(w0, w1, w2, w3, sf0, sf1, dst_row0, swz, 0)
 -    dequant_chunk16_and_store_sw128(w4, w5, w6, w7, sf2, sf3, dst_row0, swz, 4)
-+    store_half_row(
-+        w0, w1, w2, w3, w4, w5, w6, w7, sf0, sf1, sf2, sf3,
-+        stage0, token, slab_in_half, is_k, cfg=cfg,
-+    )
      cute.arch.fence_view_async_shared()
      prims.mbarrier_arrive(mbar_arr.subview(MB_XF_FULL + xf_slot).data_ptr())
      xf_slot = xf_slot + Int32(1)
-@@ -238,15 +287,12 @@
+@@ -238,15 +317,11 @@
      u0, u1, u2, u3 = ld_shared_v4_b32(p1)
      u4, u5, u6, u7 = ld_shared_v4_b32(p1 + Int32(16))
      mbar_wait(mbar_arr.subview(MB_XF_EMPTY + xf_slot).data_ptr(), xf_empty_phase)
@@ -338,15 +454,14 @@
 -        + xf_slot * Int32(cfg.xf_stage_bytes)
 -        + slab_in_half * Int32(16384)
 -        + token * Int32(128)
--    )
 +    stage1 = xf_base_addr + xf_slot * Int32(cfg.xf_stage_bytes)
-     sf0, sf1, sf2, sf3 = sf4_to_bf16x2_pairs(sf_d1)
++    store_half_row(
++        u0, u1, u2, u3, u4, u5, u6, u7, sf_d1,
++        stage1, token, slab_in_half, is_k, cfg=cfg,
+     )
+-    sf0, sf1, sf2, sf3 = sf4_to_bf16x2_pairs(sf_d1)
 -    dequant_chunk16_and_store_sw128(u0, u1, u2, u3, sf0, sf1, dst_row1, swz, 0)
 -    dequant_chunk16_and_store_sw128(u4, u5, u6, u7, sf2, sf3, dst_row1, swz, 4)
-+    store_half_row(
-+        u0, u1, u2, u3, u4, u5, u6, u7, sf0, sf1, sf2, sf3,
-+        stage1, token, slab_in_half, is_k, cfg=cfg,
-+    )
      # All raw loads (u0..u7) have been consumed -> release RAW_EMPTY BEFORE async fence!
      prims.mbarrier_arrive(mbar_arr.subview(MB_RAW_EMPTY + raw_slot).data_ptr())
      cute.arch.fence_view_async_shared()
@@ -460,7 +575,15 @@
  from cutlass.experimental import primitives as prims
  
  from .config import (
-@@ -79,6 +79,7 @@
+@@ -69,6 +69,7 @@
+     blend4_bf16x2,
+     ctz_i32,
+     exp2_pack16_bf16,
++    exp2_pack16_e4m3,
+     fence_and_atomic_add_s32,
+     fmax8,
+     ld_global_v4_b32,
+@@ -79,6 +80,7 @@
      shfl_up_i32,
      st_global_relaxed_s32,
      st_global_v8_b32_cs,
@@ -468,7 +591,7 @@
      st_shared_f32,
      st_shared_v4_b32,
      tmem_ld,
-@@ -130,6 +131,8 @@
+@@ -130,6 +132,8 @@
      # Runtime scalars:
      softmax_scale_log2: Float32,
      output_scale: Float32,
@@ -477,7 +600,102 @@
      num_routes: Int32,
      runtime_q_cap_rows: Int32,
      tail_unsplit_n: Int32,
-@@ -1875,6 +1878,13 @@
+@@ -191,11 +195,7 @@
+         l0 = cute.arch.lane_idx()
+         raw_full_arrivals = Int32(3 if cfg.use_3warp_sep_loader else 2)
+         cnt_l0 = Int32(1)
+-        if (l0 >= Int32(MB_RAW_FULL)) & (l0 < Int32(MB_RAW_FULL + 3)):
+-            cnt_l0 = raw_full_arrivals
+-        elif (l0 >= Int32(MB_RAW_EMPTY)) & (l0 < Int32(MB_RAW_EMPTY + 3)) or (
+-            l0 >= Int32(MB_XF_FULL)
+-        ) & (l0 < Int32(MB_XF_FULL + 4)):
++        if (l0 >= Int32(MB_XF_FULL)) & (l0 < Int32(MB_XF_FULL + 4)):
+             cnt_l0 = Int32(256)
+         elif (l0 >= Int32(MB_P_FULL)) & (l0 < Int32(MB_P_FULL + 2)) or l0 == Int32(
+             MB_O_EMPTY
+@@ -206,6 +206,11 @@
+         elif l0 == Int32(MB_P_HI):
+             cnt_l0 = Int32(128)
+         prims.mbarrier_init(mbar_arr.subview(l0).data_ptr(), cnt_l0)
++        if l0 < Int32(6):  # Gleipnir: raw stages, past the 32 lanes
++            prims.mbarrier_init(
++                mbar_arr.subview(MB_RAW_FULL + l0).data_ptr(), raw_full_arrivals
++            )
++            prims.mbarrier_init(mbar_arr.subview(MB_RAW_EMPTY + l0).data_ptr(), 256)
+         if l0 < Int32(3):
+             prims.mbarrier_init(mbar_arr.subview(MB_SF_FULL + l0).data_ptr(), Int32(64))
+         if l0 == Int32(0):
+@@ -1505,7 +1510,7 @@
+                             scale_tmem_o_inline(tmem_base, alpha, tile_q=cfg.tile_q)
+ 
+                         # Fused Softmax exp2 + BF16x2 pack + in-place TMEM P store
+-                        neg_m = Float32(0.0) - m_log2
++                        neg_m = Float32(cfg.p_bias_log2) - m_log2
+                         if not has_valid_mass:
+                             neg_m = Float32(0.0)
+                         a0 = Float32(0.0)
+@@ -1515,9 +1520,14 @@
+                         p_buf = cutlass.Array(
+                             Int32, 16, space=cutlass.AddressSpace.rmem
+                         )
++                        # Gleipnir: P words of 16 scores, E4M3 or BF16.
++                        p_words = 4 if cfg.fp8_pv else 8
++                        exp2_pack = (
++                            exp2_pack16_e4m3 if cfg.fp8_pv else exp2_pack16_bf16
++                        )
+                         for b32 in cutlass.range_constexpr(num_s_regs // 32):
+                             base0 = b32 * 32
+-                            r0 = exp2_pack16_bf16(
++                            r0 = exp2_pack(
+                                 s_vals[base0 + 0],
+                                 s_vals[base0 + 1],
+                                 s_vals[base0 + 2],
+@@ -1541,12 +1551,17 @@
+                                 a2,
+                                 a3,
+                             )
+-                            for k in cutlass.range_constexpr(8):
++                            for k in cutlass.range_constexpr(p_words):
+                                 p_buf[k] = r0[k]
+-                            a0, a1, a2, a3 = r0[8], r0[9], r0[10], r0[11]
++                            a0, a1, a2, a3 = (
++                                r0[p_words],
++                                r0[p_words + 1],
++                                r0[p_words + 2],
++                                r0[p_words + 3],
++                            )
+ 
+                             base1 = b32 * 32 + 16
+-                            r1 = exp2_pack16_bf16(
++                            r1 = exp2_pack(
+                                 s_vals[base1 + 0],
+                                 s_vals[base1 + 1],
+                                 s_vals[base1 + 2],
+@@ -1570,13 +1585,18 @@
+                                 a2,
+                                 a3,
+                             )
+-                            for k in cutlass.range_constexpr(8):
+-                                p_buf[8 + k] = r1[k]
+-                            a0, a1, a2, a3 = r1[8], r1[9], r1[10], r1[11]
++                            for k in cutlass.range_constexpr(p_words):
++                                p_buf[p_words + k] = r1[k]
++                            a0, a1, a2, a3 = (
++                                r1[p_words],
++                                r1[p_words + 1],
++                                r1[p_words + 2],
++                                r1[p_words + 3],
++                            )
+ 
+                             tmem_st_i32(
+-                                s_base + Int32(b32 * 16),
+-                                p_buf.data_ptr().load(count=16, alignment=4),
++                                s_base + Int32(b32 * 2 * p_words),
++                                p_buf.data_ptr().load(count=2 * p_words, alignment=4),
+                                 tile_q=cfg.tile_q,
+                                 q64_offset=32,
+                             )
+@@ -1875,6 +1895,13 @@
                                          )
                                          w_me = wm * inv_w
                                          w_peer = wp * inv_w
@@ -491,7 +709,7 @@
                                          phys_row = (
                                              (cur_q_off + q_tok_in_grp)
                                              * Int32(
-@@ -1893,20 +1903,31 @@
+@@ -1893,20 +1920,31 @@
                                              + peer_row * Int64(512)
                                              + col_b
                                          )
@@ -527,7 +745,7 @@
                                              )
                                              r0, r1, r2, r3 = blend4_bf16x2(
                                                  m0,
-@@ -1917,8 +1938,8 @@
+@@ -1917,8 +1955,8 @@
                                                  q1,
                                                  q2,
                                                  q3,
@@ -538,7 +756,7 @@
                                              )
                                              r4, r5, r6, r7 = blend4_bf16x2(
                                                  m4,
-@@ -1929,11 +1950,14 @@
+@@ -1929,11 +1967,14 @@
                                                  q5,
                                                  q6,
                                                  q7,
@@ -557,7 +775,7 @@
                                                  r0,
                                                  r1,
                                                  r2,
-@@ -1942,8 +1966,16 @@
+@@ -1942,8 +1983,16 @@
                                                  r5,
                                                  r6,
                                                  r7,
@@ -574,7 +792,7 @@
                                  phys_row = (
                                      (cur_q_off + q_tok_in_grp)
                                      * Int32(cfg.num_kv_heads * cfg.heads_q_per_kv)
-@@ -1957,8 +1989,11 @@
+@@ -1957,8 +2006,11 @@
                                  )
                                  if valid_out_row:
                                      for sec in cutlass.range_constexpr(o_cols // 16):
@@ -588,7 +806,7 @@
                                              packed_o[sec * 8 + 0],
                                              packed_o[sec * 8 + 1],
                                              packed_o[sec * 8 + 2],
-@@ -1967,8 +2002,16 @@
+@@ -1967,8 +2019,16 @@
                                              packed_o[sec * 8 + 5],
                                              packed_o[sec * 8 + 6],
                                              packed_o[sec * 8 + 7],
@@ -605,7 +823,7 @@
                              phys_row = (
                                  (cur_q_off + q_tok_in_grp)
                                  * Int32(cfg.num_kv_heads * cfg.heads_q_per_kv)
-@@ -1982,8 +2025,11 @@
+@@ -1982,8 +2042,11 @@
                              )
                              if valid_out_row:
                                  for sec in cutlass.range_constexpr(o_cols // 16):
@@ -619,7 +837,7 @@
                                          packed_o[sec * 8 + 0],
                                          packed_o[sec * 8 + 1],
                                          packed_o[sec * 8 + 2],
-@@ -1992,6 +2038,7 @@
+@@ -1992,6 +2055,7 @@
                                          packed_o[sec * 8 + 5],
                                          packed_o[sec * 8 + 6],
                                          packed_o[sec * 8 + 7],
@@ -627,7 +845,7 @@
                                      )
  
              if cutlass.const_expr(cfg.use_persistent):
-@@ -2217,7 +2264,11 @@
+@@ -2217,7 +2281,11 @@
                  if cutlass.const_expr(cfg.interleaved_kv):
                      # Rows layout is identical for K and V -> 1 unified 0-way 16-byte ld.shared scale loop!
                      total_raw_tiles = n_tiles + n_tiles
@@ -640,7 +858,7 @@
                          mbar_wait(
                              mbar_arr.subview(MB_RAW_FULL + raw_slot).data_ptr(),
                              raw_phase,
-@@ -2236,6 +2287,7 @@
+@@ -2236,6 +2304,7 @@
                              raw_slot,
                              token,
                              slab_in_half,
@@ -648,8 +866,24 @@
                              mbar_arr,
                              cfg=cfg,
                          )
-@@ -2548,8 +2600,8 @@
+@@ -2546,10 +2615,24 @@
+                 stride_byte_offset=Int32(1024),
+                 layout=prims.Tcgen05SmemSwizzle.SWIZZLE_128B,
              )
++            v_desc_root = kv_desc_root
++            if cutlass.const_expr(cfg.fp8_pv):
++                v_desc_root = prims.Tcgen05SmemDesc.build(
++                    smem.subview(cfg.smem_xf_offset),
++                    leading_byte_offset=Int32(0),
++                    stride_byte_offset=Int32(1024),
++                    layout=prims.Tcgen05SmemSwizzle.SWIZZLE_128B,
++                )
++            pv_kind = (
++                prims.Tcgen05MMAKind.F8F6F4
++                if cfg.fp8_pv
++                else prims.Tcgen05MMAKind.F16
++            )
++            pv_half = cfg.pv_mmas // 2
              idesc_qk = prims.Tcgen05InstrDesc.build(
                  c_dtype=Float32,
 -                a_dtype=BFloat16,
@@ -659,7 +893,17 @@
                  a_major=0,
                  b_major=0,
                  m_dim=cfg.tile_q,
-@@ -2565,6 +2617,11 @@
+@@ -2557,14 +2640,19 @@
+             )
+             idesc_pv = prims.Tcgen05InstrDesc.build(
+                 c_dtype=Float32,
+-                a_dtype=BFloat16,
+-                b_dtype=BFloat16,
++                a_dtype=Float8E4M3FN if cfg.fp8_pv else BFloat16,
++                b_dtype=Float8E4M3FN if cfg.fp8_pv else BFloat16,
+                 a_major=0,
+                 b_major=1,
+                 m_dim=cfg.tile_q,
                  n_dim=128,
              )
              q_slab_bytes = cfg.tile_q * 128  # tile_q x 64 BF16 x 2 B
@@ -671,7 +915,7 @@
  
              q_slot = Int32(0)
              q_full_phase = Int32(0)
-@@ -2614,12 +2671,12 @@
+@@ -2614,12 +2702,12 @@
                          xf_slot * Int32(cfg.xf_stage_bytes)
                      )
                      if prims.elect_sync():
@@ -687,7 +931,7 @@
                                  prims.CTAGroup.CTA_1,
                                  s0_ptr,
                                  q_desc_stage.advance_start_address(
-@@ -2647,12 +2704,12 @@
+@@ -2647,12 +2735,12 @@
                          xf_slot * Int32(cfg.xf_stage_bytes)
                      )
                      if prims.elect_sync():
@@ -703,7 +947,7 @@
                                  prims.CTAGroup.CTA_1,
                                  s0_ptr,
                                  q_desc_stage.advance_start_address(
-@@ -2737,12 +2794,12 @@
+@@ -2737,12 +2825,12 @@
                              xf_slot * Int32(cfg.xf_stage_bytes)
                          )
                          if prims.elect_sync():
@@ -719,7 +963,7 @@
                                      prims.CTAGroup.CTA_1,
                                      s_next_ptr,
                                      q_desc_stage.advance_start_address(
-@@ -2772,12 +2829,12 @@
+@@ -2772,12 +2860,12 @@
                              xf_slot * Int32(cfg.xf_stage_bytes)
                          )
                          if prims.elect_sync():
@@ -735,7 +979,194 @@
                                      prims.CTAGroup.CTA_1,
                                      s_next_ptr,
                                      q_desc_stage.advance_start_address(
-@@ -3230,7 +3287,7 @@
+@@ -2864,21 +2952,21 @@
+                             mbar_arr.subview(MB_XF_FULL + xf_slot).data_ptr(),
+                             xf_full_phase,
+                         )
+-                        v_desc = kv_desc_root.advance_start_address(
++                        v_desc = v_desc_root.advance_start_address(
+                             xf_slot * Int32(cfg.xf_stage_bytes)
+                         )
+                         if cutlass.const_expr(cfg.tile_q == 128):
+                             if prims.elect_sync():
+-                                for ki in cutlass.range_constexpr(4):
++                                for ki in cutlass.range_constexpr(pv_half):
+                                     p_op = prims.make_tmem_ptr(
+                                         tmem_base + p_tmem_col + Int32(ki * 8), Int32
+                                     )
+                                     prims.tcgen05_mma(
+-                                        prims.Tcgen05MMAKind.F16,
++                                        pv_kind,
+                                         prims.CTAGroup.CTA_1,
+                                         o0_ptr,
+                                         p_op,
+-                                        v_desc.advance_start_address(Int32(ki * 2048)),
++                                        v_desc.advance_start_address(Int32(ki * cfg.pv_step)),
+                                         idesc_pv,
+                                         cutlass.Boolean(accum_o or (ki != 0)),
+                                     )
+@@ -2894,18 +2982,18 @@
+                                 )
+                             prims.tcgen05_fence(prims.Tcgen05Fence.AFTER_THREAD_SYNC)
+                             if prims.elect_sync():
+-                                for ki in cutlass.range_constexpr(4):
++                                for ki in cutlass.range_constexpr(pv_half):
+                                     p_op = prims.make_tmem_ptr(
+-                                        tmem_base + p_tmem_col + Int32((4 + ki) * 8),
++                                        tmem_base + p_tmem_col + Int32((pv_half + ki) * 8),
+                                         Int32,
+                                     )
+                                     prims.tcgen05_mma(
+-                                        prims.Tcgen05MMAKind.F16,
++                                        pv_kind,
+                                         prims.CTAGroup.CTA_1,
+                                         o0_ptr,
+                                         p_op,
+                                         v_desc.advance_start_address(
+-                                            Int32((4 + ki) * 2048)
++                                            Int32((pv_half + ki) * cfg.pv_step)
+                                         ),
+                                         idesc_pv,
+                                         cutlass.Boolean(True),
+@@ -2916,16 +3004,16 @@
+                                 )
+                         else:
+                             if prims.elect_sync():
+-                                for ki in cutlass.range_constexpr(8):
++                                for ki in cutlass.range_constexpr(cfg.pv_mmas):
+                                     p_op = prims.make_tmem_ptr(
+                                         tmem_base + p_tmem_col + Int32(ki * 8), Int32
+                                     )
+                                     prims.tcgen05_mma(
+-                                        prims.Tcgen05MMAKind.F16,
++                                        pv_kind,
+                                         prims.CTAGroup.CTA_1,
+                                         o0_ptr,
+                                         p_op,
+-                                        v_desc.advance_start_address(Int32(ki * 2048)),
++                                        v_desc.advance_start_address(Int32(ki * cfg.pv_step)),
+                                         idesc_pv,
+                                         cutlass.Boolean(accum_o or (ki != 0)),
+                                     )
+@@ -2943,20 +3031,20 @@
+                             mbar_arr.subview(MB_XF_FULL + xf_slot).data_ptr(),
+                             xf_full_phase,
+                         )
+-                        v_desc = kv_desc_root.advance_start_address(
++                        v_desc = v_desc_root.advance_start_address(
+                             xf_slot * Int32(cfg.xf_stage_bytes)
+                         )
+                         if prims.elect_sync():
+-                            for ki in cutlass.range_constexpr(8):
++                            for ki in cutlass.range_constexpr(cfg.pv_mmas):
+                                 p_op = prims.make_tmem_ptr(
+                                     tmem_base + p_tmem_col + Int32(ki * 8), Int32
+                                 )
+                                 prims.tcgen05_mma(
+-                                    prims.Tcgen05MMAKind.F16,
++                                    pv_kind,
+                                     prims.CTAGroup.CTA_1,
+                                     o1_ptr,
+                                     p_op,
+-                                    v_desc.advance_start_address(Int32(ki * 2048)),
++                                    v_desc.advance_start_address(Int32(ki * cfg.pv_step)),
+                                     idesc_pv,
+                                     cutlass.Boolean(accum_o or (ki != 0)),
+                                 )
+@@ -3007,21 +3095,21 @@
+                         mbar_arr.subview(MB_XF_FULL + xf_slot).data_ptr(),
+                         xf_full_phase,
+                     )
+-                    v_desc = kv_desc_root.advance_start_address(
++                    v_desc = v_desc_root.advance_start_address(
+                         xf_slot * Int32(cfg.xf_stage_bytes)
+                     )
+                     if cutlass.const_expr(cfg.tile_q == 128):
+                         if prims.elect_sync():
+-                            for ki in cutlass.range_constexpr(4):
++                            for ki in cutlass.range_constexpr(pv_half):
+                                 p_op = prims.make_tmem_ptr(
+                                     tmem_base + p_tmem_col + Int32(ki * 8), Int32
+                                 )
+                                 prims.tcgen05_mma(
+-                                    prims.Tcgen05MMAKind.F16,
++                                    pv_kind,
+                                     prims.CTAGroup.CTA_1,
+                                     o0_ptr,
+                                     p_op,
+-                                    v_desc.advance_start_address(Int32(ki * 2048)),
++                                    v_desc.advance_start_address(Int32(ki * cfg.pv_step)),
+                                     idesc_pv,
+                                     cutlass.Boolean(accum_tail or (ki != 0)),
+                                 )
+@@ -3035,17 +3123,17 @@
+                             )
+                         prims.tcgen05_fence(prims.Tcgen05Fence.AFTER_THREAD_SYNC)
+                         if prims.elect_sync():
+-                            for ki in cutlass.range_constexpr(4):
++                            for ki in cutlass.range_constexpr(pv_half):
+                                 p_op = prims.make_tmem_ptr(
+-                                    tmem_base + p_tmem_col + Int32((4 + ki) * 8), Int32
++                                    tmem_base + p_tmem_col + Int32((pv_half + ki) * 8), Int32
+                                 )
+                                 prims.tcgen05_mma(
+-                                    prims.Tcgen05MMAKind.F16,
++                                    pv_kind,
+                                     prims.CTAGroup.CTA_1,
+                                     o0_ptr,
+                                     p_op,
+                                     v_desc.advance_start_address(
+-                                        Int32((4 + ki) * 2048)
++                                        Int32((pv_half + ki) * cfg.pv_step)
+                                     ),
+                                     idesc_pv,
+                                     cutlass.Boolean(True),
+@@ -3056,16 +3144,16 @@
+                             )
+                     else:
+                         if prims.elect_sync():
+-                            for ki in cutlass.range_constexpr(8):
++                            for ki in cutlass.range_constexpr(cfg.pv_mmas):
+                                 p_op = prims.make_tmem_ptr(
+                                     tmem_base + p_tmem_col + Int32(ki * 8), Int32
+                                 )
+                                 prims.tcgen05_mma(
+-                                    prims.Tcgen05MMAKind.F16,
++                                    pv_kind,
+                                     prims.CTAGroup.CTA_1,
+                                     o0_ptr,
+                                     p_op,
+-                                    v_desc.advance_start_address(Int32(ki * 2048)),
++                                    v_desc.advance_start_address(Int32(ki * cfg.pv_step)),
+                                     idesc_pv,
+                                     cutlass.Boolean(accum_tail or (ki != 0)),
+                                 )
+@@ -3083,20 +3171,20 @@
+                         mbar_arr.subview(MB_XF_FULL + xf_slot).data_ptr(),
+                         xf_full_phase,
+                     )
+-                    v_desc = kv_desc_root.advance_start_address(
++                    v_desc = v_desc_root.advance_start_address(
+                         xf_slot * Int32(cfg.xf_stage_bytes)
+                     )
+                     if prims.elect_sync():
+-                        for ki in cutlass.range_constexpr(8):
++                        for ki in cutlass.range_constexpr(cfg.pv_mmas):
+                             p_op = prims.make_tmem_ptr(
+                                 tmem_base + p_tmem_col + Int32(ki * 8), Int32
+                             )
+                             prims.tcgen05_mma(
+-                                prims.Tcgen05MMAKind.F16,
++                                pv_kind,
+                                 prims.CTAGroup.CTA_1,
+                                 o1_ptr,
+                                 p_op,
+-                                v_desc.advance_start_address(Int32(ki * 2048)),
++                                v_desc.advance_start_address(Int32(ki * cfg.pv_step)),
+                                 idesc_pv,
+                                 cutlass.Boolean(accum_tail or (ki != 0)),
+                             )
+@@ -3230,7 +3318,7 @@
                                  prims.mbarrier_arrive_expect_tx(
                                      q_mbar_ptr, Int32(cfg.q_tma_tx_bytes)
                                  )
@@ -744,7 +1175,7 @@
                                      prims.cp_async_bulk_tensor_shared_cta_global(
                                          smem.subview(
                                              q_stage_byte_off
-@@ -3238,7 +3295,7 @@
+@@ -3238,7 +3326,7 @@
                                          ),
                                          tma_q_ptr,
                                          [
@@ -753,7 +1184,7 @@
                                              cur_hk * Int32(cfg.heads_q_per_kv),
                                              cur_q_off,
                                          ],
-@@ -3335,7 +3392,7 @@
+@@ -3335,7 +3423,7 @@
                                  prims.mbarrier_arrive_expect_tx(
                                      q_mbar_ptr, Int32(cfg.q_tma_tx_bytes)
                                  )
@@ -762,7 +1193,7 @@
                                      prims.cp_async_bulk_tensor_shared_cta_global(
                                          smem.subview(
                                              q_stage_byte_off
-@@ -3343,7 +3400,7 @@
+@@ -3343,7 +3431,7 @@
                                          ),
                                          tma_q_ptr,
                                          [
@@ -982,11 +1413,10 @@
  @cute.jit
  def fence_and_atomic_add_s32(addr64: Int64) -> Int32:
      """Release prior stores by the calling lane to GPU scope and atomically increment counter.
-@@ -389,6 +460,46 @@
-     )
+@@ -390,6 +461,82 @@
  
  
-+@cute.jit
+ @cute.jit
 +def dequant_chunk16_and_store_e4m3_sw128(
 +    w0: Int32,
 +    w1: Int32,
@@ -1026,9 +1456,207 @@
 +    )
 +
 +
- @cute.jit
++@cute.jit
++def packed_chunk16_and_store_e4m3_sw128(
++    w0: Int32,
++    w1: Int32,
++    w2: Int32,
++    w3: Int32,
++    sf_word: Int32,
++    dst0: Int32,
++    dst1: Int32,
++    first: cutlass.Constexpr[int],
++) -> None:
++    """Gleipnir: as ``dequant_chunk16_and_store_e4m3_sw128``, four values a multiply.
++
++    The multiply rounds the exact product once, like the conversions there, and
++    ignores the high nibble of each byte. Scales are bytes ``first``, ``first + 1``.
++    """
++    chunk = """
++            shr.u32 t, {{$r{w}}}, 4;
++            mul.e4m3x4.e2m1p4x4.e4m3x4.satfinite lo, {{$r{w}}}, s;
++            mul.e4m3x4.e2m1p4x4.e4m3x4.satfinite hi, t, s;
++            prmt.b32 {p}, lo, hi, 0x5140;
++            prmt.b32 {q}, lo, hi, 0x7362;"""
++    cute.arch.inline_ptx(
++        "{\n.reg .b32 s, t, lo, hi, p0, p1, p2, p3;"
++        + f"\nprmt.b32 s, {{$r4}}, {{$r4}}, 0x{first * 0x1111:04x};"
++        + chunk.format(w=0, p="p0", q="p1")
++        + chunk.format(w=1, p="p2", q="p3")
++        + "\nst.shared.v4.b32 [{$r5}], {p0, p1, p2, p3};"
++        + f"\nprmt.b32 s, {{$r4}}, {{$r4}}, 0x{(first + 1) * 0x1111:04x};"
++        + chunk.format(w=2, p="p0", q="p1")
++        + chunk.format(w=3, p="p2", q="p3")
++        + "\nst.shared.v4.b32 [{$r6}], {p0, p1, p2, p3};\n}",
++        read_only_args=[w0, w1, w2, w3, sf_word, dst0, dst1],
++    )
++
++
++@cute.jit
  def dequant_chunk16_and_store_sw128(
      w0: Int32,
+     w1: Int32,
+@@ -721,6 +868,160 @@
+             Int32,
+             Int32,
+             Int32,
++            Int32,
++            Float32,
++            Float32,
++            Float32,
++            Float32,
++        ],
++        read_only_args=[
++            s0,
++            s1,
++            s2,
++            s3,
++            s4,
++            s5,
++            s6,
++            s7,
++            s8,
++            s9,
++            s10,
++            s11,
++            s12,
++            s13,
++            s14,
++            s15,
++            scale,
++            neg_m,
++            acc0,
++            acc1,
++            acc2,
++            acc3,
++        ],
++    )
++
++
++@cute.jit
++def exp2_pack16_e4m3(
++    s0: Float32,
++    s1: Float32,
++    s2: Float32,
++    s3: Float32,
++    s4: Float32,
++    s5: Float32,
++    s6: Float32,
++    s7: Float32,
++    s8: Float32,
++    s9: Float32,
++    s10: Float32,
++    s11: Float32,
++    s12: Float32,
++    s13: Float32,
++    s14: Float32,
++    s15: Float32,
++    scale: Float32,
++    neg_m: Float32,
++    acc0: Float32,
++    acc1: Float32,
++    acc2: Float32,
++    acc3: Float32,
++):
++    """Gleipnir: ``exp2_pack16_bf16`` with P packed as four E4M3 a word.
++
++    Returns (p0..p3 [Int32 E4M3x4], new_acc0..new_acc3 [Float32]); the sums add
++    the unrounded values in the same order.
++    """
++    return cute.arch.inline_ptx(
++        """{
++            .reg .b64 sc2, nm2, x0, x1, x2, x3, x4, x5, x6, x7;
++            .reg .b64 sum01, sum23, y01, y23, y45, y67, y89, yab, ycd, yef;
++            .reg .f32 f0, f1, f2, f3, f4, f5, f6, f7; .reg .b16 h0, h1;
++            .reg .f32 e0, e1, e2, e3, e4, e5, e6, e7;
++            mov.b64 sc2, {{$r16}, {$r16}};
++            mov.b64 nm2, {{$r17}, {$r17}};
++            mov.b64 sum01, {{$r18}, {$r19}};
++            mov.b64 sum23, {{$r20}, {$r21}};
++
++            mov.b64 x0, {{$r0}, {$r1}};
++            mov.b64 x1, {{$r2}, {$r3}};
++            mov.b64 x2, {{$r4}, {$r5}};
++            mov.b64 x3, {{$r6}, {$r7}};
++            fma.rn.f32x2 x0, x0, sc2, nm2;
++            fma.rn.f32x2 x1, x1, sc2, nm2;
++            fma.rn.f32x2 x2, x2, sc2, nm2;
++            fma.rn.f32x2 x3, x3, sc2, nm2;
++            mov.b64 {f0, f1}, x0;
++            mov.b64 {f2, f3}, x1;
++            mov.b64 {f4, f5}, x2;
++            mov.b64 {f6, f7}, x3;
++            ex2.approx.ftz.f32 e0, f0;
++            ex2.approx.ftz.f32 e1, f1;
++            ex2.approx.ftz.f32 e2, f2;
++            ex2.approx.ftz.f32 e3, f3;
++            ex2.approx.ftz.f32 e4, f4;
++            ex2.approx.ftz.f32 e5, f5;
++            ex2.approx.ftz.f32 e6, f6;
++            ex2.approx.ftz.f32 e7, f7;
++
++            mov.b64 x4, {{$r8}, {$r9}};
++            mov.b64 x5, {{$r10}, {$r11}};
++            mov.b64 x6, {{$r12}, {$r13}};
++            mov.b64 x7, {{$r14}, {$r15}};
++            fma.rn.f32x2 x4, x4, sc2, nm2;
++            fma.rn.f32x2 x5, x5, sc2, nm2;
++            fma.rn.f32x2 x6, x6, sc2, nm2;
++            fma.rn.f32x2 x7, x7, sc2, nm2;
++
++            mov.b64 y01, {e0, e1};
++            mov.b64 y23, {e2, e3};
++            mov.b64 y45, {e4, e5};
++            mov.b64 y67, {e6, e7};
++            add.rn.f32x2 sum01, sum01, y01;
++            add.rn.f32x2 sum23, sum23, y23;
++            add.rn.f32x2 sum01, sum01, y45;
++            add.rn.f32x2 sum23, sum23, y67;
++            cvt.rn.satfinite.e4m3x2.f32 h0, e1, e0;
++            cvt.rn.satfinite.e4m3x2.f32 h1, e3, e2;
++            mov.b32 {$w0}, {h0, h1};
++            cvt.rn.satfinite.e4m3x2.f32 h0, e5, e4;
++            cvt.rn.satfinite.e4m3x2.f32 h1, e7, e6;
++            mov.b32 {$w1}, {h0, h1};
++
++            mov.b64 {f0, f1}, x4;
++            mov.b64 {f2, f3}, x5;
++            mov.b64 {f4, f5}, x6;
++            mov.b64 {f6, f7}, x7;
++            ex2.approx.ftz.f32 e0, f0;
++            ex2.approx.ftz.f32 e1, f1;
++            ex2.approx.ftz.f32 e2, f2;
++            ex2.approx.ftz.f32 e3, f3;
++            ex2.approx.ftz.f32 e4, f4;
++            ex2.approx.ftz.f32 e5, f5;
++            ex2.approx.ftz.f32 e6, f6;
++            ex2.approx.ftz.f32 e7, f7;
++
++            mov.b64 y89, {e0, e1};
++            mov.b64 yab, {e2, e3};
++            mov.b64 ycd, {e4, e5};
++            mov.b64 yef, {e6, e7};
++            add.rn.f32x2 sum01, sum01, y89;
++            add.rn.f32x2 sum23, sum23, yab;
++            add.rn.f32x2 sum01, sum01, ycd;
++            add.rn.f32x2 sum23, sum23, yef;
++            cvt.rn.satfinite.e4m3x2.f32 h0, e1, e0;
++            cvt.rn.satfinite.e4m3x2.f32 h1, e3, e2;
++            mov.b32 {$w2}, {h0, h1};
++            cvt.rn.satfinite.e4m3x2.f32 h0, e5, e4;
++            cvt.rn.satfinite.e4m3x2.f32 h1, e7, e6;
++            mov.b32 {$w3}, {h0, h1};
++
++            mov.b64 {{$w4}, {$w5}}, sum01;
++            mov.b64 {{$w6}, {$w7}}, sum23;
++        }""",
++        write_only_types=[
++            Int32,
++            Int32,
++            Int32,
+             Int32,
+             Float32,
+             Float32,
 --- a/q_token_kv_block_sparse_metadata.cuh
 +++ b/q_token_kv_block_sparse_metadata.cuh
 @@ -307,8 +307,9 @@

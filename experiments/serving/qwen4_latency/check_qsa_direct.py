@@ -1,17 +1,27 @@
 """The direct sparse-attention kernel (`qsa_direct.py`) on a GPU, against an
 FP32 reference and the kernel vLLM calls, on random caches and selections.
 
-Passes when, for BF16 and for E4M3 queries, its error is at most 1.1 times that
-of vLLM's kernel on the same query type; repeats, a cache interleaved with other
-layers and a replayed CUDA graph give equal bytes; and the counters return to 0.
+Passes when, for BF16 queries and for each kernel variant of E4M3 queries, its
+error is at most 1.1 times that of vLLM's kernel on the same query type;
+repeats, a cache interleaved with other layers and a replayed CUDA graph give
+equal bytes; the counters return to 0; and "packed" gives the bytes of "round3".
+
+``--selections`` times the variants on block ids dumped from the server instead,
+with random queries and K/V, so it cannot judge "defer": how often a row's
+maximum grows depends on the real scores. "hot" points every page at one, so
+that loads hit the L2 cache.
 
     python -m experiments.serving.qwen4_latency.check_qsa_direct
+    python -m experiments.serving.qwen4_latency.check_qsa_direct \
+        --selections results/qwen4_latency/r3_selections
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import torch
@@ -26,6 +36,7 @@ from experiments.serving.qwen4_latency.qsa_direct import (
     RATIO,
     ROW,
     TOPK,
+    VARIANTS,
     prefill_direct,
     prepare_direct,
     scratch,
@@ -149,7 +160,11 @@ def reference(case: SimpleNamespace, rows: torch.Tensor) -> torch.Tensor:
 
 
 def vllm_kernel(case: SimpleNamespace, q: torch.Tensor, out: torch.Tensor):
-    """The kernel vLLM calls now, with its own copy of the gate."""
+    """The kernel vLLM calls now, with its own copy of the gate, in the groups of
+    16 that the server uses (patch ``qsa_nvfp4_g16``)."""
+    from unittest.mock import patch
+
+    from flashinfer.attention.prims_ts import decode
     from vllm.models.qwen4_exp.nvidia.ops import qsa_nvfp4
 
     offsets = [0]
@@ -158,9 +173,12 @@ def vllm_kernel(case: SimpleNamespace, q: torch.Tensor, out: torch.Tensor):
     os.environ["GLEIPNIR_QSA_DIRECT"] = "0"
     arguments = (HEADS, KV_HEADS, DIM, PAGE, case.max_len, TOPK, RATIO, q.device)
     empty = torch.empty(0, dtype=torch.uint8, device="cuda")
-    plan = qsa_nvfp4.build_qsa_nvfp4_primts_metadata(
-        offsets, *arguments, True, 8, 8, workspace_buffer=empty
-    )
+    policy = "suggest_q_token_kv_block_sparse_group_size"
+    with patch.object(decode, policy, lambda *_, **__: GROUP):
+        plan = qsa_nvfp4.build_qsa_nvfp4_primts_metadata(
+            offsets, *arguments, True, 8, 8, workspace_buffer=empty
+        )
+    assert plan.group == GROUP, plan.group
     size = qsa_nvfp4.qsa_nvfp4_workspace_size(
         offsets[-1], plan.routes, plan.group, *arguments, False
     )
@@ -174,10 +192,22 @@ def vllm_kernel(case: SimpleNamespace, q: torch.Tensor, out: torch.Tensor):
             case.positions, plan, RATIO, True, out, gate,
         )  # fmt: skip
 
-    return run, plan.group
+    return run
 
 
-def main() -> None:
+def direct_kernel(case: SimpleNamespace, q: torch.Tensor, out: torch.Tensor, name: str):
+    def run() -> None:
+        os.environ |= {"GLEIPNIR_QSA_DIRECT": "1", "GLEIPNIR_QSA_KERNEL": name}
+        done = prefill_direct(
+            q, case.k, case.v, case.ids, case.table, case.owners.int(),
+            case.positions, case.metadata, GROUP, RATIO, True, out, case.gate,
+        )  # fmt: skip
+        assert done, "declined"
+
+    return run
+
+
+def check_random() -> bool:
     ok = True
     for requests in CASES:
         case, spread = make_case(requests, 1), make_case(requests, 3)
@@ -185,32 +215,27 @@ def main() -> None:
         rows = torch.linspace(0, len(case.q) - 1, 128, device="cuda").long()
         exact = reference(case, rows)
         line: dict = {"requests": requests}
-        for dtype in (torch.bfloat16, torch.float8_e4m3fn):
-            name = "bf16" if dtype == torch.bfloat16 else "fp8"
+        out = torch.empty_like(case.q)
+
+        def error(out=out, exact=exact, rows=rows):
+            return ((out[rows].float() - exact).norm() / exact.norm()).item()
+
+        round3 = None
+        for dtype, name in (
+            (torch.bfloat16, "round3"),
+            *((torch.float8_e4m3fn, name) for name in VARIANTS),
+        ):
             q = case.q.to(dtype)
-            out = torch.empty_like(case.q)
-
-            def direct(q=q, out=out, case=case):
-                os.environ["GLEIPNIR_QSA_DIRECT"] = "1"
-                done = prefill_direct(
-                    q, case.k, case.v, case.ids, case.table, case.owners.int(),
-                    case.positions, case.metadata, GROUP, RATIO, True, out, case.gate,
-                )  # fmt: skip
-                assert done, "declined"
-
-            def error(out=out, exact=exact, rows=rows):
-                return ((out[rows].float() - exact).norm() / exact.norm()).item()
-
-            stock, group = vllm_kernel(case, q, out)
-            stock()
-            theirs = error()
-            line |= {f"{name}_vllm_error": theirs, "vllm_group": group}
-            line[f"{name}_vllm_ms"] = round(milliseconds(stock), 4)
+            label = name if dtype == torch.float8_e4m3fn else "bf16"
+            if name == "round3":  # the first variant of each query type
+                stock = vllm_kernel(case, q, out)
+                stock()
+                theirs, vllm_ms = error(), round(milliseconds(stock), 4)
+            direct = direct_kernel(case, q, out, name)
             out.fill_(7)
             direct()
             mine, first = error(), out.clone()
-            line[f"{name}_error"] = mine
-            line[f"{name}_ms"] = round(milliseconds(direct), 4)
+            ms = round(milliseconds(direct), 4)
 
             same = True
             for _ in range(5):
@@ -218,13 +243,13 @@ def main() -> None:
                 direct()
                 same &= torch.equal(out, first)
             out.fill_(7)
-            direct(case=spread)
+            direct_kernel(spread, q, out, name)()
             interleaved = torch.equal(out, first)
 
             buffer = torch.zeros_like(q)
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph):
-                direct(q=buffer)
+                direct_kernel(case, buffer, out, name)()
             buffer.copy_(q)
             replays = True
             for _ in range(2):
@@ -239,9 +264,50 @@ def main() -> None:
                 "graph": replays,
                 "counters_zero": zero,
             }
+            if label == "round3":
+                round3 = first
+            elif label == "packed":
+                checks["bytes_of_round3"] = torch.equal(first, round3)
             ok &= all(checks.values())
-            line[name] = checks
+            line[label] = {
+                "error": mine, "vllm_error": theirs, "ms": ms, "vllm_ms": vllm_ms,
+                "failed": [check for check, passed in checks.items() if not passed],
+            }  # fmt: skip
         print(json.dumps(line), flush=True)
+    return ok
+
+
+def time_selections(folder: Path) -> None:
+    for path in sorted(folder.glob("*.pt")):
+        dump = torch.load(path, map_location="cuda", weights_only=True)
+        at = dump["positions"].long()
+        case = make_case(((0, int(at[-1]) + 1),), 1)
+        assert len(case.q) == len(at), "a dump of one uncached prompt is needed"
+        case.ids, case.positions = dump["ids"].int().contiguous(), at
+        prepare_direct(case.metadata)
+        q, out = case.q.to(torch.float8_e4m3fn), torch.empty_like(case.q)
+        pages = case.table.clone()
+        for hot in (False, True):
+            case.table.copy_(torch.zeros_like(pages) if hot else pages)
+            runs = {"vllm": vllm_kernel(case, q, out)}
+            runs |= {name: direct_kernel(case, q, out, name) for name in VARIANTS}
+            times: dict[str, list[float]] = {name: [] for name in runs}
+            for _ in range(3):  # interleaved, so that drift hits all alike
+                for name, run in runs.items():
+                    times[name].append(milliseconds(run, 20))
+            line = {"file": path.name, "layer": dump["layer"], "hot": hot}
+            line["ms"] = {name: round(min(t), 3) for name, t in times.items()}
+            print(json.dumps(line), flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--selections", type=Path)
+    args = parser.parse_args()
+    if args.selections:
+        time_selections(args.selections)
+        return
+    ok = check_random()
     print(json.dumps({"ok": ok}))
     if not ok:
         raise SystemExit(1)

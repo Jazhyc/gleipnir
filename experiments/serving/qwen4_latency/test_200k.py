@@ -247,6 +247,24 @@ def test_the_direct_attention_sizes():
     assert qsa_direct.table_shapes(7, 10**6) == ((7, 8208), (7, 4104))
 
 
+def test_direct_attention_variants(monkeypatch):
+    pytest.importorskip("experiments.serving.qwen4_latency.csrc.qsa_prims.config")
+    monkeypatch.delenv("GLEIPNIR_QSA_KERNEL", raising=False)
+    assert qsa_direct.variant() == "round3"
+    monkeypatch.setenv("GLEIPNIR_QSA_KERNEL", "typo")
+    with pytest.raises(ValueError, match="typo"):
+        qsa_direct.variant()
+    for name in qsa_direct.VARIANTS:
+        config = qsa_direct.kernel_config(True, 2112, 1024, 148, name)
+        assert config.total_smem_bytes <= 227 * 1024
+        assert config.pv_step * config.pv_mmas == 128 * 128
+    # E4M3 P stays within its largest value until a rescale is due.
+    top = 2 ** (config.p_bias_log2 + config.softmax_rescale_threshold_log2)
+    assert top == pytest.approx(448)
+    # BF16 queries always run the round 3 kernel.
+    assert not qsa_direct.kernel_config(False, 2112, 1024, 148, "round4").fp8_pv
+
+
 def test_direct_attention_scratch_is_never_made_during_capture(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
     monkeypatch.setattr(qsa_direct, "_SCRATCH", {})

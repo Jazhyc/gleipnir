@@ -136,6 +136,14 @@ for step in ${*:-check calibrate base hc fp4 select fold all}; do
     qsa_check) runtime -m $Q.check_qsa_direct || exit 1 ;;
     regular_qsa) regular regular_qsa "$QSA $META" graphs_32k_fine.json 1 ;;
     regular_qsa_bf16) regular regular_qsa_bf16 "$QSA_BF16 $META" graphs_32k_fine.json 1 ;;
+    # Round 4: the direct kernel's variants (qsa_direct.VARIANTS) on real
+    # selections, then on the server with E4M3 expert outputs, each against
+    # regular_expert8; expert8_repeat gives today's time and its cached pass.
+    qsa_time) runtime -m $Q.check_qsa_direct --selections $R/r3_selections | tee $L/qsa_time.jsonl ;;
+    expert8_repeat) GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular r4_expert8 "$DEFER $META" graphs_32k_fine.json 1 ;;
+    kernel_*) GLEIPNIR_QSA_KERNEL=${step#kernel_} GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 \
+      regular r4_$step "$QSA $META" graphs_32k_fine.json 1 ;;
+    trace_round4) GLEIPNIR_QSA_KERNEL=round4 GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 trace r4_trace "$QSA" ;;
     # Everything that was faster in the checks (not the fused kernel).
     regular_round3) GLEIPNIR_EXPERT_FP8=$EXPERTS GLEIPNIR_EXPERT_FINALIZE=1 regular regular_round3 "$QSA $META" graphs_32k_fine.json 1 ;;
     # Kernel traces of the selected stack and of the combined one.
