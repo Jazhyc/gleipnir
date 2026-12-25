@@ -34,6 +34,7 @@ from gleipnir.training.token_gate import (
     GatedLayout,
     KeepPolicy,
     cooling,
+    gate_channels,
     reference_gated_attention,
     trajectory_span,
 )
@@ -127,12 +128,27 @@ class Qwen4TokenGate(nn.Module):
                 del self.attention[name]
 
 
+def channel_attention(
+    sparse: Callable[..., torch.Tensor],
+) -> Callable[..., torch.Tensor]:
+    """A gated kernel from an ungated one, ``sparse(query, key, value,
+    indices, scale) -> [1, S, H, D]`` (see :func:`gate_channels`)."""
+
+    def kernel(query, key, value, indices, scale, gain, scores, temperature):
+        width = query.shape[-1]
+        wide = gate_channels(query, key, value, scale, gain, scores, temperature)
+        return sparse(*wide, indices, scale)[..., :width].contiguous()
+
+    return kernel
+
+
 @contextmanager
 def gated_attention(
     kernel: Callable[..., torch.Tensor] = reference_gated_attention,
 ) -> Iterator[dict[str, int]]:
     """Send attention calls that carry a gate to ``kernel``; others keep the
-    active interface. Must stay open through the backward (recompute)."""
+    active interface. Must stay open through the backward (recompute).
+    :func:`channel_attention` makes a kernel for long rows from a sparse one."""
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
     original = ALL_ATTENTION_FUNCTIONS["sdpa"]
@@ -146,7 +162,7 @@ def gated_attention(
             raise ValueError("gated attention runs without dropout")
         stats["gated_calls"] += 1
         module, scores, cool = gate
-        bias, temperature = module(scores, cool)
+        gain, temperature = module(cool)
         return (
             kernel(
                 query,
@@ -154,7 +170,8 @@ def gated_attention(
                 value,
                 kwargs["indices"],
                 kwargs["scaling"],
-                bias,
+                gain,
+                scores,
                 temperature,
             ),
             None,
@@ -239,8 +256,6 @@ class GatedStage:
         gate: Qwen4TokenGate | None = None,
         layers: range | None = None,
     ) -> None:
-        from gleipnir.training.backends.qwen4_trim import ATTRIBUTE
-
         self.model = model
         self.gate = gate
         self.text = decoder(model)
@@ -255,8 +270,6 @@ class GatedStage:
         self.last = self.layers.stop == total
         if gate is not None and self.first and gate.layer not in self.layers:
             raise ValueError("the first stage must hold the gate layer")
-        if gate is not None and hasattr(self.text.layers[-1], ATTRIBUTE):
-            raise ValueError("the last-layer trim does not apply the gate")
 
     def parameters(self) -> list[tuple[str, nn.Parameter]]:
         """Named trainable parameters, the gate's prefixed ``token_gate.``."""

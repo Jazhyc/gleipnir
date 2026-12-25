@@ -222,7 +222,20 @@ def trimmed_layer_forward(
     indices = decision_indices(
         attn.indexer, mixed, position_embeddings, attention_mask, positions
     )
+    width = None
+    if (token_gate := kwargs.get("token_gate")) is not None:
+        # TokenGate: the score bias and temperature as extra head channels.
+        from gleipnir.training.token_gate import gate_channels
+
+        module_gate, scores, cool = token_gate
+        gain, temperature = module_gate(cool.index_select(0, positions))
+        width = query.shape[-1]
+        query, key, value = gate_channels(
+            query, key, value, attn.scaling, gain, scores, temperature
+        )
     output = decision_attention(query, key, value, indices, attn.scaling)
+    if width is not None:
+        output = output.view(1, selected, query.shape[1], -1)[..., :width].flatten(2)
     output = attn.o_proj(output * torch.sigmoid(gate))
     hidden = _write(
         stream.index_select(1, positions), output, weights.index_select(1, positions)

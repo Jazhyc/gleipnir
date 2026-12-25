@@ -189,6 +189,42 @@ class GatedPipeline:
             raise ValueError("the loss must be a scalar mean over the pack's rows")
         return loss * (pack.weight / len(self.branches))
 
+    def _ids(self, pack: _Pack) -> torch.Tensor:
+        ids = [t for f in pack.rows for t in f["direct_input_ids"]]
+        return torch.tensor([ids], device=self.device)
+
+    # What crosses the stage boundary.
+
+    @staticmethod
+    def _pair(unit: _Unit) -> tuple[torch.Tensor, torch.Tensor | None]:
+        hidden, *scores = unit.outputs
+        return hidden, scores[0] if scores else None
+
+    def _message(
+        self, hidden: torch.Tensor, scores: torch.Tensor | None, branch: Branch
+    ) -> list[torch.Tensor]:
+        if hidden.dtype != self.stream_dtype:
+            raise TypeError(
+                f"hidden states are {hidden.dtype}, "
+                f"the stages agreed on {self.stream_dtype}"
+            )
+        return [x for x in (hidden, scores, branch.kept) if x is not None]
+
+    def _receive(
+        self, lengths: tuple[int, ...], *, pruned: bool
+    ) -> tuple[torch.Tensor, torch.Tensor | None, Branch]:
+        config = self.stage.text.config
+        tokens, width = sum(lengths), config.hidden_size * config.hc_count
+        device = self.device
+        hidden = torch.empty(1, tokens, width, dtype=self.stream_dtype, device=device)
+        scores = kept = None
+        if self.stage.gate is not None:
+            scores = torch.empty(tokens, device=device)
+        if pruned:
+            kept = torch.empty(tokens, dtype=torch.long, device=device)
+        self.link.receive(*(x for x in (hidden, scores, kept) if x is not None))
+        return hidden, scores, Branch(lengths, kept)
+
     # First stage, or the whole model.
 
     def _start(self, pack: _Pack, kind: str, source: Any) -> tuple[_Unit, Branch]:
@@ -229,10 +265,7 @@ class GatedPipeline:
     def _lower(self, packs: list[_Pack], totals: torch.Tensor) -> None:
         in_flight: deque[_Unit] = deque()
         for pack in packs:
-            ids = torch.tensor(
-                [[t for f in pack.rows for t in f["direct_input_ids"]]],
-                device=self.device,
-            )
+            ids = self._ids(pack)
             source: Any = ids
             if self.stage.gate is not None:
                 with self._context():
@@ -250,15 +283,7 @@ class GatedPipeline:
                     unit.outputs = [loss]
                     self._finish(unit, None)
                     continue
-                if unit.outputs[0].dtype != self.stream_dtype:
-                    raise TypeError(
-                        f"hidden states are {unit.outputs[0].dtype}, "
-                        f"the stages agreed on {self.stream_dtype}"
-                    )
-                message = list(unit.outputs)
-                if branch.kept is not None:
-                    message.append(branch.kept)
-                self.link.send(*message)
+                self.link.send(*self._message(*self._pair(unit), branch))
                 in_flight.append(unit)
         while in_flight:
             self._collect(in_flight)
@@ -266,32 +291,15 @@ class GatedPipeline:
     # Second stage.
 
     def _upper(self, packs: list[_Pack], totals: torch.Tensor) -> None:
-        config = self.stage.text.config
-        width = config.hidden_size * config.hc_count
         for pack in packs:
             for column, kind in enumerate(self.branches):
-                lengths = self._branch_lengths(pack, kind)
-                tokens = sum(lengths)
-                buffers = [
-                    torch.empty(
-                        1, tokens, width, dtype=self.stream_dtype, device=self.device
-                    )
-                ]
-                if self.stage.gate is not None:
-                    buffers.append(torch.empty(tokens, device=self.device))
-                floats = len(buffers)
-                if kind == "pruned":
-                    buffers.append(
-                        torch.empty(tokens, dtype=torch.long, device=self.device)
-                    )
-                self.link.receive(*buffers)
-                inputs = [b.requires_grad_() for b in buffers[:floats]]
-                kept = buffers[-1] if kind == "pruned" else None
-                branch = Branch(lengths, kept)
-                scores = inputs[1] if floats == 2 else None
+                hidden, scores, branch = self._receive(
+                    self._branch_lengths(pack, kind), pruned=kind == "pruned"
+                )
+                inputs = [x.requires_grad_() for x in (hidden, scores) if x is not None]
                 with self._context():
-                    hidden = self.stage.resume(inputs[0], scores, pack.layout, branch)
-                    loss = self._scaled_loss(self.stage.readout(hidden, branch), pack)
+                    top = self.stage.resume(hidden, scores, pack.layout, branch)
+                    loss = self._scaled_loss(self.stage.readout(top, branch), pack)
                 totals[column] += loss.detach()
                 loss.backward()
                 self.link.send(*(x.grad for x in inputs))
@@ -320,6 +328,71 @@ class GatedPipeline:
             "tokens": sum(p.layout.tokens for p in packs),
             "kept_tokens": kept,
         }
+
+    @torch.no_grad()
+    def score(
+        self,
+        features: Sequence[dict[str, Any]],
+        policies: Sequence[KeepPolicy | None] = (None,),
+        report: Callable[[int, int], None] | None = None,
+    ) -> list[list[dict[str, Any]]] | None:
+        """Decision logits of every row under every keep policy (``None`` keeps
+        everything), as ``out[policy][row] = {"logits", "kept_tokens"}``, on
+        the last stage; the first stage of a split returns None. Forward only,
+        so each pack's units run one after the other."""
+        if self.stage.gate is None and any(p is not None for p in policies):
+            raise ValueError("keep policies need a gate")
+        packs = self._packs(features, update=0)
+        lengths = [len(f["direct_input_ids"]) for f in features]
+        members = packed_partition(lengths, self.settings.max_packed_tokens)
+        out: list[list[Any]] = [[None] * len(features) for _ in policies]
+        for done, (pack, rows) in enumerate(zip(packs, members, strict=True), 1):
+            source: Any = None
+            if self.stage.first:
+                source = self._ids(pack)
+                if self.stage.gate is not None:
+                    with self._context():
+                        source = self.stage.prefix(source, pack.layout)
+            for column, policy in enumerate(policies):
+                hidden, scores, branch = self._forward_unit(pack, policy, source)
+                if not self.stage.last:
+                    continue
+                with self._context():
+                    if not self.stage.first:
+                        hidden = self.stage.resume(hidden, scores, pack.layout, branch)
+                    logits = self.stage.readout(hidden, branch).float().cpu()
+                for row, values, kept in zip(rows, logits, branch.lengths, strict=True):
+                    out[column][row] = {"logits": values, "kept_tokens": kept}
+            if report is not None:
+                report(done, len(packs))
+        if self.link is not None:
+            self.link.flush()
+        return out if self.stage.last else None
+
+    def _forward_unit(
+        self, pack: _Pack, policy: KeepPolicy | None, source: Any
+    ) -> tuple[torch.Tensor, torch.Tensor | None, Branch]:
+        """Run or receive one scoring unit. Threshold policies have no length
+        known in advance, so pruned units send their row lengths first."""
+        rows = len(pack.rows)
+        if self.stage.first:
+            branch = (
+                full_branch(pack.layout)
+                if policy is None
+                else pruned_branch(pack.layout, source.leaves[-1], [policy] * rows)
+            )
+            with self._context():
+                hidden, scores = self.stage.start(source, pack.layout, branch)
+            if self.link is not None:
+                if policy is not None:
+                    self.link.send(torch.tensor(branch.lengths, device=self.device))
+                self.link.send(*self._message(hidden, scores, branch))
+            return hidden, scores, branch
+        lengths = pack.layout.lengths
+        if policy is not None:
+            header = torch.empty(rows, dtype=torch.long, device=self.device)
+            lengths = tuple(self.link.receive(header)[0].tolist())
+        return self._receive(lengths, pruned=policy is not None)
 
     def clip(self) -> float:
         """Clip by the norm over both stages; fails on both if either is bad."""

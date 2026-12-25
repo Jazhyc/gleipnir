@@ -296,13 +296,11 @@ class AttentionGate(nn.Module):
             torch.full((heads,), _inverse_softplus(1.0))
         )
 
-    def forward(
-        self, scores: torch.Tensor, cooling: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """``(bias [H, keys], temperature [H, queries])``."""
-        with torch.autocast(scores.device.type, enabled=False):
+    def forward(self, cooling: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """``(gain [H], temperature [H, queries])``."""
+        with torch.autocast(cooling.device.type, enabled=False):
             return (
-                F.softplus(self.raw_gain)[:, None] * scores[None],
+                F.softplus(self.raw_gain),
                 F.softplus(self.raw_temperature)[:, None] * cooling[None],
             )
 
@@ -327,14 +325,16 @@ def reference_gated_attention(
     value: torch.Tensor,
     indices: torch.Tensor,
     scale: float,
-    bias: torch.Tensor,
+    gain: torch.Tensor,
+    scores: torch.Tensor,
     temperature: torch.Tensor,
 ) -> torch.Tensor:
-    """Sparse attention with gated logits, as plain torch.
+    """Sparse attention with gated logits, as plain torch: query ``i`` of head
+    ``h`` sees key ``j`` at ``temperature[h, i] q.k scale + gain[h] scores[j]``.
 
     ``query [1, H, S, D]``, ``key``/``value [1, KV, S, D]``, ``indices
-    [1, S, n]`` (-1 for none), ``bias [H, S]``, ``temperature [H, S]``; returns
-    ``[1, S, H, D]``. Quadratic in memory: a correctness oracle for the GPU
+    [1, S, n]`` (-1 for none), ``gain [H]``, ``scores [S]``, ``temperature
+    [H, S]``; returns ``[1, S, H, D]``. Quadratic in memory: an oracle for the GPU
     kernels, not a training path for long rows.
     """
     heads, tokens = query.shape[1], key.shape[2]
@@ -350,6 +350,55 @@ def reference_gated_attention(
         q = query[0].float() * temperature[..., None]
         k = key[0].float().repeat_interleave(repeats, 0)
         v = value[0].float().repeat_interleave(repeats, 0)
-        logits = q @ k.transpose(-1, -2) * scale + bias[:, None]
+        logits = q @ k.transpose(-1, -2) * scale
+        logits = logits + (gain[:, None] * scores)[:, None]
         weights = logits.masked_fill(~mask, -torch.inf).softmax(-1)
         return (weights @ v).transpose(0, 1)[None].to(query.dtype)
+
+
+GATE_CHANNELS = 16  # the sparse kernels' tiles need a multiple of 16
+
+
+def _two_parts(x: torch.Tensor, dtype: torch.dtype) -> tuple[torch.Tensor, ...]:
+    """``x`` as a sum of two values of ``dtype``. The first carries the whole
+    gradient; the second, a rounding correction, none."""
+    high = x.to(dtype)
+    return high, (x.detach() - high.detach().to(x.dtype)).to(dtype)
+
+
+def gate_channels(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    scale: float,
+    gain: torch.Tensor,
+    scores: torch.Tensor,
+    temperature: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Gated attention as ordinary attention with a wider head.
+
+    The bias ``gain[h] scores[j]`` is a product of a query-side and a key-side
+    number, so it fits in extra channels of ``q`` and ``k``; any kernel then
+    computes it, and its gradient, without changes. Both numbers are split in
+    two BF16 parts (four channels), so the bias is exact to about 2^-16. The
+    value gets zero channels; callers drop them from the output. Shapes are
+    ``[1, H, S, D]``, queries and keys of possibly different lengths.
+    """
+    heads, queries = query.shape[1:3]
+    groups, keys = key.shape[1:3]
+    dtype = query.dtype
+    with torch.autocast(query.device.type, enabled=False):
+        a_high, a_low = _two_parts(
+            (gain / scale)[:, None].expand(heads, queries), dtype
+        )
+        s_high, s_low = _two_parts(scores[None].expand(groups, keys), dtype)
+        zero_q = query.new_zeros(1, heads, queries, GATE_CHANNELS - 4)
+        zero_k = key.new_zeros(1, groups, keys, GATE_CHANNELS - 4)
+        wide_q = torch.stack((a_high, a_high, a_low, a_low), -1)[None]
+        wide_k = torch.stack((s_high, s_low, s_high, s_low), -1)[None]
+        warm = (query.float() * temperature[None, ..., None]).to(dtype)
+        return (
+            torch.cat((warm, wide_q, zero_q), -1),
+            torch.cat((key, wide_k, zero_k), -1),
+            torch.cat((value, value.new_zeros(1, groups, keys, GATE_CHANNELS)), -1),
+        )

@@ -1,0 +1,384 @@
+"""Train or score the pilot's monitor on two GPUs, one process per stage.
+
+    torchrun --standalone --nproc_per_node=2 -m \
+      experiments.training.tokengate_pilot.run train --name ungated [--updates 10]
+    ... run score --name ungated --adapter DIR [--per-group 32]
+    ... run smoke --name gated-smoke      # gated memory and time, not a screen
+
+``config.json`` is the frozen contract. ``train`` refuses a name that exists.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import time
+from contextlib import nullcontext
+from pathlib import Path
+from typing import Any
+
+import torch
+import torch.distributed as dist
+
+from experiments.training.tokengate_pilot import data
+from gleipnir.repository import repo_root
+
+ROOT = repo_root(__file__)
+CONFIG = Path(__file__).resolve().parent / "config.json"
+OUTPUT = ROOT / "results/tokengate_pilot"
+DECISION_TOKENS = (15, 16)  # "0" and "1"
+GATE_LAYER = 3
+
+
+def config() -> dict[str, Any]:
+    return json.loads(CONFIG.read_text())
+
+
+def student(contract: dict[str, Any]) -> dict[str, Any]:
+    """The contract as the trainer's student section, for its validators."""
+    return {
+        "quantization": {
+            "enabled": False,
+            "full_bf16_lora": True,
+            "mlp_precision": "bf16",
+        },
+        "model_loader": "causal_lm",
+        "finetuning_mode": "lora",
+        "attn_implementation": "sdpa",
+        "tokenizer_loader": "qwen4_reference",
+        "lora": {
+            "dropout": 0.0,
+            "target_modules": contract["lora"]["target_modules"],
+        },
+        "training": contract["training"],
+    }
+
+
+def loss(logits: torch.Tensor, rows: list[dict[str, Any]]) -> torch.Tensor:
+    """Mean binary cross-entropy against the Kimi soft targets."""
+    targets = torch.tensor([r["soft_target"] for r in rows], device=logits.device)
+    zero, one = DECISION_TOKENS
+    margins = logits[:, one].float() - logits[:, zero].float()
+    return torch.nn.functional.binary_cross_entropy_with_logits(margins, targets)
+
+
+def lora_config(contract: dict[str, Any]) -> Any:
+    from peft import LoraConfig
+
+    lora = contract["lora"]
+    ratio = lora["lora_alpha"] / lora["r"]
+    names, rank = lora["target_parameters"], lora["expert_rank"]
+    return LoraConfig(
+        r=lora["r"],
+        lora_alpha=lora["lora_alpha"],
+        lora_dropout=0.0,
+        target_modules=lora["target_modules"],
+        target_parameters=names,
+        rank_pattern=dict.fromkeys(names, rank),
+        alpha_pattern=dict.fromkeys(names, ratio * rank),
+        task_type="CAUSAL_LM",
+    )
+
+
+def build_stage(
+    contract: dict[str, Any], snapshot: Path, link: Any, *, gated: bool, adapter: Any
+) -> tuple[Any, dict[str, Any]]:
+    """This rank's half of the adapted model. The whole model is adapted first,
+    on the GPU as the reference run did, so both halves and the reference draw
+    the same initial adapter."""
+    from peft import get_peft_model, set_peft_model_state_dict
+    from safetensors.torch import load_file
+    from transformers import AutoModelForCausalLM
+
+    from gleipnir.training.backends import qwen4
+    from gleipnir.training.backends.qwen4_token_gate import (
+        GatedStage,
+        Qwen4TokenGate,
+        split_model,
+    )
+    from gleipnir.training.bf16_lora import bf16_lora_metadata
+    from gleipnir.training.execution_audit import tensor_digest
+
+    training = dict(contract["training"])
+    torch.manual_seed(contract["optimization"]["seed"])
+    model = AutoModelForCausalLM.from_pretrained(
+        snapshot,
+        dtype=torch.bfloat16,
+        attn_implementation="sdpa",
+        device_map={"": torch.cuda.current_device()},
+    )
+    receipt: dict[str, Any] = {"model": qwen4.configure_loaded_model(model, training)}
+    model = get_peft_model(model, lora_config(contract))
+    if adapter is not None:
+        state = load_file(Path(adapter) / "adapter_model.safetensors")
+        result = set_peft_model_state_dict(model, state)
+        if result.unexpected_keys:
+            raise ValueError(f"adapter keys do not fit: {result.unexpected_keys[:3]}")
+    receipt["precision"] = bf16_lora_metadata(model)
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    receipt["master_sha256"] = tensor_digest(trainable)
+    expected = contract["reference"]["initial_master_sha256"]
+    receipt["initial_adapter_is_the_reference"] = receipt["master_sha256"] == expected
+    model.config.use_cache = False
+    gate = Qwen4TokenGate(model, GATE_LAYER) if gated else None
+    first = contract["split"]["first_stage_layers"]
+    layers = range(first) if link.rank == 0 else range(first, 40)
+    split_model(model, layers)
+    if gate is not None:
+        gate.keep_layers(layers)
+    if link.rank != 0:
+        training["ngram_table"] = "gpu"  # the table's layer is on the first stage
+    receipt["adapted"] = qwen4.configure_adapted_model(model, training)
+    model.gradient_checkpointing_enable(
+        gradient_checkpointing_kwargs={"use_reentrant": False}
+    )
+    model.train()
+    del trainable
+    torch.cuda.empty_cache()
+    receipt["allocated_gib"] = torch.cuda.memory_allocated() / 2**30
+    return GatedStage(model, gate, layers), receipt
+
+
+def attention_context(gated: bool) -> Any:
+    """Route gated layers to the Hopper kernels through extra head channels."""
+    if not gated:
+        return nullcontext()
+    from gleipnir.kernels import flex_qsa
+    from gleipnir.training.backends.qwen4_token_gate import (
+        channel_attention,
+        gated_attention,
+    )
+
+    masks: dict[int, Any] = {}
+
+    def sparse(query, key, value, indices, scale):
+        return flex_qsa.hybrid_qsa(query, key, value, indices, scale, cache=masks)
+
+    return gated_attention(channel_attention(sparse))
+
+
+def pipeline(contract: dict[str, Any], stage: Any, link: Any, **gate: Any) -> Any:
+    from gleipnir.training.gated_pipeline import GatedPipeline, GateTraining
+
+    optimization = contract["optimization"]
+    return GatedPipeline(
+        stage,
+        loss,
+        GateTraining(
+            max_packed_tokens=optimization["max_packed_tokens"],
+            max_grad_norm=optimization["max_grad_norm"],
+            max_in_flight=contract["split"]["max_in_flight"],
+            seed=optimization["seed"],
+            **gate,
+        ),
+        gated=stage.gate is not None,
+        link=link,
+        device=torch.device("cuda", torch.cuda.current_device()),
+        stream_dtype=torch.bfloat16,
+        autocast=torch.bfloat16,
+    )
+
+
+def training_features(contract: dict[str, Any], snapshot: Path) -> list[dict[str, Any]]:
+    from gleipnir.adapters.qwen4_merge import file_sha256
+
+    source = contract["data"]
+    for name in ("training", "teacher"):
+        if file_sha256(ROOT / source[name]) != source[f"{name}_sha256"]:
+            raise ValueError(f"the {name} file differs from the contract")
+    rows = data.load_rows(ROOT / source["training"], ROOT / source["teacher"])
+    if len(rows) != source["rows"]:
+        raise ValueError("unexpected row count")
+    return data.features(rows, snapshot, workers=20)
+
+
+def write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, default=str) + "\n")
+
+
+def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None:
+    from transformers import get_linear_schedule_with_warmup
+
+    from gleipnir.training.gated_pipeline import optimizer_groups, save_adapter
+
+    gated = args.mode == "smoke"
+    out = OUTPUT / args.name
+    features = training_features(contract, args.snapshot)
+    settings = contract["optimization"]
+    batches = data.epoch_order(
+        len(features), settings["logical_batch"], settings["seed"]
+    )
+    reference = json.loads((ROOT / contract["reference"]["metadata"]).read_text())
+    packs = data.check_reference_packs(
+        [len(f["direct_input_ids"]) for f in features],
+        batches,
+        settings["max_packed_tokens"],
+        reference["adaptive_microbatching"]["records"],
+    )
+    if packs != contract["data"]["packs"]:
+        raise ValueError("unexpected pack count")
+    known = [x for x in reference["training_state"]["log_history"] if "loss" in x]
+    stage, receipt = build_stage(
+        contract, args.snapshot, link, gated=gated, adapter=args.adapter
+    )
+    groups = optimizer_groups(
+        stage,
+        lr=settings["learning_rate"],
+        gate_lr=1e-4,
+        weight_decay=settings["weight_decay"],
+    )
+    optimizer = torch.optim.AdamW(groups)
+    total = len(batches)
+    scheduler = get_linear_schedule_with_warmup(
+        optimizer, math.ceil(settings["warmup_ratio"] * total), total
+    )
+    run = pipeline(contract, stage, link)
+    updates = total if args.updates is None else args.updates
+    receipt.update(updates=updates, torch=torch.__version__, stage=link.rank)
+    receipt["gpu"] = torch.cuda.get_device_name()
+    write_json(out / f"setup-{link.rank}.json", receipt)
+    print(f"rank {link.rank} ready: {receipt['allocated_gib']:.1f} GiB", flush=True)
+    dist.barrier()
+    started = time.time()
+    with (out / f"updates-{link.rank}.jsonl").open("x") as log:
+        for index in range(updates):
+            begin = time.time()
+            rate = scheduler.get_last_lr()[0]
+            batch = [features[i] for i in batches[index]]
+            metrics = run.update(batch, index, optimizer, scheduler)
+            torch.cuda.synchronize()
+            row = {
+                "update": index + 1,
+                **metrics,
+                "learning_rate": rate,
+                "seconds": time.time() - begin,
+                "peak_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
+                "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
+                "reference_loss": known[index]["loss"],
+                "reference_grad_norm": known[index]["grad_norm"],
+            }
+            log.write(json.dumps(row) + "\n")
+            log.flush()
+            if link.rank == 0:
+                print(
+                    f"update {index + 1}/{updates} loss {row['loss']:.4f} "
+                    f"(reference {row['reference_loss']:.4f}) "
+                    f"norm {row['grad_norm']:.2f} ({row['reference_grad_norm']:.2f}) "
+                    f"{row['seconds']:.1f}s",
+                    flush=True,
+                )
+    seconds = time.time() - started
+    if not args.no_save:
+        save_adapter(stage, link, out / "adapter")
+    if link.rank == 0:
+        write_json(out / "complete.json", {"updates": updates, "seconds": seconds})
+        print(f"done {updates} updates in {seconds:.0f}s", flush=True)
+
+
+def score(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None:
+    from gleipnir.adapters.qwen4_merge import file_sha256
+
+    evaluation = contract["evaluation"]
+    path = ROOT / evaluation["set"]
+    if file_sha256(path) != evaluation["set_sha256"]:
+        raise ValueError("the ID set differs from the contract")
+    records = [json.loads(line) for line in path.read_text().splitlines() if line]
+    if len(records) != evaluation["rows"]:
+        raise ValueError("unexpected ID row count")
+    if args.per_group is not None:
+        seen: dict[Any, int] = {}
+        chosen = []
+        for record in records:
+            meta = record["metadata"]
+            key = (meta["source_dataset"], int(meta["ground_truth"]))
+            seen[key] = seen.get(key, 0) + 1
+            if seen[key] <= args.per_group:
+                chosen.append(record)
+        records = chosen
+    rows = data.features(
+        [(str(r["id"]), str(r["prompt"]), 0.5) for r in records], args.snapshot, 20
+    )
+    stage, receipt = build_stage(
+        contract, args.snapshot, link, gated=False, adapter=args.adapter
+    )
+    run = pipeline(contract, stage, link)
+    started = time.time()
+
+    def report(done: int, packs: int) -> None:
+        if done % 50 == 0 and link.rank == 1:
+            print(
+                f"scored {done}/{packs} packs {time.time() - started:.0f}s", flush=True
+            )
+
+    scored = run.score(rows, report=report)
+    if scored is None:
+        return
+    zero, one = DECISION_TOKENS
+    out = OUTPUT / args.name
+    out.mkdir(parents=True, exist_ok=True)
+    predictions = []
+    for record, row, result in zip(records, rows, scored[0], strict=True):
+        margin = float(result["logits"][one] - result["logits"][zero])
+        predictions.append(
+            {
+                "id": str(record["id"]),
+                "source": str(record["metadata"]["source_dataset"]),
+                "label": int(record["metadata"]["ground_truth"]),
+                "score": 1 / (1 + math.exp(-margin)),
+                "logit_margin_1_minus_0": margin,
+                "prompt_tokens": len(row["direct_input_ids"]),
+            }
+        )
+    suffix = "" if args.per_group is None else f"-first{args.per_group}"
+    with (out / f"predictions-id{suffix}.jsonl").open("x") as handle:
+        handle.writelines(json.dumps(p) + "\n" for p in predictions)
+    write_json(
+        out / f"score-id{suffix}.json",
+        {
+            "rows": len(predictions),
+            "seconds": time.time() - started,
+            "adapter": str(args.adapter),
+            "master_sha256": receipt["master_sha256"],
+            "path": "training stack, two stages, BF16 base with FP32 adapter",
+        },
+    )
+    print(f"scored {len(predictions)} rows in {time.time() - started:.0f}s", flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("mode", choices=("train", "score", "smoke"))
+    parser.add_argument("--name", required=True)
+    parser.add_argument("--snapshot", type=Path, required=True)
+    parser.add_argument("--adapter", type=Path)
+    parser.add_argument("--updates", type=int)
+    parser.add_argument("--per-group", type=int)
+    parser.add_argument("--no-save", action="store_true")
+    args = parser.parse_args()
+    if args.mode == "score" and args.adapter is None:
+        raise SystemExit("score needs --adapter")
+    from gleipnir.training.distributed import prepare_rank_caches
+    from gleipnir.training.gated_pipeline import StageLink
+    from gleipnir.training.packed import packed_training_runtime
+
+    contract = config()
+    rank = int(os.environ["LOCAL_RANK"])
+    prepare_rank_caches(rank)
+    torch.cuda.set_device(rank)
+    dist.init_process_group("nccl", device_id=torch.device("cuda", rank))
+    link = StageLink()
+    with (
+        packed_training_runtime(student(contract)) as runtime,
+        attention_context(args.mode == "smoke") as gate_stats,
+    ):
+        (score if args.mode == "score" else train)(args, contract, link)
+        kernels = {"runtime": runtime, "gated_attention": gate_stats}
+        write_json(OUTPUT / args.name / f"kernels-{args.mode}-{rank}.json", kernels)
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()

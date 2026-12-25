@@ -22,6 +22,7 @@ def _run(link, *, gated, dtype, in_flight, output):
         optimizer_groups,
         save_adapter,
     )
+    from gleipnir.training.token_gate import KeepPolicy
 
     model = tiny.adapted_model()
     for parameter in model.parameters():
@@ -61,7 +62,10 @@ def _run(link, *, gated, dtype, in_flight, output):
         if update == 0:
             gradients = {n: p.grad.clone() for n, p in stage.parameters()}
     save_adapter(stage, link, output)
-    return metrics, gradients
+    policies = [None]
+    if gated:
+        policies += [KeepPolicy(rate=0.3), KeepPolicy(threshold=0.0, max_rate=0.7)]
+    return metrics, gradients, pipeline.score(tiny.features(), policies)
 
 
 CASES = {
@@ -122,13 +126,18 @@ def test_split_update_matches_one_process(runs, name):
     from safetensors.torch import load_file
 
     root, whole = runs
-    metrics, gradients = whole[name]
+    metrics, gradients, scores = whole[name]
     options = CASES[name]
     assert metrics[0]["packs"] == 3
     parts = [torch.load(root / f"{name}-{r}.pt") for r in range(2)]
     assert parts[0][0] == parts[1][0], "both stages report the same metrics"
     for got, want in zip(parts[0][0], metrics, strict=True):
         assert got == pytest.approx(want, rel=1e-4)
+    assert parts[0][2] is None, "only the last stage reads logits"
+    for got, want in zip(parts[1][2], scores, strict=True):
+        for a, b in zip(got, want, strict=True):
+            assert a["kept_tokens"] == b["kept_tokens"]
+            torch.testing.assert_close(a["logits"], b["logits"], atol=1e-5, rtol=1e-4)
     split = parts[0][1] | parts[1][1]
     assert split.keys() == gradients.keys()
     assert not parts[0][1].keys() & parts[1][1].keys()

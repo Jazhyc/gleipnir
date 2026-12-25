@@ -11,6 +11,7 @@ from gleipnir.training.token_gate import (
     KeepPolicy,
     bounded,
     cooling,
+    gate_channels,
     reference_gated_attention,
     sample_keep_rates,
     trajectory_span,
@@ -157,18 +158,64 @@ def test_reference_attention_matches_a_per_query_loop():
     q = torch.randn(1, 4, 6, 8, generator=generator)
     k = torch.randn(1, 2, 6, 8, generator=generator)
     v = torch.randn(1, 2, 6, 8, generator=generator)
-    bias = torch.randn(4, 6, generator=generator)
+    gain = torch.rand(4, generator=generator) * 3
+    scores = torch.randn(6, generator=generator)
     heat = torch.rand(4, 6, generator=generator) + 0.5
     indices = torch.tensor([[[i, i // 2 if i > 1 else -1, -1] for i in range(6)]])
-    out = reference_gated_attention(q, k, v, indices, 0.3, bias, heat)
+    out = reference_gated_attention(q, k, v, indices, 0.3, gain, scores, heat)
     for h in range(4):
         for i in range(6):
             keys = sorted({x for x in indices[0, i].tolist() if x >= 0})
             logits = torch.stack(
                 [
-                    heat[h, i] * (q[0, h, i] @ k[0, h // 2, j]) * 0.3 + bias[h, j]
+                    heat[h, i] * (q[0, h, i] @ k[0, h // 2, j]) * 0.3
+                    + gain[h] * scores[j]
                     for j in keys
                 ]
             )
             want = logits.softmax(0) @ v[0, h // 2, keys]
             torch.testing.assert_close(out[0, i, h], want, atol=1e-6, rtol=1e-5)
+
+
+def test_gate_channels_match_the_reference_in_bf16_with_gradients():
+    from gleipnir.kernels.tilelang_qsa import _qsa_sparse_gqa_reference
+
+    generator = torch.Generator().manual_seed(0)
+    tokens, scale = 48, 0.125
+    raw = [
+        torch.randn(1, heads, tokens, 64, generator=generator).bfloat16()
+        for heads in (4, 2, 2)
+    ]
+    # Realistic sizes: scores near their limit and gains of several units.
+    gate = [
+        torch.rand(4, generator=generator) * 9 + 1,
+        torch.randn(tokens, generator=generator).clamp(-2, 2) * 4,
+        torch.ones(4, tokens),
+    ]
+    indices = torch.arange(tokens).expand(1, tokens, tokens).clone()
+    indices[0][indices[0] > torch.arange(tokens)[:, None]] = -1
+    weight = torch.randn(1, tokens, 4, 64, generator=generator)
+
+    def run(kernel):
+        leaves = [x.clone().requires_grad_() for x in (*raw, *gate)]
+        out = kernel(*leaves[:3], *leaves[3:])
+        (out.float() * weight).sum().backward()
+        return out.detach().float(), [x.grad.float() for x in leaves]
+
+    def channels(q, k, v, gain, scores, heat):
+        wide = gate_channels(q, k, v, scale, gain, scores, heat)
+        out = _qsa_sparse_gqa_reference(
+            *(x.transpose(1, 2) for x in wide), indices, scale=scale
+        )
+        assert not out[..., 64:].any()
+        return out[..., :64]
+
+    got, got_grads = run(channels)
+    want, want_grads = run(
+        lambda q, k, v, *g: reference_gated_attention(q, k, v, indices, scale, *g)
+    )
+    torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
+    for name, a, b in zip(
+        ("q", "k", "v", "gain", "scores", "heat"), got_grads, want_grads, strict=True
+    ):
+        assert (a - b).norm() < 2e-2 * b.norm(), name

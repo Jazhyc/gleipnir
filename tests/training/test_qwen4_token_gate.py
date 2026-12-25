@@ -243,3 +243,42 @@ def test_prunable_span_covers_only_the_trajectory():
         assert len(inside) >= len(body) - 12
     with pytest.raises(ValueError, match="envelope"):
         gated.prunable_span(tokenizer, "no envelope", [1, 2, 3])
+
+
+def test_last_layer_trim_applies_the_gate():
+    from gleipnir.training.backends.qwen4_trim import Qwen4LastLayerTrim
+
+    model = tiny.adapted_model()
+    stage = gated.GatedStage(model, tiny.token_gate(model))
+    seen = []
+    for trimmed in (False, True):
+        trim = Qwen4LastLayerTrim(model) if trimmed else None
+        model.zero_grad()
+        stage.gate.zero_grad()
+        with tiny.runtime():
+            metrics = _pipeline(stage).accumulate(tiny.features(), update=5)
+        seen.append((metrics, {n: p.grad.clone() for n, p in stage.parameters()}))
+        if trimmed:
+            assert trim.calls == 4 and trim.unpacked_calls == 0
+    (want, want_grads), (got, got_grads) = seen
+    assert got["loss"] == pytest.approx(want["loss"], rel=1e-5)
+    for name, gradient in want_grads.items():
+        torch.testing.assert_close(
+            got_grads[name], gradient, atol=1e-6, rtol=1e-4, msg=name
+        )
+
+
+def test_scoring_matches_the_gated_forward():
+    model = tiny.adapted_model()
+    stage = gated.GatedStage(model, tiny.token_gate(model))
+    policies = [None, KEEP_SOME[0], KeepPolicy(threshold=0.0, max_rate=0.7)]
+    with tiny.runtime():
+        want = gated.gated_logits(
+            stage, _ids(), _layout(), [p and [p] * 4 for p in policies]
+        )
+        got = _pipeline(stage).score(tiny.features(), policies)
+    for rows, logits in zip(got, want, strict=True):
+        packed = torch.stack([r["logits"] for r in rows])
+        torch.testing.assert_close(packed, logits, atol=1e-6, rtol=1e-5)
+    assert [r["kept_tokens"] for r in got[0]] == list(tiny.LENGTHS)
+    assert sum(r["kept_tokens"] for r in got[1]) < sum(tiny.LENGTHS)

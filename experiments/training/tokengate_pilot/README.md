@@ -46,12 +46,23 @@ This says nothing about quality, speed or memory: the test model is random.
   on the whole row would change earlier choices as the row grows.
 - **Optimizer:** AdamW for the gate too; the paper uses Muon for its matrices.
 
-### Left for stage 1
+## Stage 1: the H100 port
 
-- Connect the update to the training data, learning-rate schedule and run
-  records. The existing trainer is unchanged and still refuses two devices.
-- A GPU kernel with the key bias and its gradient. The reference is quadratic
-  and refuses packs over 4,096 tokens.
-- The last-layer trim is refused with a gate. The stored-layer planner and the
-  compiled or fused hyper-connections have not been tested with it.
-- NCCL transfers, load balance and memory on two H100s.
+One ungated BF16 epoch on two Lambda H100s, split by layer, against the first
+round's B300 arm `fast-lr5e-5` (seed 0). Contract, changes from that arm, gates
+and stop conditions: [`config.json`](config.json), frozen before launch. No
+gated screen, OOD run, repeated seed or FP4 belongs to this stage.
+
+| File | Role |
+| --- | --- |
+| `data.py` | the arm's rows and order; refuses any pack that differs from its 4,143 recorded packs |
+| `run.py` | `train`, `score` (ID set, in the training stack) and `smoke` (gated memory and time only) |
+| `kernels.py` | Hopper attention and GDN kernels against FP32 references, with timings |
+| `compare.py` | applies the frozen gates to the results |
+| `setup_host.sh`, `env.sh` | host setup and environment |
+
+The gated kernel reuses the sparse kernels unchanged. The key bias
+`gain[h] * score[j]` is a product, so it goes in extra head channels of the
+query and key (`gate_channels`), each number split in two BF16 parts; the
+kernel's own backward then gives the gate's gradients. The last-layer trim uses
+the same channels.
