@@ -30,6 +30,7 @@ CONFIG = Path(__file__).resolve().parent / "config.json"
 OUTPUT = ROOT / "results/tokengate_pilot"
 DECISION_TOKENS = (15, 16)  # "0" and "1"
 GATE_LAYER = 3
+KEEP_RATES = (0.5, 0.25, 0.1, 0.05, 0.02)
 
 
 def config(overrides: Path | None = None) -> dict[str, Any]:
@@ -128,6 +129,8 @@ def build_stage(
     receipt["initial_adapter_is_the_reference"] = receipt["master_sha256"] == expected
     model.config.use_cache = False
     gate = Qwen4TokenGate(model, GATE_LAYER) if gated else None
+    if gate is not None and adapter is not None:
+        gate.load_state_dict(load_file(Path(adapter) / "token_gate.safetensors"))
     first = contract["split"]["first_stage_layers"]
     layers = range(first) if link.rank == 0 else range(first, 40)
     split_model(model, layers)
@@ -205,7 +208,7 @@ def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
 
     from gleipnir.training.gated_pipeline import optimizer_groups, save_adapter
 
-    gated = args.mode == "smoke"
+    gated = args.gated
     out = OUTPUT / args.name
     features = training_features(contract, args.snapshot)
     settings = contract["optimization"]
@@ -228,7 +231,7 @@ def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
     groups = optimizer_groups(
         stage,
         lr=settings["learning_rate"],
-        gate_lr=1e-4,
+        gate_lr=args.gate_lr,
         weight_decay=settings["weight_decay"],
     )
     optimizer = torch.optim.AdamW(groups)
@@ -239,6 +242,7 @@ def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
     run = pipeline(contract, stage, link)
     updates = total if args.updates is None else args.updates
     receipt.update(training=contract["training"], split=contract["split"])
+    receipt.update(gated=gated, gate_learning_rate=args.gate_lr if gated else None)
     receipt.update(updates=updates, torch=torch.__version__, stage=link.rank)
     receipt["gpu"] = torch.cuda.get_device_name()
     write_json(out / f"setup-{link.rank}.json", receipt)
@@ -282,6 +286,35 @@ def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
         print(f"done {updates} updates in {seconds:.0f}s", flush=True)
 
 
+def sweep(
+    contract: dict[str, Any], snapshot: Path, run: Any, link: Any
+) -> dict[str, Any]:
+    """The plan's keep rates, thresholds that keep the same average share on
+    256 training rows, and random blocks at three of the rates."""
+    from gleipnir.training.token_gate import KeepPolicy
+
+    cuts: list[Any] = [None]
+    if link.rank == 0:
+        settings = contract["optimization"]
+        features = training_features(contract, snapshot)
+        order = data.epoch_order(
+            len(features), settings["logical_batch"], settings["seed"]
+        )
+        rows = [features[i] for batch in order[:8] for i in batch]
+        ranked = run.block_scores(rows).sort(descending=True).values
+        cuts[0] = [float(ranked[int(rate * len(ranked))]) for rate in KEEP_RATES]
+        print(f"thresholds for {KEEP_RATES}: {cuts[0]}", flush=True)
+    dist.broadcast_object_list(cuts, src=0)
+    floor = {"min_tokens": 512}
+    out = {f"rate-{r}": KeepPolicy(rate=r, **floor) for r in KEEP_RATES}
+    for rate, cut in list(zip(KEEP_RATES, cuts[0], strict=True))[1:]:
+        # No segment may keep more than four times the target share.
+        out[f"threshold-{rate}"] = KeepPolicy(threshold=cut, max_rate=4 * rate, **floor)
+    for rate in KEEP_RATES[1:4]:
+        out[f"random-{rate}"] = KeepPolicy(rate=rate, order="random", **floor)
+    return out
+
+
 def score(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None:
     from gleipnir.adapters.qwen4_merge import file_sha256
 
@@ -306,9 +339,12 @@ def score(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
         [(str(r["id"]), str(r["prompt"]), 0.5) for r in records], args.snapshot, 20
     )
     stage, receipt = build_stage(
-        contract, args.snapshot, link, gated=False, adapter=args.adapter
+        contract, args.snapshot, link, gated=args.gated, adapter=args.adapter
     )
     run = pipeline(contract, stage, link)
+    policies = {"full": None}
+    if args.gated:
+        policies |= sweep(contract, args.snapshot, run, link)
     started = time.time()
 
     def report(done: int, packs: int) -> None:
@@ -317,13 +353,27 @@ def score(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
                 f"scored {done}/{packs} packs {time.time() - started:.0f}s", flush=True
             )
 
-    scored = run.score(rows, report=report)
+    scored = run.score(rows, tuple(policies.values()), report=report)
     if scored is None:
         return
     zero, one = DECISION_TOKENS
     out = OUTPUT / args.name
     out.mkdir(parents=True, exist_ok=True)
     predictions = []
+    kept: dict[str, dict[str, Any]] = {}
+    for name, column in zip(policies, scored, strict=True):
+        margins = [float(r["logits"][one] - r["logits"][zero]) for r in column]
+        kept[name] = {
+            "policy": policies[name] and vars(policies[name]),
+            "margins": margins,
+            "kept_tokens": [r["kept_tokens"] for r in column],
+        }
+    if args.gated:
+        sweep_rows = {"ids": [str(r["id"]) for r in records], "policies": kept}
+        write_json(
+            out / f"sweep-id{'' if args.per_group is None else '-part'}.json",
+            sweep_rows,
+        )
     for record, row, result in zip(records, rows, scored[0], strict=True):
         margin = float(result["logits"][one] - result["logits"][zero])
         predictions.append(
@@ -360,9 +410,12 @@ def main() -> None:
     parser.add_argument("--adapter", type=Path)
     parser.add_argument("--updates", type=int)
     parser.add_argument("--per-group", type=int)
+    parser.add_argument("--gated", action="store_true", help="implied by smoke")
+    parser.add_argument("--gate-lr", type=float, default=1e-4)
     parser.add_argument("--no-save", action="store_true")
     parser.add_argument("--overrides", type=Path, help="such as tuned.json")
     args = parser.parse_args()
+    args.gated = args.gated or args.mode == "smoke"
     if args.mode == "score" and args.adapter is None:
         raise SystemExit("score needs --adapter")
     from gleipnir.training.distributed import prepare_rank_caches
@@ -377,7 +430,7 @@ def main() -> None:
     link = StageLink()
     with (
         packed_training_runtime(student(contract)) as runtime,
-        attention_context(args.mode == "smoke") as gate_stats,
+        attention_context(args.gated) as gate_stats,
     ):
         (score if args.mode == "score" else train)(args, contract, link)
         kernels = {"runtime": runtime, "gated_attention": gate_stats}

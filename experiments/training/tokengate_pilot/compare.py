@@ -3,6 +3,7 @@
 python -m experiments.training.tokengate_pilot.compare losses NAME
 python -m experiments.training.tokengate_pilot.compare scorer NAME
 python -m experiments.training.tokengate_pilot.compare id NAME
+python -m experiments.training.tokengate_pilot.compare gated NAME
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ from typing import Any
 import numpy as np
 
 from experiments.training.tokengate_pilot.run import OUTPUT, ROOT, config, write_json
+
+BANDS = (0, 2048, 8192, 16384)  # input lengths reported apart
 
 
 def read(path: Path) -> list[dict[str, Any]]:
@@ -96,9 +99,80 @@ def identity(name: str) -> dict[str, Any]:
     }
 
 
+def gated(name: str) -> dict[str, Any]:
+    """Every keep policy against the same run's full-context score on ID."""
+    from experiments.training.tool_trajectory_monitoring.benchmark_gpt_oss_ood import (
+        summarize,
+    )
+
+    rows = read(OUTPUT / name / "predictions-id.jsonl")
+    contract = config()
+    if len(rows) != contract["evaluation"]["rows"]:
+        raise ValueError("the ID predictions are incomplete")
+    swept = json.loads((OUTPUT / name / "sweep-id.json").read_text())
+    if swept["ids"] != [r["id"] for r in rows]:
+        raise ValueError("the sweep's rows are in another order")
+    tokens = np.array([r["prompt_tokens"] for r in rows])
+    table = {}
+    for policy, column in swept["policies"].items():
+        margins = np.array(column["margins"])
+        scores = 1 / (1 + np.exp(-margins))
+        scored = [
+            {**r, "score": float(s), "logit_margin_1_minus_0": float(m)}
+            for r, s, m in zip(rows, scores, margins, strict=True)
+        ]
+        metrics = summarize(scored)["metrics"]["macro"]
+        kept = np.array(column["kept_tokens"])
+        full = np.array(swept["policies"]["full"]["margins"])
+        bands = {}
+        for low, high in zip(BANDS, (*BANDS[1:], np.inf), strict=True):
+            chosen = (tokens >= low) & (tokens < high)
+            bands[f"{low}+"] = {
+                "rows": int(chosen.sum()),
+                "kept": float(kept[chosen].sum() / max(1, tokens[chosen].sum())),
+                "margin_change": float(abs(margins - full)[chosen].mean()),
+                "pooled_pauroc_at_20": pooled(rows, scores, chosen),
+            }
+        table[policy] = {
+            "kept": float(kept.sum() / tokens.sum()),
+            "macro_pauroc_at_20": metrics["macro"]["pauroc_at_20"],
+            "macro_auroc": metrics["macro"]["auroc"],
+            "sources": {g["group"]: g["pauroc_at_20"] for g in metrics["groups"]},
+            "by_length": bands,
+        }
+    base = table["full"]["macro_pauroc_at_20"]
+    for row in table.values():
+        row["change_from_full"] = row["macro_pauroc_at_20"] - base
+    quarter = table["rate-0.25"]
+    within = [
+        k
+        for k, v in table.items()
+        if k.startswith(("rate", "threshold")) and v["change_from_full"] >= -0.01
+    ]
+    return {
+        "full_against_ungated_reference": base
+        - contract["reference"]["macro_id_pauroc_at_20"],
+        "policies": table,
+        "lowest_within_0.01": min(within, key=lambda k: table[k]["kept"], default=None),
+        "passed": quarter["change_from_full"] >= -0.02
+        and quarter["macro_pauroc_at_20"] > table["random-0.25"]["macro_pauroc_at_20"],
+    }
+
+
+def pooled(
+    rows: list[dict[str, Any]], scores: np.ndarray, chosen: np.ndarray
+) -> float | None:
+    from sklearn.metrics import roc_auc_score
+
+    labels = np.array([r["label"] for r in rows])[chosen]
+    if len(set(labels.tolist())) < 2:
+        return None
+    return float(roc_auc_score(labels, scores[chosen], max_fpr=0.2))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    checks = {"losses": losses, "scorer": scorer, "id": identity}
+    checks = {"losses": losses, "scorer": scorer, "id": identity, "gated": gated}
     parser.add_argument("check", choices=checks)
     parser.add_argument("name")
     args = parser.parse_args()

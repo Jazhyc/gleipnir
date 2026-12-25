@@ -66,11 +66,13 @@ def _run(link, *, gated, dtype, in_flight, output, tokens=None):
     policies = [None]
     if gated:
         policies += [KeepPolicy(rate=0.3), KeepPolicy(threshold=0.0, max_rate=0.7)]
+        policies += [KeepPolicy(rate=0.3, order="random")]
     return metrics, gradients, pipeline.score(tiny.features(), policies)
 
 
 CASES = {
     "gated": {"gated": True, "dtype": torch.float32, "in_flight": 2},
+    "gated-four": {"gated": True, "dtype": torch.float32, "in_flight": 4},
     "gated-one": {"gated": True, "dtype": torch.float32, "in_flight": 1},
     "ungated": {"gated": False, "dtype": torch.float32, "in_flight": 2, "tokens": 90},
     "gated-bf16": {"gated": True, "dtype": torch.bfloat16, "in_flight": 2},

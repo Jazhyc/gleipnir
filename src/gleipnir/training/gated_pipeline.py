@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import math
+import queue
+import threading
 from collections import deque
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
@@ -65,6 +67,12 @@ class StageLink:
 
     Each direction has its own process group: on NCCL one communicator runs its
     transfers in order, and two stages that both send first would deadlock.
+
+    A transfer starts only when both sides are ready. An NCCL transfer spins on
+    the GPU until its peer joins, and loading a kernel for a new shape waits
+    for everything on that GPU, so two early sends can block both stages for
+    good. ``send`` therefore only queues: a thread waits for the tensor and for
+    the peer's go-ahead (a Gloo message), then transfers it.
     """
 
     def __init__(self) -> None:
@@ -73,42 +81,67 @@ class StageLink:
         self.rank = dist.get_rank()
         self.peer = 1 - self.rank
         groups = [dist.new_group([0, 1]) for _ in range(2)]
-        self._out, self._in = groups if self.rank == 0 else groups[::-1]
-        self._pending: list[tuple[Any, torch.Tensor]] = []
-        self._connect()
+        ready = [dist.new_group([0, 1], backend="gloo") for _ in range(2)]
+        order = slice(None) if self.rank == 0 else slice(None, None, -1)
+        self._out, self._in = groups[order]
+        self._out_ready, self._in_ready = ready[order]
+        self._queue: queue.Queue[Any] = queue.Queue()
+        self._error: BaseException | None = None
+        self._device = (
+            torch.cuda.current_device() if dist.get_backend() == "nccl" else None
+        )
+        threading.Thread(target=self._transfer, daemon=True).start()
 
-    def _connect(self) -> None:
-        """Use each direction once. NCCL builds a communicator on first use and
-        needs both ranks for it: a first gradient sent while the first stage is
-        still busy with later packs would block both."""
-        nccl = dist.get_backend(self._out) == "nccl"
-        device = torch.device("cuda", torch.cuda.current_device()) if nccl else "cpu"
-        token = torch.full((1,), float(self.rank), device=device)
-        for sender in (0, 1):
-            if self.rank == sender:
-                dist.send(token, self.peer, group=self._out)
-            else:
-                (got,) = self.receive(torch.empty_like(token))
-                if got.item() != self.peer:
-                    raise RuntimeError("the stages' links are crossed")
+    def _transfer(self) -> None:
+        if self._device is not None:
+            torch.cuda.set_device(self._device)
+            stream = torch.cuda.Stream()
+        while True:
+            tensor, computed = self._queue.get()
+            try:
+                if self._error is None:
+                    go = torch.zeros(1)
+                    dist.recv(go, self.peer, group=self._out_ready)
+                    if computed is None:
+                        dist.send(tensor, self.peer, group=self._out)
+                    else:
+                        computed.synchronize()
+                        # On its own stream: the default one may hold later work.
+                        with torch.cuda.stream(stream):
+                            work = dist.isend(tensor, self.peer, group=self._out)
+                            work.wait()
+                        stream.synchronize()  # before the buffer is released
+            except BaseException as error:  # raised by the next send or flush
+                self._error = error
+            finally:
+                del tensor, computed
+                self._queue.task_done()
+
+    def _check(self) -> None:
+        if self._error is not None:
+            raise RuntimeError("a transfer between the stages failed") from self._error
 
     def send(self, *tensors: torch.Tensor) -> None:
-        self._pending = [x for x in self._pending if not x[0].is_completed()]
+        self._check()
         for tensor in tensors:
             tensor = tensor.detach().contiguous()
-            # Hold the buffer until the transfer is done.
-            work = dist.isend(tensor, self.peer, group=self._out)
-            self._pending.append((work, tensor))
+            computed = None
+            if tensor.is_cuda:
+                computed = torch.cuda.current_stream().record_event()
+            self._queue.put((tensor, computed))
 
     def receive(self, *buffers: torch.Tensor) -> tuple[torch.Tensor, ...]:
         for buffer in buffers:
+            self._check()
+            if buffer.is_cuda:
+                torch.cuda.current_stream().synchronize()
+            dist.send(torch.ones(1), self.peer, group=self._in_ready)
             dist.recv(buffer, self.peer, group=self._in)
         return buffers
 
     def flush(self) -> None:
-        for work, _ in self._pending:
-            work.wait()
-        self._pending.clear()
+        self._queue.join()
+        self._check()
 
 
 @dataclass
@@ -374,7 +407,12 @@ class GatedPipeline:
         lengths = [len(f["direct_input_ids"]) for f in features]
         members = packed_partition(lengths, self.settings.max_packed_tokens)
         out: list[list[Any]] = [[None] * len(features) for _ in policies]
+        token = torch.zeros(1, device=self.device)
         for done, (pack, rows) in enumerate(zip(packs, members, strict=True), 1):
+            # The first stage stays at most two packs ahead: unread units would
+            # otherwise pile up in its memory.
+            if self.link is not None and self.stage.first and done > 2:
+                self.link.receive(token)
             source: Any = None
             if self.stage.first:
                 source = self._ids(pack)
@@ -391,11 +429,23 @@ class GatedPipeline:
                     logits = self.stage.readout(hidden, branch).float().cpu()
                 for row, values, kept in zip(rows, logits, branch.lengths, strict=True):
                     out[column][row] = {"logits": values, "kept_tokens": kept}
+            if self.link is not None and self.stage.last and done + 2 <= len(packs):
+                self.link.send(token)
             if report is not None:
                 report(done, len(packs))
         if self.link is not None:
             self.link.flush()
         return out if self.stage.last else None
+
+    @torch.no_grad()
+    def block_scores(self, features: Sequence[dict[str, Any]]) -> torch.Tensor:
+        """The gate's score of every prunable block; first stage only."""
+        found = []
+        for pack in self._packs(features, update=0):
+            with self._context():
+                boundary = self.stage.prefix(self._ids(pack), pack.layout)
+            found.append(boundary.leaves[-1].float().cpu())
+        return torch.cat(found)
 
     def _forward_unit(
         self, pack: _Pack, policy: KeepPolicy | None, source: Any

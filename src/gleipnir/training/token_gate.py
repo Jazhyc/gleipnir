@@ -39,12 +39,16 @@ class KeepPolicy:
 
     ``min_tokens`` is a floor on the first segment only: a floor that looked at
     the whole row would change earlier choices as the row grows.
+
+    ``order="random"`` ranks blocks by a fixed random draw instead of their
+    score: the baseline a gate must beat at equal tokens kept.
     """
 
     rate: float | None = None
     threshold: float | None = None
     max_rate: float = 1.0
     min_tokens: int = 0
+    order: str = "score"
 
     def __post_init__(self) -> None:
         if (self.rate is None) == (self.threshold is None):
@@ -57,6 +61,10 @@ class KeepPolicy:
             raise ValueError("threshold must be finite")
         if self.min_tokens < 0:
             raise ValueError("min_tokens must not be negative")
+        if self.order not in ("score", "random"):
+            raise ValueError("order must be 'score' or 'random'")
+        if self.order == "random" and self.rate is None:
+            raise ValueError("random blocks are kept by rate")
 
 
 def sample_keep_rates(
@@ -190,6 +198,19 @@ class GatedLayout:
         device = scores.device
         if not self.blocks:
             return torch.zeros(0, dtype=torch.bool, device=device)
+        if any(p.order == "random" for p in policies):
+            # Seeded per row, so a growing row keeps its earlier draws.
+            drawn = [
+                torch.rand(sum(row), generator=torch.Generator().manual_seed(0))
+                for row in self.row_segments
+            ]
+            blocks = torch.tensor([sum(row) for row in self.row_segments])
+            swap = torch.tensor([p.order == "random" for p in policies])
+            scores = torch.where(
+                swap.repeat_interleave(blocks).to(device),
+                torch.cat(drawn).to(device, scores.dtype),
+                scores.detach(),
+            )
         sizes = [n for row in self.row_segments for n in row]
         counts = [n for row in self.keep_counts(policies) for n in row]
         segments = torch.repeat_interleave(

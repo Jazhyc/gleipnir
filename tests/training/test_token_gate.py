@@ -219,3 +219,21 @@ def test_gate_channels_match_the_reference_in_bf16_with_gradients():
         ("q", "k", "v", "gain", "scores", "heat"), got_grads, want_grads, strict=True
     ):
         assert (a - b).norm() < 2e-2 * b.norm(), name
+
+
+def test_random_order_ignores_scores_and_keeps_the_same_amount():
+    layout = GatedLayout((41, 61), ((0, 40), (0, 60)), 16, 4)
+    scored = [KeepPolicy(rate=0.5)] * 2
+    drawn = [KeepPolicy(rate=0.5, order="random")] * 2
+    a, b = torch.randn(layout.blocks), torch.randn(layout.blocks)
+    keep = layout.select_blocks(a, drawn)
+    assert torch.equal(keep, layout.select_blocks(b, drawn))
+    assert keep.sum() == layout.select_blocks(a, scored).sum()
+    longer = GatedLayout((61,), ((0, 60),), 16, 4)
+    grown = longer.select_blocks(a[: longer.blocks], drawn[:1])
+    assert torch.equal(grown[:8], keep[:8]), "finished segments keep their blocks"
+    mixed = layout.select_blocks(a, [scored[0], drawn[1]])
+    assert torch.equal(mixed[:10], layout.select_blocks(a, scored)[:10])
+    assert torch.equal(mixed[10:], keep[10:])
+    with pytest.raises(ValueError):
+        KeepPolicy(threshold=0.0, order="random")
