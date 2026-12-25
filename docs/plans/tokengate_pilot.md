@@ -32,6 +32,7 @@ layer, keeping 25% of the tokens leaves about 32% of the compute (3.2×), and
 | N-gram embedding, only in the second layer | Gate after it (L ≥ 2, zero-based), so pruning never changes the n-grams. Start at L = 3, the first attention layer and the paper's best choice on Qwen3.5. |
 | 30 of 40 layers are Gated DeltaNet | As in the paper: they run on the kept tokens from an empty state, without a gate term. Only the attention layers above L train the gate (9 of them at L = 3). |
 | Four residual streams | Gather all four for each kept token. The gate reads the mixed input of layer L's MLP. |
+| What is pruned, and what is gated | Dropped tokens skip everything above the gate: attention, Gated DeltaNet, experts and residual streams, plus layer L's own MLP. Only the gate score is specific to attention layers. |
 | Key bias in attention | FA4 and our long-row kernel return no gradient for it. FlexAttention does, but took 333 ms against TileLang's 95 ms per layer on a 29K row (B200), and 55% of our tokens are in packs over 16K. Use Flex for short packs and add the bias to our TileLang kernel for long rows. |
 
 The instruction, the envelope and `Prediction:` are never pruned. Kept tokens
@@ -88,7 +89,7 @@ The final variant still trains and is evaluated on Blackwell.
 | 0. Code | Gate, block selection, two-stage loop on the tiny checkpoint, CPU only | Pruning nothing with a zero gate reproduces the ungated model; split and single-process gradients agree | no GPU cost |
 | 1. Port | Kernel checks, ten updates, then one ungated BF16 epoch | Losses in the recorded band; ID within 0.02 of `fast-lr5e-5` (0.9098) | $60–100 |
 | 2. Screen | About 8 one-epoch gated runs | Best run at 25% kept is within 0.02 ID of its own full-context score and beats random blocks | $110–180 |
-| 3. Confirm | Three seeds of the best setting, then OOD once | Mean ID loss at the chosen K at most 0.01; OOD reported per source | $60–100 |
+| 3. Confirm | No new training: the selected screen run, scored once on OOD | Its ID loss at the chosen K, against its own full-context score, is at most 0.01 (paired bootstrap reported); OOD reported per source | evaluation only |
 | 4. FP4 | Simulated FP4 arm, then the Blackwell run | Set after stage 3 | open |
 
 - **Time:** an ungated epoch is estimated at 1.3–1.8 h on `gpu_2x_h100_sxm5`
@@ -108,8 +109,12 @@ The final variant still trains and is evaluated on Blackwell.
 - **Baselines at equal K:** random blocks, most recent blocks, head plus tail,
   and the training-free selection of the
   [token-slack diagnostic](../../experiments/serving/qwen4_token_slack/README.md).
-- **Noise:** three NVFP4 seeds spanned 0.013 ID, so one screen run cannot
-  resolve a 0.01 difference.
+- **Noise:** no repeated seeds for now (user, 2026-12-25); the spread across
+  the screen's runs serves as the variance estimate. It mixes setting effects
+  with seed noise, so read it as a rough upper bound. For reference, three
+  NVFP4 seeds spanned 0.013 ID: treat smaller gaps between runs as ties.
+  Pruned against full context within one run is a paired comparison and
+  should be less noisy.
 
 ## Open decisions
 
