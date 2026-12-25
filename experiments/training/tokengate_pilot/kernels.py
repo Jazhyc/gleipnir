@@ -121,6 +121,56 @@ def attention() -> dict[str, Any]:
     return report
 
 
+def gate_widths() -> dict[str, Any]:
+    """Time the gated kernels at several extra head widths, for stage 2."""
+    from gleipnir.kernels import flex_qsa, tilelang_qsa
+    from gleipnir.training import token_gate
+    from gleipnir.training.backends.qwen4_token_gate import channel_attention
+
+    def tilelang(q, k, v, indices, scale):
+        moved = (x.transpose(1, 2).contiguous() for x in (q, k, v))
+        return tilelang_qsa.qsa_sparse_gqa(*moved, indices, scale=scale)
+
+    def flex(q, k, v, indices, scale):
+        options = flex_qsa.KERNEL_OPTIONS
+        return flex_qsa.flex_qsa(q, k, v, indices, scale, options)
+
+    torch.manual_seed(0)
+    tokens = 8192
+    indices = selection(tokens)
+    qkv = [
+        torch.randn(1, h, tokens, DIM, device="cuda").bfloat16()
+        for h in (HEADS, GROUPS, GROUPS)
+    ]
+    gate = [
+        torch.rand(HEADS, device="cuda") + 0.5,
+        torch.randn(tokens, device="cuda"),
+        torch.ones(HEADS, tokens, device="cuda"),
+    ]
+    weight = torch.randn(1, tokens, HEADS, DIM, device="cuda")
+    times: dict[str, Any] = {}
+    default = token_gate.GATE_CHANNELS
+    try:
+        for name, sparse in (("tilelang", tilelang), ("flex", flex)):
+            for width in (32, 64, 128, 256):
+                token_gate.GATE_CHANNELS = width
+                wide = attend(channel_attention(sparse), indices)
+                times[f"{name}+{width}"] = timed(step, wide, [*qkv, *gate], weight)
+        token_gate.GATE_CHANNELS = default
+        # The channels' own cost: everything but the attention.
+        free = attend(channel_attention(lambda q, *_: q.transpose(1, 2)), indices)
+
+        def channels_only() -> None:
+            leaves = [x.detach().clone().requires_grad_() for x in (*qkv, *gate)]
+            loss = (free(*leaves).float() * weight).sum()
+            torch.autograd.grad(loss, leaves, allow_unused=True)
+
+        times["channels"] = timed(channels_only)
+    finally:
+        token_gate.GATE_CHANNELS = default
+    return {"errors": {}, "milliseconds": {tokens: times}}
+
+
 def gated_delta() -> dict[str, Any]:
     from cudnn import fla as cudnn_fla
     from cudnn.fla import gated_delta_rule as shim
@@ -187,7 +237,7 @@ def gated_delta() -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--output", type=Path, required=True)
-    checks = {"attention": attention, "gated_delta": gated_delta}
+    checks = {"attention": attention, "gated_delta": gated_delta, "widths": gate_widths}
     parser.add_argument("--checks", nargs="+", choices=checks, default=list(checks))
     args = parser.parse_args()
     report: dict[str, Any] = {"gpu": torch.cuda.get_device_name(), "limit": LIMIT}

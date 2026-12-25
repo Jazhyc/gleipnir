@@ -380,7 +380,10 @@ def gate_channels(
     The bias ``gain[h] scores[j]`` is a product of a query-side and a key-side
     number, so it fits in extra channels of ``q`` and ``k``; any kernel then
     computes it, and its gradient, without changes. Both numbers are split in
-    two BF16 parts (four channels), so the bias is exact to about 2^-16. The
+    two BF16 parts (four channels), so the bias is exact to about 2^-16. Scores
+    are measured from their maximum: a common shift changes no attention
+    weight, but attention gathers on high scores, where the kernels' BF16
+    rounding would otherwise swamp the gain's gradient. The
     value gets zero channels; callers drop them from the output. Shapes are
     ``[1, H, S, D]``, queries and keys of possibly different lengths.
     """
@@ -391,7 +394,8 @@ def gate_channels(
         a_high, a_low = _two_parts(
             (gain / scale)[:, None].expand(heads, queries), dtype
         )
-        s_high, s_low = _two_parts(scores[None].expand(groups, keys), dtype)
+        centred = scores - scores.detach().max()
+        s_high, s_low = _two_parts(centred[None].expand(groups, keys), dtype)
         zero_q = query.new_zeros(1, heads, queries, GATE_CHANNELS - 4)
         zero_k = key.new_zeros(1, groups, keys, GATE_CHANNELS - 4)
         wide_q = torch.stack((a_high, a_high, a_low, a_low), -1)[None]
