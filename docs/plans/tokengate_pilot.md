@@ -1,9 +1,10 @@
 # TokenGate pilot for Gleipnir 2 35B on two H100s
 
-Status: planned; nothing implemented or launched. User direction, 2026-12-25:
-prototype on Lambda H100s, then train the chosen variant with FP4 projections
-on Blackwell. Thresholds, arms and costs below are proposals to freeze in the
-experiment README before the first run.
+Status: stage 0 done on CPU
+([record](../../experiments/training/tokengate_pilot/README.md)); no GPU run
+launched. User direction, 2026-12-25: prototype on Lambda H100s, then train the
+chosen variant with FP4 projections on Blackwell. Thresholds, arms and costs
+below are proposals to freeze in the experiment README before the first run.
 
 Date: 2026-12-25.
 

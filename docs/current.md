@@ -216,9 +216,10 @@ them.
 
 ## Open items
 
-- **TokenGate pilot** (user, 2026-12-25; planned, not launched): learned token
-  pruning for Gleipnir 2 35B, prototyped on two Lambda H100s
-  ([plan](plans/tokengate_pilot.md)).
+- **TokenGate pilot** (user, 2026-12-25): learned token pruning for Gleipnir 2
+  35B, to be prototyped on two Lambda H100s ([plan](plans/tokengate_pilot.md)).
+  The code passes its CPU checks
+  ([record](../experiments/training/tokengate_pilot/README.md)); no GPU run yet.
 - **Left from the 2026-12-16 queue** (paused). Evaluation speed was worked
   on 2026-12-17 on a B300. The nightly re-profile found no reason to move the
   pin ([result](../experiments/evaluation/qwen4_ood/README.md#result-96-trajectories-pin-against-nightly-2026-12-17-b300)).

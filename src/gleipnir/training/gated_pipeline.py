@@ -1,0 +1,427 @@
+"""One training update of a gated packed monitor, on one device or two.
+
+With two processes, the first holds the embedding, the gate and the lower
+layers, the second the upper layers and the head. Work moves in *units*: one
+branch (full or pruned) of one pack. The first stage sends each unit's hidden
+states, kept positions and token scores, and gets their gradients back; at most
+``max_in_flight`` units keep activations at once. A pack's prefix runs backward
+once, after all its branches.
+
+The loss of a pack is the mean of its branches' losses, weighted by its share
+of the update's rows, so the split and the single-process gradients are the
+same sums.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections import deque
+from collections.abc import Callable, Sequence
+from contextlib import nullcontext
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import torch
+import torch.distributed as dist
+
+from gleipnir.training.backends.qwen4_token_gate import (
+    Boundary,
+    Branch,
+    GatedStage,
+    full_branch,
+    pruned_branch,
+)
+from gleipnir.training.packing import packed_partition
+from gleipnir.training.token_gate import GatedLayout, KeepPolicy, sample_keep_rates
+
+
+@dataclass(frozen=True)
+class GateTraining:
+    """How packs are formed and how much each row keeps while training."""
+
+    max_packed_tokens: int
+    low_rate: float = 0.01
+    high_rate: float = 0.5
+    min_tokens: int = 512
+    segment_tokens: int = 2048
+    block_tokens: int = 4
+    seed: int = 0
+    max_grad_norm: float = 1.0
+    max_in_flight: int = 2
+
+    def __post_init__(self) -> None:
+        if self.max_in_flight < 1:
+            raise ValueError("at least one unit must be in flight")
+        if not self.max_grad_norm > 0:
+            raise ValueError("max_grad_norm must be positive")
+
+
+class StageLink:
+    """Point-to-point transport between stage 0 and stage 1.
+
+    Each direction has its own process group: on NCCL one communicator runs its
+    transfers in order, and two stages that both send first would deadlock.
+    """
+
+    def __init__(self) -> None:
+        if not dist.is_initialized() or dist.get_world_size() != 2:
+            raise ValueError("the layer split needs exactly two processes")
+        self.rank = dist.get_rank()
+        self.peer = 1 - self.rank
+        groups = [dist.new_group([0, 1]) for _ in range(2)]
+        self._out, self._in = groups if self.rank == 0 else groups[::-1]
+        self._pending: list[tuple[Any, torch.Tensor]] = []
+
+    def send(self, *tensors: torch.Tensor) -> None:
+        self._pending = [x for x in self._pending if not x[0].is_completed()]
+        for tensor in tensors:
+            tensor = tensor.detach().contiguous()
+            # Hold the buffer until the transfer is done.
+            work = dist.isend(tensor, self.peer, group=self._out)
+            self._pending.append((work, tensor))
+
+    def receive(self, *buffers: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        for buffer in buffers:
+            dist.recv(buffer, self.peer, group=self._in)
+        return buffers
+
+    def flush(self) -> None:
+        for work, _ in self._pending:
+            work.wait()
+        self._pending.clear()
+
+
+@dataclass
+class _Pack:
+    index: int
+    rows: list[dict[str, Any]]
+    layout: GatedLayout
+    policies: list[KeepPolicy]
+    weight: float
+    boundary: Boundary | None = None
+    waiting: int = 0
+
+
+@dataclass
+class _Unit:
+    pack: _Pack
+    outputs: list[torch.Tensor] = field(default_factory=list)
+
+
+class GatedPipeline:
+    """Runs updates for one :class:`GatedStage`.
+
+    ``loss`` maps a pack's decision logits ``[rows, vocab]`` and its features
+    to a mean loss. Features need ``direct_input_ids`` and, with a gate,
+    ``prunable_span``. Without a gate there is one ordinary pass per pack, the
+    ungated baseline. ``stream_dtype`` is the hidden-state type the stages
+    exchange; a mismatch raises instead of converting.
+    """
+
+    def __init__(
+        self,
+        stage: GatedStage,
+        loss: Callable[[torch.Tensor, list[dict[str, Any]]], torch.Tensor],
+        settings: GateTraining,
+        *,
+        gated: bool,
+        link: StageLink | None = None,
+        device: torch.device | str = "cpu",
+        stream_dtype: torch.dtype = torch.bfloat16,
+        autocast: torch.dtype | None = None,
+    ) -> None:
+        if (link is None) != (stage.first and stage.last):
+            raise ValueError("a split stage needs a link, a whole model must not")
+        if link is not None and stage.first != (link.rank == 0):
+            raise ValueError("rank 0 must hold the first stage")
+        if gated != (stage.gate is not None):
+            raise ValueError("the gated setting disagrees with the stage")
+        ratio = int(stage.text.config.indexer_compress_ratio)
+        if gated and settings.block_tokens % ratio:
+            raise ValueError(f"blocks must hold whole {ratio}-token indexer groups")
+        self.stage, self.loss, self.settings = stage, loss, settings
+        self.link, self.device = link, torch.device(device)
+        self.stream_dtype, self.autocast = stream_dtype, autocast
+        self.branches = ("full", "pruned") if gated else ("full",)
+
+    def _context(self) -> Any:
+        if self.autocast is None:
+            return nullcontext()
+        return torch.autocast(self.device.type, dtype=self.autocast)
+
+    def _packs(self, features: Sequence[dict[str, Any]], update: int) -> list[_Pack]:
+        s = self.settings
+        lengths = [len(f["direct_input_ids"]) for f in features]
+        packs = []
+        for index, members in enumerate(packed_partition(lengths, s.max_packed_tokens)):
+            rows = [features[i] for i in members]
+            gated = self.stage.gate is not None
+            layout = GatedLayout(
+                tuple(lengths[i] for i in members),
+                tuple(tuple(f["prunable_span"]) if gated else (0, 0) for f in rows),
+                s.segment_tokens,
+                s.block_tokens,
+            )
+            rates = sample_keep_rates(
+                len(rows),
+                seed=s.seed,
+                update=update,
+                pack=index,
+                low=s.low_rate,
+                high=s.high_rate,
+            )
+            policies = [KeepPolicy(rate=r, min_tokens=s.min_tokens) for r in rates]
+            packs.append(
+                _Pack(index, rows, layout, policies, len(rows) / len(features))
+            )
+        return packs
+
+    def _branch_lengths(self, pack: _Pack, kind: str) -> tuple[int, ...]:
+        if kind == "full":
+            return pack.layout.lengths
+        return pack.layout.kept_lengths(pack.policies)
+
+    def _scaled_loss(self, logits: torch.Tensor, pack: _Pack) -> torch.Tensor:
+        loss = self.loss(logits, pack.rows)
+        if loss.ndim:
+            raise ValueError("the loss must be a scalar mean over the pack's rows")
+        return loss * (pack.weight / len(self.branches))
+
+    # First stage, or the whole model.
+
+    def _start(self, pack: _Pack, kind: str, source: Any) -> tuple[_Unit, Branch]:
+        branch = (
+            full_branch(pack.layout)
+            if kind == "full"
+            else pruned_branch(pack.layout, source.leaves[-1], pack.policies)
+        )
+        with self._context():
+            hidden, scores = self.stage.start(source, pack.layout, branch)
+        outputs = [hidden] if scores is None else [hidden, scores]
+        return _Unit(pack, outputs), branch
+
+    def _finish(self, unit: _Unit, gradients: Sequence[torch.Tensor] | None) -> None:
+        """Backward of one unit, then of its prefix once no branch is left."""
+        if gradients is None:
+            unit.outputs[0].backward()
+        else:
+            pairs = [
+                (o, g)
+                for o, g in zip(unit.outputs, gradients, strict=True)
+                if o.requires_grad
+            ]
+            if pairs:
+                torch.autograd.backward([o for o, _ in pairs], [g for _, g in pairs])
+        unit.outputs = []
+        pack = unit.pack
+        pack.waiting -= 1
+        if pack.waiting == 0 and pack.boundary is not None:
+            pack.boundary.backward()
+            pack.boundary = None
+
+    def _collect(self, in_flight: deque[_Unit]) -> None:
+        unit = in_flight.popleft()
+        gradients = self.link.receive(*(torch.empty_like(o) for o in unit.outputs))
+        self._finish(unit, gradients)
+
+    def _lower(self, packs: list[_Pack], totals: torch.Tensor) -> None:
+        in_flight: deque[_Unit] = deque()
+        for pack in packs:
+            ids = torch.tensor(
+                [[t for f in pack.rows for t in f["direct_input_ids"]]],
+                device=self.device,
+            )
+            source: Any = ids
+            if self.stage.gate is not None:
+                with self._context():
+                    source = pack.boundary = self.stage.prefix(ids, pack.layout)
+            pack.waiting = len(self.branches)
+            for column, kind in enumerate(self.branches):
+                if len(in_flight) == self.settings.max_in_flight:
+                    self._collect(in_flight)
+                unit, branch = self._start(pack, kind, source)
+                if self.link is None:
+                    with self._context():
+                        logits = self.stage.readout(unit.outputs[0], branch)
+                        loss = self._scaled_loss(logits, pack)
+                    totals[column] += loss.detach()
+                    unit.outputs = [loss]
+                    self._finish(unit, None)
+                    continue
+                if unit.outputs[0].dtype != self.stream_dtype:
+                    raise TypeError(
+                        f"hidden states are {unit.outputs[0].dtype}, "
+                        f"the stages agreed on {self.stream_dtype}"
+                    )
+                message = list(unit.outputs)
+                if branch.kept is not None:
+                    message.append(branch.kept)
+                self.link.send(*message)
+                in_flight.append(unit)
+        while in_flight:
+            self._collect(in_flight)
+
+    # Second stage.
+
+    def _upper(self, packs: list[_Pack], totals: torch.Tensor) -> None:
+        config = self.stage.text.config
+        width = config.hidden_size * config.hc_count
+        for pack in packs:
+            for column, kind in enumerate(self.branches):
+                lengths = self._branch_lengths(pack, kind)
+                tokens = sum(lengths)
+                buffers = [
+                    torch.empty(
+                        1, tokens, width, dtype=self.stream_dtype, device=self.device
+                    )
+                ]
+                if self.stage.gate is not None:
+                    buffers.append(torch.empty(tokens, device=self.device))
+                floats = len(buffers)
+                if kind == "pruned":
+                    buffers.append(
+                        torch.empty(tokens, dtype=torch.long, device=self.device)
+                    )
+                self.link.receive(*buffers)
+                inputs = [b.requires_grad_() for b in buffers[:floats]]
+                kept = buffers[-1] if kind == "pruned" else None
+                branch = Branch(lengths, kept)
+                scores = inputs[1] if floats == 2 else None
+                with self._context():
+                    hidden = self.stage.resume(inputs[0], scores, pack.layout, branch)
+                    loss = self._scaled_loss(self.stage.readout(hidden, branch), pack)
+                totals[column] += loss.detach()
+                loss.backward()
+                self.link.send(*(x.grad for x in inputs))
+
+    def accumulate(
+        self, features: Sequence[dict[str, Any]], update: int
+    ) -> dict[str, float]:
+        """Forward and backward of one update; adds to the parameters' grads."""
+        packs = self._packs(features, update)
+        totals = torch.zeros(len(self.branches), device=self.device)
+        if self.stage.first:
+            self._lower(packs, totals)
+        else:
+            self._upper(packs, totals)
+        if self.link is not None:
+            self.link.flush()
+            dist.broadcast(totals, src=1)
+        values = (totals * len(self.branches)).tolist()
+        if not all(math.isfinite(v) for v in values):
+            raise FloatingPointError("nonfinite gated update loss")
+        kept = sum(sum(self._branch_lengths(p, self.branches[-1])) for p in packs)
+        return {
+            **{f"loss_{k}": v for k, v in zip(self.branches, values, strict=True)},
+            "loss": sum(values) / len(values),
+            "packs": len(packs),
+            "tokens": sum(p.layout.tokens for p in packs),
+            "kept_tokens": kept,
+        }
+
+    def clip(self) -> float:
+        """Clip by the norm over both stages; fails on both if either is bad."""
+        gradients = [(n, p.grad) for n, p in self.stage.parameters()]
+        missing = [n for n, g in gradients if g is None]
+        squares = torch.zeros(2, dtype=torch.float64)
+        squares[1] = len(missing)
+        for _, gradient in gradients:
+            if gradient is not None:
+                squares[0] += gradient.detach().double().square().sum().cpu()
+        squares = squares.to(self.device)
+        if self.link is not None:
+            dist.all_reduce(squares)
+        if squares[1]:
+            raise FloatingPointError(
+                f"{int(squares[1])} parameters got no gradient: {missing[:3]}"
+            )
+        norm = float(squares[0].sqrt())
+        if not math.isfinite(norm):
+            raise FloatingPointError("nonfinite gradient norm")
+        scale = min(1.0, self.settings.max_grad_norm / (norm + 1e-6))
+        if scale < 1.0:
+            torch._foreach_mul_([g for _, g in gradients], scale)
+        return norm
+
+    def update(
+        self,
+        features: Sequence[dict[str, Any]],
+        update: int,
+        optimizer: torch.optim.Optimizer,
+        scheduler: Any = None,
+    ) -> dict[str, float]:
+        """One optimizer step. Each stage steps its own parameters."""
+        optimizer.zero_grad(set_to_none=True)
+        metrics = self.accumulate(features, update)
+        metrics["grad_norm"] = self.clip()
+        optimizer.step()
+        if scheduler is not None:
+            scheduler.step()
+        return metrics
+
+
+def optimizer_groups(
+    stage: GatedStage, *, lr: float, gate_lr: float, weight_decay: float
+) -> list[dict[str, Any]]:
+    """AdamW groups: the adapter, the gate's matrices, and its readout, gains
+    and temperatures, which take no weight decay."""
+    named = stage.parameters()
+    gate = [p for n, p in named if n.startswith("token_gate.")]
+    groups = [
+        ([p for n, p in named if not n.startswith("token_gate.")], lr, weight_decay),
+        ([p for p in gate if p.ndim > 1], gate_lr, weight_decay),
+        ([p for p in gate if p.ndim <= 1], gate_lr, 0.0),
+    ]
+    return [
+        {"params": params, "lr": rate, "weight_decay": decay}
+        for params, rate, decay in groups
+        if params
+    ]
+
+
+def save_adapter(stage: GatedStage, link: StageLink | None, output: Path) -> None:
+    """Write one PEFT adapter in the usual layout, and the gate beside it as
+    ``token_gate.safetensors``. Both stages must call it; rank 0 writes."""
+    from peft import get_peft_model_state_dict
+    from safetensors.torch import save_file
+
+    named = {n: p.detach() for n, p in stage.parameters()}
+    gate = {n: t for n, t in named.items() if n.startswith("token_gate.")}
+    adapter = {n: t for n, t in named.items() if n not in gate}
+    # PEFT drops, without an error, tensors of modules this process does not
+    # hold, so each stage exports its own half before they are merged.
+    exported = get_peft_model_state_dict(stage.model, state_dict=adapter)
+    if len(exported) != len(adapter):
+        raise ValueError(f"PEFT exported {len(exported)} of {len(adapter)} tensors")
+    state = {
+        n: t.to("cpu", copy=True).contiguous() for n, t in (exported | gate).items()
+    }
+    if link is not None:
+        parts: list[Any] = [None, None]
+        dist.gather_object(state, parts if link.rank == 0 else None, dst=0)
+        if link.rank != 0:
+            dist.barrier()
+            return
+        if shared := parts[0].keys() & parts[1].keys():
+            raise ValueError(f"both stages hold {sorted(shared)[:3]}")
+        state = parts[0] | parts[1]
+    prefix = "token_gate."
+    output = Path(output)
+    stage.model.save_pretrained(str(output))  # the config; weights follow
+    save_file(
+        {n: t for n, t in state.items() if not n.startswith(prefix)},
+        str(output / "adapter_model.safetensors"),
+        metadata={"format": "pt"},
+    )
+    if stage.gate is not None:
+        save_file(
+            {n[len(prefix) :]: t for n, t in state.items() if n.startswith(prefix)},
+            str(output / "token_gate.safetensors"),
+        )
+        (output / "token_gate.json").write_text(
+            json.dumps({"layer": stage.gate.layer}, indent=2) + "\n"
+        )
+    if link is not None:
+        dist.barrier()

@@ -1,0 +1,153 @@
+"""Two-process layer split of the gated update against one process (Gloo)."""
+
+import json
+
+import pytest
+import torch
+import torch.multiprocessing as mp
+
+from tests.helpers import token_gate as tiny
+
+pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+
+SPLIT = 5
+
+
+def _run(link, *, gated, dtype, in_flight, output):
+    """Two updates of a tiny model; ``link`` is None for the whole model."""
+    from gleipnir.training.backends.qwen4_token_gate import GatedStage, split_model
+    from gleipnir.training.gated_pipeline import (
+        GatedPipeline,
+        GateTraining,
+        optimizer_groups,
+        save_adapter,
+    )
+
+    model = tiny.adapted_model()
+    for parameter in model.parameters():
+        if not parameter.requires_grad:
+            parameter.data = parameter.data.to(dtype)
+    gate = tiny.token_gate(model) if gated else None
+    layers = range(8)
+    if link is not None:
+        layers = range(SPLIT) if link.rank == 0 else range(SPLIT, 8)
+        split_model(model, layers)
+        if gate is not None:
+            gate.keep_layers(layers)
+    stage = GatedStage(model, gate, layers)
+    pipeline = GatedPipeline(
+        stage,
+        tiny.loss,
+        GateTraining(
+            max_packed_tokens=95,
+            low_rate=0.2,
+            high_rate=0.6,
+            min_tokens=0,
+            segment_tokens=16,
+            max_grad_norm=0.05,
+            max_in_flight=in_flight,
+        ),
+        gated=gated,
+        link=link,
+        stream_dtype=dtype,
+        autocast=torch.bfloat16 if dtype == torch.bfloat16 else None,
+    )
+    optimizer = torch.optim.AdamW(
+        optimizer_groups(stage, lr=1e-3, gate_lr=1e-3, weight_decay=0.1)
+    )
+    metrics, gradients = [], {}
+    for update in range(2):
+        metrics.append(pipeline.update(tiny.features(), update, optimizer))
+        if update == 0:
+            gradients = {n: p.grad.clone() for n, p in stage.parameters()}
+    save_adapter(stage, link, output)
+    return metrics, gradients
+
+
+CASES = {
+    "gated": {"gated": True, "dtype": torch.float32, "in_flight": 2},
+    "gated-one": {"gated": True, "dtype": torch.float32, "in_flight": 1},
+    "ungated": {"gated": False, "dtype": torch.float32, "in_flight": 2},
+    "gated-bf16": {"gated": True, "dtype": torch.bfloat16, "in_flight": 2},
+}
+
+
+def worker(rank, root):
+    from datetime import timedelta
+    from pathlib import Path
+
+    from gleipnir.training.gated_pipeline import StageLink
+
+    torch.set_num_threads(1)
+    torch.distributed.init_process_group(
+        "gloo",
+        init_method=f"file://{root}/rendezvous",
+        rank=rank,
+        world_size=2,
+        timeout=timedelta(seconds=60),
+    )
+    try:
+        link = StageLink()
+        with tiny.runtime():
+            for name, options in CASES.items():
+                result = _run(link, output=Path(root) / name, **options)
+                torch.save(result, Path(root) / f"{name}-{rank}.pt")
+    finally:
+        torch.distributed.destroy_process_group()
+
+
+@pytest.fixture(scope="module")
+def runs(tmp_path_factory):
+    """Every case split over two processes, and whole in this one meanwhile."""
+    root = tmp_path_factory.mktemp("gated-pipeline")
+    split = mp.spawn(worker, args=(str(root),), nprocs=2, join=False)
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        with tiny.runtime():
+            whole = {
+                name: _run(None, output=root / f"{name}-whole", **options)
+                for name, options in CASES.items()
+            }
+    finally:
+        torch.set_num_threads(threads)
+        while not split.join():
+            pass
+    return root, whole
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("name", CASES)
+def test_split_update_matches_one_process(runs, name):
+    from safetensors.torch import load_file
+
+    root, whole = runs
+    metrics, gradients = whole[name]
+    options = CASES[name]
+    assert metrics[0]["packs"] == 3
+    parts = [torch.load(root / f"{name}-{r}.pt") for r in range(2)]
+    assert parts[0][0] == parts[1][0], "both stages report the same metrics"
+    for got, want in zip(parts[0][0], metrics, strict=True):
+        assert got == pytest.approx(want, rel=1e-4)
+    split = parts[0][1] | parts[1][1]
+    assert split.keys() == gradients.keys()
+    assert not parts[0][1].keys() & parts[1][1].keys()
+    for key, want in gradients.items():
+        torch.testing.assert_close(split[key], want, atol=1e-7, rtol=1e-4, msg=key)
+    files = ["adapter_model.safetensors"]
+    if options["gated"]:
+        files.append("token_gate.safetensors")
+    for file in files:
+        got, want = (
+            load_file(root / name / file),
+            load_file(root / f"{name}-whole" / file),
+        )
+        assert got.keys() == want.keys()
+        for key in want:
+            torch.testing.assert_close(got[key], want[key], atol=1e-6, rtol=1e-4)
+    configs = []
+    for folder in (name, f"{name}-whole"):
+        config = json.loads((root / folder / "adapter_config.json").read_text())
+        config["target_modules"].sort()  # PEFT writes a set, in any order
+        configs.append(config)
+    assert configs[0] == configs[1]

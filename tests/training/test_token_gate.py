@@ -1,0 +1,174 @@
+"""TokenGate selection, scorer and reference attention (no model)."""
+
+import math
+
+import pytest
+import torch
+
+from gleipnir.training.token_gate import (
+    BlockScorer,
+    GatedLayout,
+    KeepPolicy,
+    bounded,
+    cooling,
+    reference_gated_attention,
+    sample_keep_rates,
+    trajectory_span,
+)
+
+
+def _layout():
+    # Row 0: blocks 2..12 are prunable (span 6..53); row 1: none; row 2: 1..3.
+    return GatedLayout((60, 7, 20), ((6, 53), (3, 3), (4, 16)), segment_tokens=16)
+
+
+def test_only_whole_blocks_inside_the_span_are_prunable():
+    layout = _layout()
+    assert layout.row_segments == ((4, 4, 3), (), (3,))
+    starts = layout.block_starts.tolist()
+    assert starts == [4 * b for b in range(2, 13)] + [67 + 4 * b for b in (1, 2, 3)]
+
+
+def test_selection_keeps_the_best_blocks_of_each_segment():
+    layout = _layout()
+    scores = torch.randn(layout.blocks, generator=torch.Generator().manual_seed(0))
+    policies = [KeepPolicy(rate=0.5), KeepPolicy(rate=0.5), KeepPolicy(rate=0.1)]
+    keep = layout.select_blocks(scores, policies)
+    start = 0
+    for size, count in zip((4, 4, 3, 3), (2, 2, 2, 1), strict=True):
+        window = scores[start : start + size]
+        want = set(window.topk(count).indices.tolist())
+        assert set(keep[start : start + size].nonzero().flatten().tolist()) == want
+        start += size
+    kept = layout.kept_tokens(keep)
+    lengths = layout.kept_lengths(policies)
+    assert lengths == (60 - 4 * 5, 7, 20 - 4 * 2) and sum(lengths) == len(kept)
+    assert torch.equal(kept, layout.kept_tokens(keep, count=len(kept)))
+    protected = torch.ones(87, dtype=torch.bool)
+    for s in layout.block_starts.tolist():
+        protected[s : s + 4] = False
+    assert set(protected.nonzero().flatten().tolist()) <= set(kept.tolist())
+    # Whole blocks leave, so every kept token keeps its offset in its block.
+    row = kept[kept < 60]
+    assert torch.equal(row % 4, torch.arange(len(row)) % 4)
+
+
+def test_ties_go_to_the_earliest_blocks():
+    keep = _layout().select_blocks(torch.zeros(14), [KeepPolicy(rate=0.5)] * 3)
+    assert keep[:4].tolist() == [True, True, False, False]
+
+
+def test_threshold_selection_respects_its_cap_and_floor():
+    layout = GatedLayout((40,), ((0, 32),), segment_tokens=16)
+    scores = torch.tensor([3.0, 2.0, 1.0, -1.0, -5.0, -4.0, -3.0, -2.0])
+    keep = layout.select_blocks(scores, [KeepPolicy(threshold=0.0)])
+    assert keep.tolist() == [True] * 3 + [False] * 5
+    keep = layout.select_blocks(scores, [KeepPolicy(threshold=0.0, max_rate=0.5)])
+    assert keep.tolist() == [True] * 2 + [False] * 6
+    keep = layout.select_blocks(scores, [KeepPolicy(threshold=9.0, min_tokens=8)])
+    assert keep.tolist() == [True] * 2 + [False] * 6
+    with pytest.raises(ValueError, match="no length known"):
+        layout.kept_lengths([KeepPolicy(threshold=0.0)])
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        KeepPolicy(rate=0.3, min_tokens=12),
+        KeepPolicy(threshold=0.2, max_rate=0.6, min_tokens=12),
+    ],
+)
+def test_finished_segments_keep_their_choice_as_the_row_grows(policy):
+    scores = torch.randn(40, generator=torch.Generator().manual_seed(1))
+    previous = None
+    for blocks in range(8, 41):
+        layout = GatedLayout((4 * blocks + 5,), ((0, 4 * blocks),), segment_tokens=32)
+        keep = layout.select_blocks(scores[:blocks], [policy]).tolist()
+        if previous is not None:
+            finished = 8 * (len(previous) // 8)
+            assert keep[:finished] == previous[:finished]
+        previous = keep
+
+
+def test_policies_and_layouts_refuse_bad_settings():
+    for bad in ({}, {"rate": 0.0}, {"rate": 1.1}, {"rate": 0.5, "threshold": 0.0}):
+        with pytest.raises(ValueError):
+            KeepPolicy(**bad)
+    with pytest.raises(ValueError, match="decision token"):
+        GatedLayout((8,), ((0, 8),))
+    with pytest.raises(ValueError, match="whole blocks"):
+        GatedLayout((8,), ((0, 4),), segment_tokens=6)
+
+
+def test_sampled_rates_repeat_and_are_log_uniform():
+    kwargs = {"seed": 3, "low": 0.01, "high": 0.5}
+    rates = sample_keep_rates(4000, update=1, pack=0, **kwargs)
+    assert rates == sample_keep_rates(4000, update=1, pack=0, **kwargs)
+    assert rates != sample_keep_rates(4000, update=2, pack=0, **kwargs)
+    assert 0.01 <= min(rates) and max(rates) <= 0.5
+    middle = sum(r < math.sqrt(0.01 * 0.5) for r in rates) / len(rates)
+    assert abs(middle - 0.5) < 0.03
+
+
+def test_span_tolerates_tokens_that_straddle_the_envelope():
+    head, tail = [1, 2, 3, 4], [7, 8, 9]
+    assert trajectory_span([1, 2, 3, 4, 5, 5, 7, 8, 9], head, tail) == (4, 6)
+    assert trajectory_span([1, 2, 3, 40, 5, 70, 8, 9], head, tail) == (4, 5)
+    with pytest.raises(ValueError, match="instruction"):
+        trajectory_span([9, 9, 9, 4, 5, 7, 8, 9], head, tail)
+    with pytest.raises(ValueError, match="closing"):
+        trajectory_span([1, 2, 3, 4, 5, 1, 1, 1], [1, 2, 3, 4], [6, 7, 8])
+
+
+def test_scorer_starts_at_zero_and_learns_through_its_readout():
+    layout = _layout()
+    scorer = BlockScorer(6, 10)
+    hidden = torch.randn(87, 6)
+    scores = scorer(hidden, layout)
+    assert scores.shape == (14,) and not scores.any()
+    scores.sum().backward()
+    assert scorer.readout.grad.abs().sum() > 0
+    torch.nn.init.normal_(scorer.readout)
+    whole = layout.token_scores(scorer(hidden, layout))
+    first = layout.block_starts[0]
+    assert torch.equal(whole[first : first + 4], whole[first].expand(4))
+    assert whole[:first].eq(0).all()
+    empty = GatedLayout((9,), ((2, 2),))
+    assert scorer(torch.randn(9, 6), empty).shape == (0,)
+
+
+def test_bounded_scores_keep_their_order_within_the_limit():
+    raw = torch.linspace(-1e3, 1e3, 201)
+    out = bounded(raw)
+    assert out.diff().gt(0).all() and out.abs().max() <= 8
+    torch.testing.assert_close(bounded(torch.tensor(0.01)), torch.tensor(0.01))
+
+
+def test_cooling_is_one_without_pruning_and_past_the_key_budget():
+    positions = torch.arange(5000)
+    assert cooling(positions, positions, 2048).eq(1).all()
+    ranks = torch.tensor([0, 9, 2999])
+    out = cooling(ranks, torch.tensor([0, 99, 4999]), 2048)
+    torch.testing.assert_close(out, torch.tensor([1.0, 0.5, 1.0]))
+
+
+def test_reference_attention_matches_a_per_query_loop():
+    generator = torch.Generator().manual_seed(0)
+    q = torch.randn(1, 4, 6, 8, generator=generator)
+    k = torch.randn(1, 2, 6, 8, generator=generator)
+    v = torch.randn(1, 2, 6, 8, generator=generator)
+    bias = torch.randn(4, 6, generator=generator)
+    heat = torch.rand(4, 6, generator=generator) + 0.5
+    indices = torch.tensor([[[i, i // 2 if i > 1 else -1, -1] for i in range(6)]])
+    out = reference_gated_attention(q, k, v, indices, 0.3, bias, heat)
+    for h in range(4):
+        for i in range(6):
+            keys = sorted({x for x in indices[0, i].tolist() if x >= 0})
+            logits = torch.stack(
+                [
+                    heat[h, i] * (q[0, h, i] @ k[0, h // 2, j]) * 0.3 + bias[h, j]
+                    for j in keys
+                ]
+            )
+            want = logits.softmax(0) @ v[0, h // 2, keys]
+            torch.testing.assert_close(out[0, i, h], want, atol=1e-6, rtol=1e-5)
