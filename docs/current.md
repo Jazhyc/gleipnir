@@ -1,7 +1,7 @@
 # Current state
 
 Status: current; update this page whenever a selection, release or open item
-changes. Date: 2026-12-23.
+changes. Date: 2026-12-25.
 
 What is in force now. Each line links to the document that owns the detail;
 read that before acting on it. Historical notes are not a live compute
@@ -216,6 +216,9 @@ them.
 
 ## Open items
 
+- **TokenGate pilot** (user, 2026-12-25; planned, not launched): learned token
+  pruning for Gleipnir 2 35B, prototyped on two Lambda H100s
+  ([plan](plans/tokengate_pilot.md)).
 - **Left from the 2026-12-16 queue** (paused). Evaluation speed was worked
   on 2026-12-17 on a B300. The nightly re-profile found no reason to move the
   pin ([result](../experiments/evaluation/qwen4_ood/README.md#result-96-trajectories-pin-against-nightly-2026-12-17-b300)).
