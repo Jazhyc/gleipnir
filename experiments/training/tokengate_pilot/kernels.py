@@ -129,6 +129,15 @@ def attention() -> dict[str, Any]:
     return report
 
 
+# Queries, key tile and pipeline stages of the forward, then the backward.
+BLOCK_SIZES = (
+    (16, 64, 1, 8, 64, 1),
+    (16, 32, 2, 8, 32, 2),
+    (8, 64, 2, 8, 32, 1),
+    (16, 32, 1, 16, 32, 1),
+)
+
+
 def selections(path: Path) -> dict[str, Any]:
     """Time and compare the attention kernels on key selections of real packs."""
     from gleipnir.kernels import flex_qsa, gated_qsa, qsa_qblock, tilelang_qsa
@@ -141,11 +150,11 @@ def selections(path: Path) -> dict[str, Any]:
         options = flex_qsa.KERNEL_OPTIONS
         return flex_qsa.flex_qsa(q, k, v, indices, scale, options)
 
-    def blocked(atomics: bool) -> Callable:
+    def blocked(options: dict[str, Any]) -> Callable:
         def kernel(q, k, v, indices, scale):
             moved = (x.transpose(1, 2) for x in (q, k, v))
             return qsa_qblock.portable_qblock_qsa(
-                *moved, indices, scale, atomics=atomics
+                *moved, indices, scale, options=options
             )
 
         return kernel
@@ -153,9 +162,13 @@ def selections(path: Path) -> dict[str, Any]:
     kernels = {
         "tilelang": tilelang,
         "flex": flex,
-        "qblock-atomics": blocked(True),
-        "qblock-key-blocks": blocked(False),
     }
+    for fq, ft, fs, bq, bt, bs in BLOCK_SIZES:
+        options = {
+            "forward": {"queries": fq, "key_tile": ft, "num_stages": fs},
+            "backward": {"queries": bq, "key_tile": bt, "num_stages": bs},
+        }
+        kernels[f"qblock f{fq}/{ft}/{fs} b{bq}/{bt}/{bs}"] = blocked(options)
     report: dict[str, Any] = {"errors": {}, "milliseconds": {}}
     torch.manual_seed(0)
     found = torch.load(path)
@@ -169,22 +182,39 @@ def selections(path: Path) -> dict[str, Any]:
         ]
         weight = torch.randn(1, tokens, HEADS, DIM, device="cuda")
         want = step(attend(tilelang, indices), qkv, weight)
-        row = {}
+        row: dict[str, Any] = {}
         for name, kernel in kernels.items():
-            got = step(attend(kernel, indices), qkv, weight)
+            try:
+                got = step(attend(kernel, indices), qkv, weight)
+            except Exception as error:  # a block size that does not fit
+                row[name] = repr(error)[:120]
+                continue
             report["errors"][f"{name}@{tokens} against tilelang"] = {
                 n: relative(a, b)
                 for n, a, b in zip(("output", "dq", "dk", "dv"), got, want, strict=True)
             }
             del got
-            row[name] = timed(step, attend(kernel, indices), qkv, weight)
+            row[name] = timed(step, attend(kernel, indices), qkv, weight, repeats=3)
+            with torch.no_grad():
+                row[f"{name} forward"] = timed(attend(kernel, indices), *qkv, repeats=3)
         gate = [
             torch.ones(HEADS, device="cuda"),
             torch.randn(tokens, device="cuda"),
             torch.ones(HEADS, tokens, device="cuda"),
         ]
-        native = attend(gated_qsa.gated_qsa, indices)
-        row["native-gated"] = timed(step, native, [*qkv, *gate], weight)
+        leaves, results = [*qkv, *gate], []
+        default = gated_qsa.QBLOCK_MIN_TOKENS
+        for name, minimum in (("native", tokens + 1), ("qblock", 0)):
+            gated_qsa.QBLOCK_MIN_TOKENS = minimum
+            native = attend(gated_qsa.gated_qsa, indices)
+            results.append(step(native, leaves, weight))
+            row[f"gated {name}"] = timed(step, native, leaves, weight)
+        gated_qsa.QBLOCK_MIN_TOKENS = default
+        names = ("output", "dq", "dk", "dv", "dgain", "dscores", "dtemperature")
+        report["errors"][f"gated qblock@{tokens} against native"] = {
+            n: relative(a, b) for n, a, b in zip(names, *results[::-1], strict=True)
+        }
+        del results
         report["milliseconds"][tokens] = row
         print(tokens, row, flush=True)
     return report

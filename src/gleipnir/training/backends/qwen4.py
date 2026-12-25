@@ -51,9 +51,10 @@ QSA_ATTENTION_BACKENDS = frozenset(
 # above the 16,384-token packing limit hold one row) run on the query-blocked
 # kernel (gleipnir.kernels.qsa_qblock), shorter ones on FA4.
 QBLOCK_MIN_TOKENS = 16385
-# ``flex_qblock`` (Hopper): the same split with the kernel's portable backward,
-# and ``flex_tilelang`` below this many keys.
-PORTABLE_QBLOCK_MIN_TOKENS = 16385
+# ``flex_qblock`` (Hopper): the kernel's portable version, and
+# ``flex_tilelang`` below this many keys. On an H100 it beat TileLang on every
+# real pack timed, from 6.4K to 28K tokens (tokengate_pilot, selections.json).
+PORTABLE_QBLOCK_MIN_TOKENS = 4096
 EXPERT_LORA_APPLICATIONS = frozenset(
     {"weight_delta", "activations", "fused_activations", "fused_concat"}
 )
@@ -268,7 +269,7 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
     ``flex_tilelang`` runs each call on FlexAttention over a block-sparse
     selection mask or on that TileLang kernel, whichever a measured cost model
     says is faster (:func:`gleipnir.kernels.flex_qsa.hybrid_qsa`), and
-    ``flex_qblock`` adds the query-blocked kernel for long rows. ``fa4``
+    ``flex_qblock`` adds the query-blocked kernel above it. ``fa4``
     runs every call on FlashAttention 4 with a bit-packed selection mask
     (:func:`gleipnir.kernels.fa4_qsa.fa4_qsa`); each layer's mask is built once
     per step and reused by the checkpoint recompute and the backward.

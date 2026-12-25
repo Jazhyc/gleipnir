@@ -24,6 +24,7 @@ _LOG2_E, _LN_2 = base._LOG2_E, base._LN_2
 _GROUP_BLOCK = base._GROUP_BLOCK
 _FWD_BLOCK_I, _BWD_BLOCK_I = base._FWD_BLOCK_I, base._BWD_BLOCK_I
 _OPT_DKV_SPLITS = 1
+QBLOCK_MIN_TOKENS = 4096  # longer calls run on the query-blocked kernel
 _KERNELS: dict[str, tuple[Any, Any]] = {}
 
 
@@ -479,7 +480,12 @@ def gated_qsa(
         query = (query.float() * temperature[None, ..., None]).to(query.dtype)
         # A common shift changes no attention weight; see `gate_channels`.
         centred = (scores - scores.detach().max()).float()[None]
-        moved = (x.transpose(1, 2).contiguous() for x in (query, key, value))
+        moved = [x.transpose(1, 2).contiguous() for x in (query, key, value)]
+        if key.shape[-2] >= QBLOCK_MIN_TOKENS:
+            from gleipnir.kernels.qsa_qblock import portable_qblock_qsa
+
+            gate = (gain.float(), centred)
+            return portable_qblock_qsa(*moved, indices, float(scale), gate=gate)
         return _GatedAttention.apply(
             *moved, indices, float(scale), gain.float(), centred
         )

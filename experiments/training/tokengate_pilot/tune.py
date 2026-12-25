@@ -111,7 +111,9 @@ def captured_selections(path: Path | None) -> Iterator[None]:
     original, found = flex_qsa.hybrid_qsa, {}
 
     def capture(query, key, value, indices, *args, **kwargs):
-        found.setdefault(key.shape[-2], indices.cpu())
+        tokens = key.shape[-2]
+        if tokens not in found and len(found) < 12:
+            found[tokens] = indices.int().cpu().clone()
         return original(query, key, value, indices, *args, **kwargs)
 
     flex_qsa.hybrid_qsa = capture

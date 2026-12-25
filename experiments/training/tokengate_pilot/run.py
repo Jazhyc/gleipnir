@@ -32,8 +32,14 @@ DECISION_TOKENS = (15, 16)  # "0" and "1"
 GATE_LAYER = 3
 
 
-def config() -> dict[str, Any]:
-    return json.loads(CONFIG.read_text())
+def config(overrides: Path | None = None) -> dict[str, Any]:
+    """The frozen contract, with a run's opted-in training and split settings."""
+    contract = json.loads(CONFIG.read_text())
+    if overrides is not None:
+        changes = json.loads(overrides.read_text())
+        for section in ("training", "split"):
+            contract[section].update(changes.get(section, {}))
+    return contract
 
 
 def student(contract: dict[str, Any]) -> dict[str, Any]:
@@ -128,6 +134,8 @@ def build_stage(
     if gate is not None:
         gate.keep_layers(layers)
     model.to(torch.cuda.current_device())
+    if gate is not None:  # held beside the model, not inside it
+        gate.to(torch.cuda.current_device())
     if link.rank != 0:
         training["ngram_table"] = "gpu"  # the table's layer is on the first stage
     receipt["adapted"] = qwen4.configure_adapted_model(model, training)
@@ -230,6 +238,7 @@ def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
     )
     run = pipeline(contract, stage, link)
     updates = total if args.updates is None else args.updates
+    receipt.update(training=contract["training"], split=contract["split"])
     receipt.update(updates=updates, torch=torch.__version__, stage=link.rank)
     receipt["gpu"] = torch.cuda.get_device_name()
     write_json(out / f"setup-{link.rank}.json", receipt)
@@ -352,6 +361,7 @@ def main() -> None:
     parser.add_argument("--updates", type=int)
     parser.add_argument("--per-group", type=int)
     parser.add_argument("--no-save", action="store_true")
+    parser.add_argument("--overrides", type=Path, help="such as tuned.json")
     args = parser.parse_args()
     if args.mode == "score" and args.adapter is None:
         raise SystemExit("score needs --adapter")
@@ -359,7 +369,7 @@ def main() -> None:
     from gleipnir.training.gated_pipeline import StageLink
     from gleipnir.training.packed import packed_training_runtime
 
-    contract = config()
+    contract = config(args.overrides)
     rank = int(os.environ["LOCAL_RANK"])
     prepare_rank_caches(rank)
     torch.cuda.set_device(rank)

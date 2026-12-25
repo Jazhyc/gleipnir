@@ -52,7 +52,10 @@ def build_blocks(
     query = torch.arange(queries, device=idx.device).repeat_interleave(selected)
     big = kv_length * queries
     composite = torch.where(invalid, big, idx * queries).view(batch, blocks, -1)
-    composite = (composite + query).sort(-1).values
+    composite = composite + query
+    if big + queries < 2**31:  # half the radix passes, same order
+        composite = composite.int()
+    composite = composite.sort(-1).values.long()
     keep = composite < big
     keep[..., 1:] &= composite[..., 1:] != composite[..., :-1]
     key = composite // queries
@@ -132,10 +135,14 @@ if triton is not None:
         stride_kb,
         stride_vb,
         stride_ob,
+        gain_ptr,
+        score_ptr,
+        kv_length,
         HEADS: tl.constexpr,
         QB: tl.constexpr,
         D: tl.constexpr,
         BN: tl.constexpr,
+        GATED: tl.constexpr,
     ):
         block = tl.program_id(0)
         kv_head = tl.program_id(1)
@@ -169,6 +176,10 @@ if triton is not None:
             bits = tl.load(masks_ptr + lists + cols, mask=inside, other=0)
             kt = tl.load(k_base + kid[None, :] * stride_ks + dims[:, None])
             s = tl.dot(q, kt) * scale_log2
+            if GATED:
+                gain = tl.load(gain_ptr + head)
+                score = tl.load(score_ptr + batch * kv_length + kid)
+                s += gain[:, None] * score[None, :] * 1.4426950408889634
             chosen = ((bits[None, :] >> q_in_block[:, None]) & 1) != 0
             s = tl.where(chosen, s, float("-inf"))
             m_new = tl.maximum(m, tl.max(s, 1))
@@ -208,8 +219,11 @@ def forward(
     key_tile: int = KEY_TILE,
     num_warps: int = 8,
     num_stages: int = 2,
+    gate: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Output ``[B, S, Hq, D]`` and base-2 log-sum-exp ``[B, S, Hq]`` (FP32)."""
+    """Output ``[B, S, Hq, D]`` and base-2 log-sum-exp ``[B, S, Hq]`` (FP32).
+    ``gate = (gain [Hq], score [B, S_kv])``, FP32, adds ``gain * score`` to the
+    logits (TokenGate)."""
     batch, length, heads, dim = query.shape
     kv_heads = key.shape[2]
     group = heads // kv_heads
@@ -252,10 +266,13 @@ def forward(
         key.stride(0),
         value.stride(0),
         out.stride(0),
+        *(gate if gate is not None else (lse, lse)),
+        key.shape[1],
         HEADS=group,
         QB=queries,
         D=dim,
         BN=key_tile,
+        GATED=gate is not None,
         num_warps=num_warps,
         num_stages=num_stages,
     )
@@ -300,11 +317,17 @@ if triton is not None:
         stride_gb,
         stride_gs,
         stride_gh,
+        gain_ptr,
+        score_ptr,
+        d_gain_ptr,
+        d_score_ptr,
+        kv_length,
         HEADS: tl.constexpr,
         QB: tl.constexpr,
         D: tl.constexpr,
         BN: tl.constexpr,
         KV_GRADS: tl.constexpr,
+        GATED: tl.constexpr,
     ):
         block = tl.program_id(0)
         kv_head = tl.program_id(1)
@@ -338,6 +361,7 @@ if triton is not None:
         lists = (batch * blocks + block) * width
         count = tl.load(counts_ptr + batch * blocks + block)
         dq = tl.zeros([QB * HEADS, D], tl.float32)
+        d_gain = tl.zeros([QB * HEADS], tl.float32)
         for start in range(0, count, BN):
             cols = start + tl.arange(0, BN)
             inside = cols < count
@@ -346,10 +370,22 @@ if triton is not None:
             k = tl.load(k_base + kid[:, None] * stride_ks + dims[None, :])
             v = tl.load(v_base + kid[:, None] * stride_vs + dims[None, :])
             s = tl.dot(q, tl.trans(k)) * scale_log2
+            if GATED:
+                gain = tl.load(gain_ptr + head)
+                score = tl.load(score_ptr + batch * kv_length + kid)
+                s += gain[:, None] * score[None, :] * 1.4426950408889634
             chosen = (((bits[None, :] >> q_in_block[:, None]) & 1) != 0) & live[:, None]
             p = tl.where(chosen, tl.exp2(s - lse[:, None]), 0.0)
             dp = tl.dot(do, tl.trans(v))
             ds = p * (dp - delta[:, None])
+            if GATED:
+                d_gain += tl.sum(ds * score[None, :], 1)
+                tl.atomic_add(
+                    d_score_ptr + batch * kv_length + kid,
+                    tl.sum(ds * gain[:, None], 0),
+                    mask=inside,
+                    sem="relaxed",
+                )
             dq += tl.dot(ds.to(k.dtype), k)
             if KV_GRADS:
                 dv_tile = tl.dot(tl.trans(p.to(do.dtype)), do)
@@ -366,6 +402,8 @@ if triton is not None:
             (dq * scale).to(dq_ptr.dtype.element_ty),
             mask=valid[:, None],
         )
+        if GATED:
+            tl.store(d_gain_ptr + stat, d_gain, mask=valid)
 
 
 def backward(
@@ -383,10 +421,12 @@ def backward(
     num_stages: int = 2,
     kv_grads: bool = True,
     key_blocks: dict[str, torch.Tensor] | None = None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    gate: tuple[torch.Tensor, torch.Tensor] | None = None,
+) -> tuple[torch.Tensor, ...]:
     """Gradients for query, key and value. With ``key_blocks`` the key/value
     gradients come from :func:`key_grads` (no atomics); otherwise the query
-    kernel accumulates them with FP32 atomics."""
+    kernel accumulates them with FP32 atomics. With ``gate`` (see
+    :func:`forward`) the gradients of the gains and scores follow."""
     batch, length, heads, dim = query.shape
     kv_heads = key.shape[2]
     group = heads // kv_heads
@@ -410,6 +450,8 @@ def backward(
     dv = torch.zeros_like(dk)
     nb = blocks["counts"].shape[1]
     width = blocks["keys"].shape[-1]
+    if gate is not None:
+        gate = (*gate, torch.zeros_like(lse), torch.zeros_like(gate[1]))
     _backward_kernel[(nb, kv_heads, batch)](
         query,
         key,
@@ -445,18 +487,24 @@ def backward(
         dk.stride(0),
         dk.stride(1),
         dk.stride(2),
+        *(gate if gate is not None else (lse, lse, lse, lse)),
+        key.shape[1],
         HEADS=group,
         QB=blocks["queries"],
         D=dim,
         BN=key_tile,
         KV_GRADS=atomics,
+        GATED=gate is not None,
         num_warps=num_warps,
         num_stages=num_stages,
     )
     if key_blocks is not None:
         dk, dv = key_grads(grad_out, query, key, value, lse, delta, key_blocks, scale)
         return dq, dk, dv
-    return dq, dk.to(key.dtype), dv.to(value.dtype)
+    gradients = dq, dk.to(key.dtype), dv.to(value.dtype)
+    if gate is None:
+        return gradients
+    return *gradients, gate[2].sum((0, 1)), gate[3]
 
 
 class _QBlockQSA(torch.autograd.Function):
@@ -492,39 +540,48 @@ class _QBlockQSA(torch.autograd.Function):
         return dq, dk, dv, None, None
 
 
+# Blackwell's block sizes need 344 KB of shared memory; Hopper has 227 KB.
+PORTABLE = {
+    "forward": {"queries": 16, "key_tile": 32, "num_stages": 2},
+    "backward": {"queries": 8, "key_tile": 32, "num_stages": 2},
+}
+
+
 class _PortableQBlockQSA(torch.autograd.Function):
     """:class:`_QBlockQSA` without its Blackwell backward: the plain Triton
-    query kernel, with key/value gradients from FP32 atomics (``atomics``) or
-    from the key-block kernel. Runs on Hopper."""
+    query kernel, whose FP32 atomics give the key/value gradients. Runs on
+    Hopper with the block sizes in ``options`` (see :data:`PORTABLE`)."""
 
     @staticmethod
-    def forward(ctx, query, key, value, indices, scale, atomics):  # type: ignore[override]
+    def forward(ctx, query, key, value, indices, scale, options, *gate):  # type: ignore[override]
         query, key, value = (
             t if t.stride(-1) == 1 else t.contiguous() for t in (query, key, value)
         )
-        out, lse = forward(
-            query, key, value, build_blocks(indices, key.shape[1]), scale
-        )
-        ctx.save_for_backward(query, key, value, out, lse, indices)
-        ctx.scale, ctx.atomics = scale, atomics
+        sizes = dict(options["forward"])
+        blocks = build_blocks(indices, key.shape[1], sizes.pop("queries"))
+        out, lse = forward(query, key, value, blocks, scale, gate=gate or None, **sizes)
+        ctx.save_for_backward(query, key, value, out, lse, indices, *gate)
+        ctx.scale, ctx.options = scale, options
         return out
 
     @staticmethod
     def backward(ctx, grad_out):  # type: ignore[override]
-        query, key, value, out, lse, indices = ctx.saved_tensors
-        length = key.shape[1]
-        gradients = backward(
+        query, key, value, out, lse, indices, *gate = ctx.saved_tensors
+        sizes = dict(ctx.options["backward"])
+        blocks = build_blocks(indices, key.shape[1], sizes.pop("queries"))
+        dq, dk, dv, *d_gate = backward(
             grad_out,
             query,
             key,
             value,
             out,
             lse,
-            build_blocks(indices, length),
+            blocks,
             ctx.scale,
-            key_blocks=None if ctx.atomics else build_key_blocks(indices, length),
+            gate=tuple(gate) or None,
+            **sizes,
         )
-        return *gradients, None, None, None
+        return dq, dk, dv, None, None, None, *d_gate
 
 
 def portable_qblock_qsa(
@@ -534,12 +591,18 @@ def portable_qblock_qsa(
     indices: torch.Tensor,
     scale: float,
     *,
-    atomics: bool = True,
+    options: dict[str, dict[str, int]] = PORTABLE,
+    gate: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> torch.Tensor:
-    """:func:`qblock_qsa` on kernels that also run before Blackwell."""
+    """:func:`qblock_qsa` on kernels that also run before Blackwell, with an
+    optional TokenGate bias (see :func:`forward`)."""
     if not query.is_cuda or triton is None:
+        if gate is not None:
+            raise ValueError("the gated kernel needs CUDA")
         return reference(query, key, value, indices, scale)
-    return _PortableQBlockQSA.apply(query, key, value, indices, scale, atomics)
+    return _PortableQBlockQSA.apply(
+        query, key, value, indices, scale, options, *(gate or ())
+    )
 
 
 def qblock_qsa(

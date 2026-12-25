@@ -1,8 +1,8 @@
 # TokenGate pilot for Gleipnir 2 35B on two H100s
 
-Status: stage 0 done on CPU
-([record](../../experiments/training/tokengate_pilot/README.md)); no GPU run
-launched. User direction, 2026-12-25: prototype on Lambda H100s, then train the
+Status: stages 0 and 1 done
+([record](../../experiments/training/tokengate_pilot/README.md)); stage 2 waits
+for the user. User direction, 2026-12-25: prototype on Lambda H100s, then train the
 chosen variant with FP4 projections on Blackwell. Thresholds, arms and costs
 below are proposals to freeze in the experiment README before the first run.
 
@@ -117,14 +117,18 @@ projections shift the scores.
 | --- | --- | --- | --- |
 | 0. Code | Gate, block selection, two-stage loop on the tiny checkpoint, CPU only | Pruning nothing with a zero gate reproduces the ungated model; split and single-process gradients agree | no GPU cost |
 | 1. Port | Kernel checks, ten updates, then one ungated BF16 epoch | Losses in the recorded band; ID within 0.02 of `fast-lr5e-5` (0.9098) | $60–100 |
-| 2. Screen | About 8 one-epoch gated runs | Best run at 25% kept is within 0.02 ID of its own full-context score and beats random blocks | $110–180 |
+| 2. Screen | About 8 one-epoch gated runs | Best run at 25% kept is within 0.02 ID of its own full-context score and beats random blocks | $200–250 (was $110–180) |
 | 3. Confirm | No new training: the selected screen run, scored once on OOD at the chosen setting and at full context | Mean-OOD loss from pruning is at most 0.01, with no single source collapsing (paired bootstrap, per source) | evaluation only |
 | 4. Release model | Out of scope here: the chosen setting with FP4 on Blackwell | User decision after stage 3 | open |
 
 - **Time:** an ungated epoch is estimated at 1.3–1.8 h on `gpu_2x_h100_sxm5`
   ($9.58/h on 2026-12-25). The pruned pass adds about 12% more tokens on our
   length mix and the paper measured 1.3× per step, so a gated epoch should take
-  1.5–2.3 h ($14–22). Stage 1 replaces these guesses with measurements.
+  1.5–2.3 h ($14–22). **Measured in stage 1:** the ungated epoch took 2.05 h
+  ($20); after tuning, 1.5 h ($15) is projected. Gated updates run at 8.3K
+  tokens/s, so a gated epoch projects to 2.5 h ($24), or about 2 h ($19) if the
+  passes-in-flight hang is fixed. Eight runs with roughly 40 min each of setup
+  and keep-rate scoring (a guess) come to $200–250.
 - **Screen order,** one factor at a time: start from the released seed-2
   adapter or from scratch; gate learning rate; gate layer 3 or 7; keep-rate
   range; a second epoch. The paper's gate warmup is 1,000 steps and our epoch

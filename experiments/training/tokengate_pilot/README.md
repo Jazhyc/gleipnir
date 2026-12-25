@@ -58,6 +58,7 @@ gated screen, OOD run, repeated seed or FP4 belongs to this stage.
 | `data.py` | the arm's rows and order; refuses any pack that differs from its 4,143 recorded packs |
 | `run.py` | `train`, `score` (ID set, in the training stack) and `smoke` (gated memory and time only) |
 | `kernels.py` | Hopper attention and GDN kernels against FP32 references, with timings |
+| `tune.py`, `tuned.json` | speed variants at learning rate zero; the settings they selected |
 | `compare.py` | applies the frozen gates to the results |
 | `setup_host.sh`, `env.sh` | host setup and environment |
 
@@ -67,3 +68,62 @@ that kernel unchanged and carried the bias in 32 extra head channels
 (`gate_channels`); a head width of 288 breaks the kernel's tiling (two-wide
 instead of four-wide atomics, addresses modulo 9) and took 2.5x the ungated
 time. Only the last-layer trim, which reads a few positions, still uses it.
+
+### Result (2026-12-25): stage 1 passed
+
+Campaign `tokengate-h100`, `gpu_2x_h100_sxm5`, 3.9 h, about $37 with the tuning
+below. Artifacts: `results/tokengate_pilot/`, `logs/lambda/tokengate_pilot/`.
+
+| Gate | Result | Limit |
+| --- | --- | --- |
+| Epoch mean loss against `fast-lr5e-5` | 0.15192 against 0.15179 (+0.0001; per-update correlation 0.983) | 0.005 |
+| Packs and tokens | 4,143 and 75,945,659, identical | identical |
+| Macro ID pAUROC@20 | **0.9106** (reference 0.9098; score correlation 0.996) | at least 0.8898 |
+| Scorer on the reference adapter, 128 rows | mean absolute error 0.012, correlation 0.9985 | 0.03, 0.99 |
+| Kernels, relative error | at most 0.73% | 3% |
+
+The epoch took 2 h 3 min (30.0 s per update, 10.3K tokens/s). The gated gain
+gradient first failed at 3.6-3.8% (BF16 cancellation); centring the scores on
+their maximum brought it to 0.6%.
+
+### Speed after the epoch
+
+`tune.py` times updates 4-6 at learning rate zero; `tuned.json` holds the
+settings to use from now on (`run.py --overrides`). The epoch above did not use
+them.
+
+| Setting | Tokens/s | Against the epoch's settings |
+| --- | --- | --- |
+| Epoch's settings | 10,376 | |
+| No cap on tokens in flight | 12,591 | +21% |
+| ... and QuACK experts and router | 12,871 | +24%, not adopted: not combined with the rest |
+| No cap, query-blocked attention (`flex_qblock`), split 19/21, 20/20, 21/19 | 13,124, 13,279, 13,291 | +26% to +28% |
+| ... 20/20 with a 32-bit sort of the block keys (`tuned.json`) | **13,821** | **+33%** |
+
+- **Projection:** an ungated epoch at 22.4 s per update, 1.5 h, $15. Not run.
+- **Losses:** the cap, the split and the sort change no loss digit. Changing
+  the attention or expert kernel moves single-update losses by up to 0.042;
+  this epoch and the B300 differ by up to 0.061 on their first updates.
+- **Attention, 27.9K tokens, real key selections, forward and backward:**
+  TileLang 110 ms, query-blocked 101 ms, gated TileLang 125 ms, gated
+  query-blocked 107 ms. The first gated version took 2.1-2.5x TileLang.
+- **Memory:** 8.8 GiB free on the first stage over the timed updates, which
+  hold up to 54.3K tokens in flight; the epoch's worst pair has 57.4K.
+
+### Gated update: works, with one open problem
+
+Six gated updates with `tuned.json` settled at 32.6 s (updates 4-6; the first
+three compile kernels) against 19.6 s ungated, with 12 GiB free. The pruned
+pass keeps 17-20% of the tokens, so about 1.25x was expected, not 1.66x.
+Likely cause, not proven: `max_in_flight` counts passes, and each pack has two,
+so only one full pack overlaps.
+
+**Open:** `max_in_flight: 4` hangs before the first update. The second stage
+waits in `isend` and the first in a kernel launch
+(`logs/lambda/tokengate_pilot/hang4-stacks.txt`). Gloo tests do not show it. It
+probably comes from several unmatched NCCL sends queued at once. Keep 2 until
+fixed. The smoke run also found that the gate was never moved to the GPU
+(fixed); CPU tests cannot catch that.
+
+These six updates measure time and memory. They say nothing about whether the
+gate learns.
