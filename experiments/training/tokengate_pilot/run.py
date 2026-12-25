@@ -85,9 +85,9 @@ def lora_config(contract: dict[str, Any]) -> Any:
 def build_stage(
     contract: dict[str, Any], snapshot: Path, link: Any, *, gated: bool, adapter: Any
 ) -> tuple[Any, dict[str, Any]]:
-    """This rank's half of the adapted model. The whole model is adapted first,
-    on the GPU as the reference run did, so both halves and the reference draw
-    the same initial adapter."""
+    """This rank's half of the adapted model. The whole model (78 GiB) is
+    loaded and adapted in host memory first, so both halves draw the initial
+    adapter the reference run drew; only the half goes to the GPU."""
     from peft import get_peft_model, set_peft_model_state_dict
     from safetensors.torch import load_file
     from transformers import AutoModelForCausalLM
@@ -107,7 +107,6 @@ def build_stage(
         snapshot,
         dtype=torch.bfloat16,
         attn_implementation="sdpa",
-        device_map={"": torch.cuda.current_device()},
     )
     receipt: dict[str, Any] = {"model": qwen4.configure_loaded_model(model, training)}
     model = get_peft_model(model, lora_config(contract))
@@ -128,6 +127,7 @@ def build_stage(
     split_model(model, layers)
     if gate is not None:
         gate.keep_layers(layers)
+    model.to(torch.cuda.current_device())
     if link.rank != 0:
         training["ngram_table"] = "gpu"  # the table's layer is on the first stage
     receipt["adapted"] = qwen4.configure_adapted_model(model, training)
@@ -170,6 +170,7 @@ def pipeline(contract: dict[str, Any], stage: Any, link: Any, **gate: Any) -> An
             max_packed_tokens=optimization["max_packed_tokens"],
             max_grad_norm=optimization["max_grad_norm"],
             max_in_flight=contract["split"]["max_in_flight"],
+            max_in_flight_tokens=contract["split"]["max_in_flight_tokens"],
             seed=optimization["seed"],
             **gate,
         ),
@@ -241,6 +242,7 @@ def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
     receipt["gpu"] = torch.cuda.get_device_name()
     write_json(out / f"setup-{link.rank}.json", receipt)
     print(f"rank {link.rank} ready: {receipt['allocated_gib']:.1f} GiB", flush=True)
+    torch.cuda.reset_peak_memory_stats()
     dist.barrier()
     started = time.time()
     with (out / f"updates-{link.rank}.jsonl").open("x") as log:
@@ -257,6 +259,7 @@ def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
                 "seconds": time.time() - begin,
                 "peak_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
                 "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
+                "device_free_gib": torch.cuda.mem_get_info()[0] / 2**30,
                 "reference_loss": known[index]["loss"],
                 "reference_grad_norm": known[index]["grad_norm"],
             }

@@ -50,6 +50,8 @@ class GateTraining:
     seed: int = 0
     max_grad_norm: float = 1.0
     max_in_flight: int = 2
+    # Tokens the first stage keeps in flight; a longer unit still runs, alone.
+    max_in_flight_tokens: int | None = None
 
     def __post_init__(self) -> None:
         if self.max_in_flight < 1:
@@ -108,6 +110,7 @@ class _Pack:
 class _Unit:
     pack: _Pack
     outputs: list[torch.Tensor] = field(default_factory=list)
+    tokens: int = 0
 
 
 class GatedPipeline:
@@ -272,9 +275,11 @@ class GatedPipeline:
                     source = pack.boundary = self.stage.prefix(ids, pack.layout)
             pack.waiting = len(self.branches)
             for column, kind in enumerate(self.branches):
-                if len(in_flight) == self.settings.max_in_flight:
+                tokens = sum(self._branch_lengths(pack, kind))
+                while in_flight and self._full(in_flight, tokens):
                     self._collect(in_flight)
                 unit, branch = self._start(pack, kind, source)
+                unit.tokens = tokens
                 if self.link is None:
                     with self._context():
                         logits = self.stage.readout(unit.outputs[0], branch)
@@ -287,6 +292,13 @@ class GatedPipeline:
                 in_flight.append(unit)
         while in_flight:
             self._collect(in_flight)
+
+    def _full(self, in_flight: deque[_Unit], tokens: int) -> bool:
+        limit = self.settings.max_in_flight_tokens
+        held = sum(unit.tokens for unit in in_flight)
+        return len(in_flight) >= self.settings.max_in_flight or (
+            limit is not None and held + tokens > limit
+        )
 
     # Second stage.
 

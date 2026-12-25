@@ -282,3 +282,19 @@ def test_scoring_matches_the_gated_forward():
         torch.testing.assert_close(packed, logits, atol=1e-6, rtol=1e-5)
     assert [r["kept_tokens"] for r in got[0]] == list(tiny.LENGTHS)
     assert sum(r["kept_tokens"] for r in got[1]) < sum(tiny.LENGTHS)
+
+
+@pytest.mark.parametrize(
+    ("held", "tokens", "limit", "full"),
+    [([40], 50, 90, False), ([40], 51, 90, True), ([9, 9], 1, 90, True)],
+)
+def test_in_flight_units_are_capped_by_count_and_tokens(held, tokens, limit, full):
+    from types import SimpleNamespace
+
+    from gleipnir.training.gated_pipeline import GatedPipeline, GateTraining
+
+    settings = GateTraining(max_packed_tokens=8, max_in_flight_tokens=limit)
+    units = [SimpleNamespace(tokens=t) for t in held]
+    assert (
+        GatedPipeline._full(SimpleNamespace(settings=settings), units, tokens) is full
+    )

@@ -187,12 +187,14 @@ def gated_delta() -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--output", type=Path, required=True)
+    checks = {"attention": attention, "gated_delta": gated_delta}
+    parser.add_argument("--checks", nargs="+", choices=checks, default=list(checks))
     args = parser.parse_args()
     report: dict[str, Any] = {"gpu": torch.cuda.get_device_name(), "limit": LIMIT}
     failed = []
-    for name, check in (("attention", attention), ("gated_delta", gated_delta)):
+    for name in args.checks:
         try:
-            report[name] = check()
+            report[name] = checks[name]()
         except Exception as error:  # one broken kernel must not hide the others
             report[name] = {"failure": repr(error)}
             failed.append(name)

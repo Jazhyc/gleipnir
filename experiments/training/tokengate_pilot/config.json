@@ -46,7 +46,8 @@
   },
   "split": {
     "first_stage_layers": 20,
-    "max_in_flight": 2
+    "max_in_flight": 2,
+    "max_in_flight_tokens": 45000
   },
   "training": {
     "sequence_packing": true,
@@ -84,6 +85,10 @@
     "rows": 3012,
     "ood": "not consulted in this stage"
   },
+  "amendments": [
+    "2026-12-25, after the ten updates and before the epoch: max_in_flight_tokens 45,000. Two adjacent packs of up to 57,393 tokens filled rank 0 (72.0 GiB allocated, about 7 GiB outside PyTorch). It changes when a pack runs, not what is computed.",
+    "2026-12-25: cuDNN's gated delta rule falls back to FLA before Blackwell, so gated_delta_kernel 'cudnn' runs FLA here."
+  ],
   "stop_conditions": [
     "An input, model revision or tokenizer file differs from this contract, or a pack differs from the reference's.",
     "Nonfinite or missing gradients, out of memory, or a failed gate whose cause is not found.",

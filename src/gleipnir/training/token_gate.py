@@ -356,7 +356,7 @@ def reference_gated_attention(
         return (weights @ v).transpose(0, 1)[None].to(query.dtype)
 
 
-GATE_CHANNELS = 16  # the sparse kernels' tiles need a multiple of 16
+GATE_CHANNELS = 32  # the TileLang backward tiles heads in multiples of 32
 
 
 def _two_parts(x: torch.Tensor, dtype: torch.dtype) -> tuple[torch.Tensor, ...]:

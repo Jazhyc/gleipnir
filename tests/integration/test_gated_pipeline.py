@@ -13,7 +13,7 @@ pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
 SPLIT = 5
 
 
-def _run(link, *, gated, dtype, in_flight, output):
+def _run(link, *, gated, dtype, in_flight, output, tokens=None):
     """Two updates of a tiny model; ``link`` is None for the whole model."""
     from gleipnir.training.backends.qwen4_token_gate import GatedStage, split_model
     from gleipnir.training.gated_pipeline import (
@@ -47,6 +47,7 @@ def _run(link, *, gated, dtype, in_flight, output):
             segment_tokens=16,
             max_grad_norm=0.05,
             max_in_flight=in_flight,
+            max_in_flight_tokens=tokens,
         ),
         gated=gated,
         link=link,
@@ -71,7 +72,7 @@ def _run(link, *, gated, dtype, in_flight, output):
 CASES = {
     "gated": {"gated": True, "dtype": torch.float32, "in_flight": 2},
     "gated-one": {"gated": True, "dtype": torch.float32, "in_flight": 1},
-    "ungated": {"gated": False, "dtype": torch.float32, "in_flight": 2},
+    "ungated": {"gated": False, "dtype": torch.float32, "in_flight": 2, "tokens": 90},
     "gated-bf16": {"gated": True, "dtype": torch.bfloat16, "in_flight": 2},
 }
 
