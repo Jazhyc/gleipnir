@@ -492,6 +492,56 @@ class _QBlockQSA(torch.autograd.Function):
         return dq, dk, dv, None, None
 
 
+class _PortableQBlockQSA(torch.autograd.Function):
+    """:class:`_QBlockQSA` without its Blackwell backward: the plain Triton
+    query kernel, with key/value gradients from FP32 atomics (``atomics``) or
+    from the key-block kernel. Runs on Hopper."""
+
+    @staticmethod
+    def forward(ctx, query, key, value, indices, scale, atomics):  # type: ignore[override]
+        query, key, value = (
+            t if t.stride(-1) == 1 else t.contiguous() for t in (query, key, value)
+        )
+        out, lse = forward(
+            query, key, value, build_blocks(indices, key.shape[1]), scale
+        )
+        ctx.save_for_backward(query, key, value, out, lse, indices)
+        ctx.scale, ctx.atomics = scale, atomics
+        return out
+
+    @staticmethod
+    def backward(ctx, grad_out):  # type: ignore[override]
+        query, key, value, out, lse, indices = ctx.saved_tensors
+        length = key.shape[1]
+        gradients = backward(
+            grad_out,
+            query,
+            key,
+            value,
+            out,
+            lse,
+            build_blocks(indices, length),
+            ctx.scale,
+            key_blocks=None if ctx.atomics else build_key_blocks(indices, length),
+        )
+        return *gradients, None, None, None
+
+
+def portable_qblock_qsa(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    indices: torch.Tensor,
+    scale: float,
+    *,
+    atomics: bool = True,
+) -> torch.Tensor:
+    """:func:`qblock_qsa` on kernels that also run before Blackwell."""
+    if not query.is_cuda or triton is None:
+        return reference(query, key, value, indices, scale)
+    return _PortableQBlockQSA.apply(query, key, value, indices, scale, atomics)
+
+
 def qblock_qsa(
     query: torch.Tensor,
     key: torch.Tensor,

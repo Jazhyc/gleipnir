@@ -61,8 +61,9 @@ gated screen, OOD run, repeated seed or FP4 belongs to this stage.
 | `compare.py` | applies the frozen gates to the results |
 | `setup_host.sh`, `env.sh` | host setup and environment |
 
-The gated kernel reuses the sparse kernels unchanged. The key bias
-`gain[h] * score[j]` is a product, so it goes in extra head channels of the
-query and key (`gate_channels`), each number split in two BF16 parts; the
-kernel's own backward then gives the gate's gradients. The last-layer trim uses
-the same channels.
+The gated kernel (`src/gleipnir/kernels/gated_qsa.py`) is the TileLang kernel
+with each logit started at the key bias instead of zero. A first version kept
+that kernel unchanged and carried the bias in 32 extra head channels
+(`gate_channels`); a head width of 288 breaks the kernel's tiling (two-wide
+instead of four-wide atomics, addresses modulo 9) and took 2.5x the ungated
+time. Only the last-layer trim, which reads a few positions, still uses it.

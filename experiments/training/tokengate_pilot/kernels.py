@@ -60,7 +60,7 @@ def attend(kernel: Callable, indices: torch.Tensor) -> Callable:
 
 
 def attention() -> dict[str, Any]:
-    from gleipnir.kernels import flex_qsa, tilelang_qsa
+    from gleipnir.kernels import flex_qsa, gated_qsa, tilelang_qsa
     from gleipnir.training.backends.qwen4_token_gate import channel_attention
     from gleipnir.training.token_gate import reference_gated_attention
 
@@ -93,8 +93,11 @@ def attention() -> dict[str, Any]:
     for gated, extra in ((False, plain), (True, gate)):
         want = step(attend(reference_gated_attention, indices), [*qkv, *extra], weight)
         names = ("output", "dq", "dk", "dv", "dgain", "dscores", "dtemperature")
-        for name, sparse in kernels.items():
-            kernel = channel_attention(sparse) if gated else sparse
+        candidates = dict(kernels)
+        if gated:
+            candidates = {n: channel_attention(f) for n, f in kernels.items()}
+            candidates["native"] = gated_qsa.gated_qsa
+        for name, kernel in candidates.items():
             leaves = [*qkv, *extra] if gated else qkv
             got = step(attend(kernel, indices), leaves, weight)
             report["errors"][f"{name}{'-gated' if gated else ''}"] = {
@@ -114,6 +117,11 @@ def attention() -> dict[str, Any]:
             row[name] = timed(step, attend(sparse, indices), qkv, weight)
             gated = attend(channel_attention(sparse), indices)
             row[f"{name}-gated"] = timed(step, gated, [*qkv, *extra], weight)
+        native = attend(gated_qsa.gated_qsa, indices)
+        row["native-gated"] = timed(step, native, [*qkv, *extra], weight)
+        with torch.no_grad():
+            row["tilelang forward"] = timed(attend(tilelang, indices), *qkv)
+            row["native-gated forward"] = timed(native, *qkv, *extra)
         mask, _ = flex_qsa.qsa_block_mask(indices, tokens)
         row["tiles"] = int(mask.kv_num_blocks.sum() + mask.full_kv_num_blocks.sum())
         report["milliseconds"][tokens] = row
@@ -121,11 +129,9 @@ def attention() -> dict[str, Any]:
     return report
 
 
-def gate_widths() -> dict[str, Any]:
-    """Time the gated kernels at several extra head widths, for stage 2."""
-    from gleipnir.kernels import flex_qsa, tilelang_qsa
-    from gleipnir.training import token_gate
-    from gleipnir.training.backends.qwen4_token_gate import channel_attention
+def selections(path: Path) -> dict[str, Any]:
+    """Time and compare the attention kernels on key selections of real packs."""
+    from gleipnir.kernels import flex_qsa, gated_qsa, qsa_qblock, tilelang_qsa
 
     def tilelang(q, k, v, indices, scale):
         moved = (x.transpose(1, 2).contiguous() for x in (q, k, v))
@@ -135,40 +141,53 @@ def gate_widths() -> dict[str, Any]:
         options = flex_qsa.KERNEL_OPTIONS
         return flex_qsa.flex_qsa(q, k, v, indices, scale, options)
 
+    def blocked(atomics: bool) -> Callable:
+        def kernel(q, k, v, indices, scale):
+            moved = (x.transpose(1, 2) for x in (q, k, v))
+            return qsa_qblock.portable_qblock_qsa(
+                *moved, indices, scale, atomics=atomics
+            )
+
+        return kernel
+
+    kernels = {
+        "tilelang": tilelang,
+        "flex": flex,
+        "qblock-atomics": blocked(True),
+        "qblock-key-blocks": blocked(False),
+    }
+    report: dict[str, Any] = {"errors": {}, "milliseconds": {}}
     torch.manual_seed(0)
-    tokens = 8192
-    indices = selection(tokens)
-    qkv = [
-        torch.randn(1, h, tokens, DIM, device="cuda").bfloat16()
-        for h in (HEADS, GROUPS, GROUPS)
-    ]
-    gate = [
-        torch.rand(HEADS, device="cuda") + 0.5,
-        torch.randn(tokens, device="cuda"),
-        torch.ones(HEADS, tokens, device="cuda"),
-    ]
-    weight = torch.randn(1, tokens, HEADS, DIM, device="cuda")
-    times: dict[str, Any] = {}
-    default = token_gate.GATE_CHANNELS
-    try:
-        for name, sparse in (("tilelang", tilelang), ("flex", flex)):
-            for width in (32, 64, 128, 256):
-                token_gate.GATE_CHANNELS = width
-                wide = attend(channel_attention(sparse), indices)
-                times[f"{name}+{width}"] = timed(step, wide, [*qkv, *gate], weight)
-        token_gate.GATE_CHANNELS = default
-        # The channels' own cost: everything but the attention.
-        free = attend(channel_attention(lambda q, *_: q.transpose(1, 2)), indices)
-
-        def channels_only() -> None:
-            leaves = [x.detach().clone().requires_grad_() for x in (*qkv, *gate)]
-            loss = (free(*leaves).float() * weight).sum()
-            torch.autograd.grad(loss, leaves, allow_unused=True)
-
-        times["channels"] = timed(channels_only)
-    finally:
-        token_gate.GATE_CHANNELS = default
-    return {"errors": {}, "milliseconds": {tokens: times}}
+    found = torch.load(path)
+    lengths = sorted(found)
+    picked = sorted({lengths[len(lengths) * i // 6] for i in range(6)} | {lengths[-1]})
+    for tokens in picked:
+        indices = found[tokens].cuda()
+        qkv = [
+            torch.randn(1, h, tokens, DIM, device="cuda").bfloat16()
+            for h in (HEADS, GROUPS, GROUPS)
+        ]
+        weight = torch.randn(1, tokens, HEADS, DIM, device="cuda")
+        want = step(attend(tilelang, indices), qkv, weight)
+        row = {}
+        for name, kernel in kernels.items():
+            got = step(attend(kernel, indices), qkv, weight)
+            report["errors"][f"{name}@{tokens} against tilelang"] = {
+                n: relative(a, b)
+                for n, a, b in zip(("output", "dq", "dk", "dv"), got, want, strict=True)
+            }
+            del got
+            row[name] = timed(step, attend(kernel, indices), qkv, weight)
+        gate = [
+            torch.ones(HEADS, device="cuda"),
+            torch.randn(tokens, device="cuda"),
+            torch.ones(HEADS, tokens, device="cuda"),
+        ]
+        native = attend(gated_qsa.gated_qsa, indices)
+        row["native-gated"] = timed(step, native, [*qkv, *gate], weight)
+        report["milliseconds"][tokens] = row
+        print(tokens, row, flush=True)
+    return report
 
 
 def gated_delta() -> dict[str, Any]:
@@ -237,9 +256,13 @@ def gated_delta() -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--output", type=Path, required=True)
-    checks = {"attention": attention, "gated_delta": gated_delta, "widths": gate_widths}
+    checks = {"attention": attention, "gated_delta": gated_delta}
     parser.add_argument("--checks", nargs="+", choices=checks, default=list(checks))
+    parser.add_argument("--selections", type=Path, help="saved by tune.py")
     args = parser.parse_args()
+    if args.selections is not None:
+        checks["selections"] = lambda: selections(args.selections)
+        args.checks = ["selections"]
     report: dict[str, Any] = {"gpu": torch.cuda.get_device_name(), "limit": LIMIT}
     failed = []
     for name in args.checks:

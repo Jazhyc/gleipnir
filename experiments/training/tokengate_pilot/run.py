@@ -142,21 +142,13 @@ def build_stage(
 
 
 def attention_context(gated: bool) -> Any:
-    """Route gated layers to the Hopper kernels through extra head channels."""
+    """Route gated layers to the GPU kernel with the bias built in."""
     if not gated:
         return nullcontext()
-    from gleipnir.kernels import flex_qsa
-    from gleipnir.training.backends.qwen4_token_gate import (
-        channel_attention,
-        gated_attention,
-    )
+    from gleipnir.kernels.gated_qsa import gated_qsa
+    from gleipnir.training.backends.qwen4_token_gate import gated_attention
 
-    masks: dict[int, Any] = {}
-
-    def sparse(query, key, value, indices, scale):
-        return flex_qsa.hybrid_qsa(query, key, value, indices, scale, cache=masks)
-
-    return gated_attention(channel_attention(sparse))
+    return gated_attention(gated_qsa)
 
 
 def pipeline(contract: dict[str, Any], stage: Any, link: Any, **gate: Any) -> Any:
