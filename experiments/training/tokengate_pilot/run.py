@@ -129,8 +129,12 @@ def build_stage(
     receipt["initial_adapter_is_the_reference"] = receipt["master_sha256"] == expected
     model.config.use_cache = False
     gate = Qwen4TokenGate(model, GATE_LAYER) if gated else None
+    receipt["gate"] = "fresh" if gate is not None else None
     if gate is not None and adapter is not None:
-        gate.load_state_dict(load_file(Path(adapter) / "token_gate.safetensors"))
+        saved = Path(adapter) / "token_gate.safetensors"
+        if saved.is_file():
+            gate.load_state_dict(load_file(saved))
+            receipt["gate"] = str(saved)
     first = contract["split"]["first_stage_layers"]
     layers = range(first) if link.rank == 0 else range(first, 40)
     split_model(model, layers)
@@ -353,6 +357,8 @@ def score(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
     stage, receipt = build_stage(
         contract, args.snapshot, link, gated=args.gated, adapter=args.adapter
     )
+    if args.gated and receipt["gate"] == "fresh":
+        raise ValueError("gated scoring needs a trained gate beside the adapter")
     run = pipeline(contract, stage, link)
     policies = {"full": None}
     if args.gated:

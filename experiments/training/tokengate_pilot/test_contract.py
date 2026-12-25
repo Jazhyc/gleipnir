@@ -2,10 +2,11 @@
 
 import json
 
+import numpy as np
 import pytest
 import torch
 
-from experiments.training.tokengate_pilot import compare, data, run
+from experiments.training.tokengate_pilot import compare, data, gate_tests, run
 
 
 def test_the_contract_fits_the_trainers_validators():
@@ -76,3 +77,33 @@ def test_loss_gate_uses_the_frozen_bands(tmp_path, monkeypatch):
         for rank in (0, 1):
             (folder / f"updates-{rank}.jsonl").write_text(text)
         assert compare.losses(folder.name)["passed"] is passed
+
+
+def test_gate_tests_split_the_gate_and_judge_against_random():
+    class Stage:
+        matrix = torch.nn.Parameter(torch.eye(4))
+        vector = torch.nn.Parameter(torch.zeros(4))
+
+        def parameters(self):
+            named = {"token_gate.m": self.matrix, "token_gate.v": self.vector}
+            return [*named.items(), ("lora", torch.nn.Parameter(torch.ones(1)))]
+
+    for kind in ("adamw", "muon"):
+        variant = {"matrices": kind, "matrix_lr": 1e-3, "lr": 1e-4}
+        stepped = gate_tests.optimizers(Stage(), variant, warmup=4)
+        held = [p for o, _ in stepped for g in o.param_groups for p in g["params"]]
+        assert len(held) == 2 and not any(p.numel() == 1 for p in held)
+        assert stepped[0][0].param_groups[0]["lr"] == pytest.approx(2.5e-4)
+        for optimizer, schedule in stepped:
+            for p in held:
+                p.grad = torch.ones_like(p)
+            for _ in range(5):
+                optimizer.step()
+                schedule.step()
+        assert stepped[0][0].param_groups[0]["lr"] == pytest.approx(1e-3)
+    noise = np.random.default_rng(0).normal(0.5, 0.05, 200)
+    losses = {"full": noise}
+    for rate in gate_tests.RATES:
+        losses |= {f"gate-{rate}": noise, f"random-{rate}": noise + 0.1}
+    result = gate_tests.judge(losses)["gate-0.25"]
+    assert result["gain_over_random"] == pytest.approx(0.1) and result["low"] > 0

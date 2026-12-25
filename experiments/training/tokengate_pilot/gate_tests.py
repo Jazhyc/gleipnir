@@ -1,0 +1,206 @@
+"""Short gate-only training tests on a frozen, finished adapter.
+
+torchrun --nproc_per_node=2 -m experiments.training.tokengate_pilot.gate_tests \
+    --output DIR --variants FILE --adapter DIR --snapshot DIR
+
+The model stays fixed, so a test asks one thing: does this optimizer teach the
+gate to pick better blocks than chance? Every variant starts from the same
+fresh gate, sees the same rows, and is judged on training rows its gate never
+saw (the adapter did), by the soft-target loss on pruned inputs against random
+blocks at the same keep rate. ID and OOD rows are not used.
+
+FILE is a JSON list of {"name", "matrices": "adamw"|"muon", "matrix_lr", "lr"}.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import torch.distributed as dist
+import torch.nn.functional as F
+
+from experiments.training.tokengate_pilot import data, run
+
+RATES = (0.25, 0.1)
+
+
+def optimizers(stage: Any, variant: dict[str, Any], warmup: int) -> list[Any]:
+    """The gate's matrices on AdamW or Muon (at AdamW-like step sizes, as the
+    paper's code does), the rest on AdamW; linear warmup, then constant."""
+    named = [(n, p) for n, p in stage.parameters() if n.startswith("token_gate.")]
+    matrices = [p for _, p in named if p.ndim > 1]
+    rest = [p for _, p in named if p.ndim <= 1]
+    out = []
+    if matrices:
+        if variant["matrices"] == "muon":
+            out.append(
+                torch.optim.Muon(
+                    matrices,
+                    lr=variant["matrix_lr"],
+                    weight_decay=0.0,
+                    adjust_lr_fn="match_rms_adamw",
+                )
+            )
+        else:
+            out.append(
+                torch.optim.AdamW(matrices, lr=variant["matrix_lr"], weight_decay=0.0)
+            )
+    out.append(torch.optim.AdamW(rest, lr=variant["lr"], weight_decay=0.0))
+    schedule = torch.optim.lr_scheduler.LambdaLR
+    return [(o, schedule(o, lambda i: min(1.0, (i + 1) / warmup))) for o in out]
+
+
+def judge(
+    losses: dict[str, np.ndarray], *, draws: int = 2000
+) -> dict[str, dict[str, float]]:
+    """Mean loss per policy, and the gate's gain over random blocks with a
+    paired bootstrap interval over rows (positive: the gate is better)."""
+    out: dict[str, dict[str, float]] = {
+        k: {"loss": float(v.mean())} for k, v in losses.items()
+    }
+    pick = np.random.default_rng(0)
+    for rate in RATES:
+        gain = losses[f"random-{rate}"] - losses[f"gate-{rate}"]
+        means = gain[pick.integers(0, len(gain), (draws, len(gain)))].mean(1)
+        low, high = np.quantile(means, (0.025, 0.975))
+        out[f"gate-{rate}"] |= {
+            "gain_over_random": float(gain.mean()),
+            "low": float(low),
+            "high": float(high),
+        }
+    return out
+
+
+def evaluate(pipeline: Any, rows: list[dict[str, Any]]) -> dict[str, np.ndarray] | None:
+    """Per-row soft-target losses on the last stage; None on the first."""
+    from gleipnir.training.token_gate import KeepPolicy
+
+    policies: dict[str, Any] = {"full": None}
+    for rate in RATES:
+        policies[f"gate-{rate}"] = KeepPolicy(rate=rate, min_tokens=512)
+        policies[f"random-{rate}"] = KeepPolicy(
+            rate=rate, min_tokens=512, order="random"
+        )
+    scored = pipeline.score(rows, tuple(policies.values()))
+    if scored is None:
+        return None
+    zero, one = run.DECISION_TOKENS
+    target = torch.tensor([r["soft_target"] for r in rows], dtype=torch.float64)
+    out = {}
+    for name, column in zip(policies, scored, strict=True):
+        margin = torch.stack([r["logits"][one] - r["logits"][zero] for r in column])
+        losses = F.binary_cross_entropy_with_logits(
+            margin.double(), target, reduction="none"
+        )
+        out[name] = losses.numpy()
+    return out
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--variants", type=Path, required=True)
+    parser.add_argument("--adapter", type=Path, required=True)
+    parser.add_argument("--snapshot", type=Path, required=True)
+    parser.add_argument("--overrides", type=Path)
+    parser.add_argument("--steps", type=int, default=240)
+    parser.add_argument("--batch", type=int, default=4)
+    parser.add_argument("--warmup", type=int, default=20)
+    parser.add_argument("--held-out", type=int, default=192)
+    args = parser.parse_args()
+    from gleipnir.training.distributed import prepare_rank_caches
+    from gleipnir.training.gated_pipeline import StageLink
+    from gleipnir.training.packed import packed_training_runtime
+
+    contract = run.config(args.overrides)
+    rank = int(os.environ["LOCAL_RANK"])
+    prepare_rank_caches(rank)
+    torch.cuda.set_device(rank)
+    dist.init_process_group("nccl", device_id=torch.device("cuda", rank))
+    link = StageLink()
+    features = run.training_features(contract, args.snapshot)
+    order = data.epoch_order(len(features), args.batch, seed=1)
+    order = [i for batch in order for i in batch]
+    used = args.steps * args.batch
+    batches = [
+        [features[i] for i in order[s : s + args.batch]]
+        for s in range(0, used, args.batch)
+    ]
+    held_out = [features[i] for i in order[used : used + args.held_out]]
+    args.output.mkdir(parents=True, exist_ok=True)
+
+    def check(pipeline: Any, name: str, step: int) -> None:
+        losses = evaluate(pipeline, held_out)
+        if losses is None:
+            return
+        result = {"variant": name, "step": step, **judge(losses)}
+        with (args.output / "checks.jsonl").open("a") as log:
+            log.write(json.dumps(result) + "\n")
+        text = " ".join(
+            f"{r}: gate {result[f'gate-{r}']['loss']:.4f} "
+            f"random {result[f'random-{r}']['loss']:.4f} "
+            f"gain {result[f'gate-{r}']['gain_over_random']:+.4f} "
+            f"[{result[f'gate-{r}']['low']:+.4f}, {result[f'gate-{r}']['high']:+.4f}]"
+            for r in RATES
+        )
+        print(
+            f"check {name} step {step} full {result['full']['loss']:.4f} {text}",
+            flush=True,
+        )
+
+    with (
+        packed_training_runtime(run.student(contract)),
+        run.attention_context(True),
+    ):
+        stage, _ = run.build_stage(
+            contract, args.snapshot, link, gated=True, adapter=args.adapter
+        )
+        for parameter in stage.model.parameters():
+            parameter.requires_grad_(False)
+        fresh = copy.deepcopy(stage.gate.state_dict())
+        for variant in json.loads(args.variants.read_text()):
+            stage.gate.load_state_dict(fresh)
+            pipeline = run.pipeline(contract, stage, link)
+            stepped = optimizers(stage, variant, args.warmup)
+            started = time.time()
+            with (args.output / f"{variant['name']}-{rank}.jsonl").open("x") as log:
+                for step, rows in enumerate(batches, 1):
+                    for _, parameter in stage.parameters():
+                        parameter.grad = None
+                    metrics = pipeline.accumulate(rows, step - 1)
+                    metrics["grad_norm"] = pipeline.clip()
+                    for optimizer, schedule in stepped:
+                        optimizer.step()
+                        schedule.step()
+                    if stage.gate.scorer is not None:
+                        stage.gate.scorer.advance()
+                    state = run.gate_state(stage)
+                    log.write(json.dumps({"step": step, **metrics, **state}) + "\n")
+                    log.flush()
+                    if rank == 0 and step % 20 == 0:
+                        print(
+                            f"{variant['name']} {step}/{args.steps} full "
+                            f"{metrics['loss_full']:.3f} pruned "
+                            f"{metrics['loss_pruned']:.3f} {state} "
+                            f"{time.time() - started:.0f}s",
+                            flush=True,
+                        )
+                    if step in (args.steps // 2, args.steps):
+                        check(pipeline, variant["name"], step)
+            torch.save(
+                stage.gate.state_dict(), args.output / f"{variant['name']}-{rank}.pt"
+            )
+    link.flush()
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()
