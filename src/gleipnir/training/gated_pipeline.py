@@ -75,6 +75,22 @@ class StageLink:
         groups = [dist.new_group([0, 1]) for _ in range(2)]
         self._out, self._in = groups if self.rank == 0 else groups[::-1]
         self._pending: list[tuple[Any, torch.Tensor]] = []
+        self._connect()
+
+    def _connect(self) -> None:
+        """Use each direction once. NCCL builds a communicator on first use and
+        needs both ranks for it: a first gradient sent while the first stage is
+        still busy with later packs would block both."""
+        nccl = dist.get_backend(self._out) == "nccl"
+        device = torch.device("cuda", torch.cuda.current_device()) if nccl else "cpu"
+        token = torch.full((1,), float(self.rank), device=device)
+        for sender in (0, 1):
+            if self.rank == sender:
+                dist.send(token, self.peer, group=self._out)
+            else:
+                (got,) = self.receive(torch.empty_like(token))
+                if got.item() != self.peer:
+                    raise RuntimeError("the stages' links are crossed")
 
     def send(self, *tensors: torch.Tensor) -> None:
         self._pending = [x for x in self._pending if not x[0].is_completed()]

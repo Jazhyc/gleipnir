@@ -120,9 +120,13 @@ so only one full pack overlaps.
 
 **Open:** `max_in_flight: 4` hangs before the first update. The second stage
 waits in `isend` and the first in a kernel launch
-(`logs/lambda/tokengate_pilot/hang4-stacks.txt`). Gloo tests do not show it. It
-probably comes from several unmatched NCCL sends queued at once. Keep 2 until
-fixed. The smoke run also found that the gate was never moved to the GPU
+(`logs/lambda/tokengate_pilot/hang4-stacks.txt`). NCCL's own warnings show why:
+in the runs that worked both ranks joined the return channel, in the hung run
+rank 0 never did. NCCL builds a channel on first use and needs both ranks.
+`StageLink` now opens both channels at start-up. **Not yet run on GPUs**, and
+Gloo tests cannot show the hang; keep 2 until a GPU run confirms it. The
+instance was terminated before this was found, so that needs a new rental. The
+smoke run also found that the gate was never moved to the GPU
 (fixed); CPU tests cannot catch that.
 
 These six updates measure time and memory. They say nothing about whether the
