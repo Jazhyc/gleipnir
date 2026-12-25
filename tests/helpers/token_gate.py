@@ -40,7 +40,7 @@ def token_gate(model, *, random=True):
     gate = Qwen4TokenGate(model, LAYER)
     if random:
         # The tiny model's MLP inputs are small; this gives scores of order one.
-        torch.nn.init.normal_(gate.scorer.readout, std=600.0)
+        torch.nn.init.normal_(gate.scorer.readout, std=0.6)
     return gate
 
 

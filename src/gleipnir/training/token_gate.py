@@ -30,6 +30,8 @@ import torch.nn.functional as F
 from torch import nn
 
 SCORE_LIMIT = 8.0
+SCORE_EPS = 1e-6  # on the variance, as in the paper: at most a 1000x gain
+SCORE_MEMORY = 0.9  # of the running mean square, per update
 
 
 @dataclass(frozen=True)
@@ -274,6 +276,12 @@ class BlockScorer(nn.Module):
 
     It starts as a copy of the gate layer's shared expert with a zero readout,
     so every score is zero and the attention bias has no effect at first.
+
+    Scores are divided by their root mean square, so that a small readout
+    already biases attention by about one logit spread; without it the gate
+    gets almost no gradient. The paper takes it over the input. Here it is a
+    running value over training updates, constant within an update and after
+    training, so later text cannot change earlier choices.
     """
 
     def __init__(self, hidden: int, intermediate: int) -> None:
@@ -281,6 +289,9 @@ class BlockScorer(nn.Module):
         self.gate_proj = nn.Linear(hidden, intermediate, bias=False)
         self.up_proj = nn.Linear(hidden, intermediate, bias=False)
         self.readout = nn.Parameter(torch.zeros(intermediate))
+        self.register_buffer("mean_square", torch.zeros(()))
+        self.register_buffer("updates", torch.zeros(()))
+        self._seen: list[torch.Tensor] = []
 
     @classmethod
     def from_mlp(cls, gate: torch.Tensor, up: torch.Tensor) -> BlockScorer:
@@ -298,7 +309,23 @@ class BlockScorer(nn.Module):
             rows = hidden[(starts[:, None] + offsets).flatten()].float()
             features = F.silu(self.gate_proj(rows)) * self.up_proj(rows)
             raw = (features @ self.readout).view(layout.blocks, layout.block_tokens)
-            return bounded(raw.mean(1))
+            raw = raw.mean(1)
+            if self.training and torch.is_grad_enabled():
+                squares = raw.detach().square().sum()
+                self._seen.append(torch.stack([squares, squares.new_tensor(len(raw))]))
+            return bounded(raw * torch.rsqrt(self.mean_square + SCORE_EPS))
+
+    @torch.no_grad()
+    def advance(self) -> None:
+        """Fold the scores seen since the last call into the running scale."""
+        if not self._seen:
+            return
+        total, count = torch.stack(self._seen).sum(0)
+        self._seen.clear()
+        if count > 0:
+            memory = torch.clamp(self.updates / (self.updates + 1), max=SCORE_MEMORY)
+            self.mean_square.lerp_(total / count, 1 - memory)
+            self.updates += 1
 
 
 def _inverse_softplus(value: float) -> float:

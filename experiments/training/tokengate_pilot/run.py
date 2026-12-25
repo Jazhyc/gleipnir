@@ -203,6 +203,17 @@ def write_json(path: Path, value: Any) -> None:
     path.write_text(json.dumps(value, indent=2, default=str) + "\n")
 
 
+def gate_state(stage: Any) -> dict[str, float]:
+    """The scorer's running score size, on the stage that holds it."""
+    if stage.gate is None or stage.gate.scorer is None:
+        return {}
+    scorer = stage.gate.scorer
+    return {
+        "raw_score_rms": float(scorer.mean_square.sqrt()),
+        "readout_norm": float(scorer.readout.norm()),
+    }
+
+
 def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None:
     from transformers import get_linear_schedule_with_warmup
 
@@ -261,6 +272,7 @@ def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
                 "update": index + 1,
                 **metrics,
                 "learning_rate": rate,
+                **gate_state(stage),
                 "seconds": time.time() - begin,
                 "peak_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
                 "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,

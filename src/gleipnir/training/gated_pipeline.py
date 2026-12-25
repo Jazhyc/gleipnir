@@ -508,6 +508,8 @@ class GatedPipeline:
         metrics = self.accumulate(features, update)
         metrics["grad_norm"] = self.clip()
         optimizer.step()
+        if self.stage.gate is not None and self.stage.gate.scorer is not None:
+            self.stage.gate.scorer.advance()
         if scheduler is not None:
             scheduler.step()
         return metrics
@@ -540,6 +542,8 @@ def save_adapter(stage: GatedStage, link: StageLink | None, output: Path) -> Non
 
     named = {n: p.detach() for n, p in stage.parameters()}
     gate = {n: t for n, t in named.items() if n.startswith("token_gate.")}
+    if stage.gate is not None:  # the score scale
+        gate |= {f"token_gate.{n}": t for n, t in stage.gate.named_buffers()}
     adapter = {n: t for n, t in named.items() if n not in gate}
     # PEFT drops, without an error, tensors of modules this process does not
     # hold, so each stage exports its own half before they are merged.

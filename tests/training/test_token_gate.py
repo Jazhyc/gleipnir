@@ -237,3 +237,27 @@ def test_random_order_ignores_scores_and_keeps_the_same_amount():
     assert torch.equal(mixed[10:], keep[10:])
     with pytest.raises(ValueError):
         KeepPolicy(threshold=0.0, order="random")
+
+
+def test_scores_are_scaled_by_a_running_size_that_stays_fixed_afterwards():
+    layout = GatedLayout((41,), ((0, 40),), 16, 4)
+    scorer = BlockScorer(6, 10)
+    torch.nn.init.normal_(scorer.readout, std=1e-2)
+    hidden = torch.randn(41, 6)
+    for _ in range(30):
+        first = scorer(hidden, layout)
+        assert torch.equal(first, scorer(hidden, layout)), "fixed within an update"
+        scorer.advance()
+    scores = scorer(hidden, layout)
+    assert 0.8 < scores.square().mean().sqrt() < 1.2
+    scorer._seen.clear()
+    before = scorer.mean_square.clone()
+    with torch.no_grad():
+        scorer(hidden * 9, layout)
+    scorer.advance()
+    assert torch.equal(before, scorer.mean_square), "scoring does not move it"
+    copy = BlockScorer(6, 10)
+    copy.load_state_dict(scorer.state_dict())
+    longer = GatedLayout((61,), ((0, 60),), 16, 4)
+    grown = copy(torch.cat([hidden[:40], torch.randn(21, 6) * 5]), longer)
+    torch.testing.assert_close(grown[:10], scores[:10])
