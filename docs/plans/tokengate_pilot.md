@@ -73,8 +73,8 @@ most 0.01.
 The layers up to the gate cap the gain at 11.4×. Rows under 2K tokens are 26%
 of the training rows but 1% of the tokens, so pruning them saves almost
 nothing: keep a minimum of 512 tokens unless the sweep shows it is free. The
-training rows stop near 29K tokens, so slack beyond that needs its own check;
-without labels that is agreement with the full-context score.
+training rows stop near 29K tokens, so this pilot says nothing about slack
+beyond the lengths in the ID and OOD sets.
 
 ## Two-GPU port: split by layer
 
@@ -100,25 +100,15 @@ Work items:
    and 64 there) and the long-row kernel is Blackwell-only. Use FA4's byte mask
    or Flex, and TileLang for long rows. Check cuDNN Gated DeltaNet (fallback:
    FLA) and QuACK's GEMMs, which need their own tuning file.
-4. BF16 experts: the NVFP4 GEMMs are Blackwell-only.
-5. Treat the full and the pruned pass above the gate as separate packs with a
+4. Treat the full and the pruned pass above the gate as separate packs with a
    shared boundary, so their activations need not coexist.
 
-## Simulating FP4 on the H100s
+## Precision
 
-This works for numerics, not for speed. Every NVFP4 value before its tensor
-scale is exact in BF16 (checked over all 1,016 products of an E2M1 magnitude
-and an E4M3 scale). So quantize as serving does, decode to BF16, multiply, and
-apply the tensor scale afterwards. What differs is rounding inside the GEMM.
-
-- **Experts:** keep the two packed NVFP4 copies and decode one layer at a time;
-  two decoded BF16 copies would not fit.
-- **Projections:** quantize the merged weight (base plus LoRA) and the
-  activations as the deployed export does, with straight-through gradients.
-- **Check first:** the quantizer's Triton kernels on Hopper, then one pack
-  against the real NVFP4 path on a B300.
-
-The final variant still trains and is evaluated on Blackwell.
+All H100 runs use BF16, with no FP4 simulation (user, 2026-12-25): it would only
+slow the experiments down. FP4 experts and projections belong to the final
+release model, trained on Blackwell. Fit its thresholds there, since FP4
+projections shift the scores.
 
 ## Stages
 
@@ -127,8 +117,8 @@ The final variant still trains and is evaluated on Blackwell.
 | 0. Code | Gate, block selection, two-stage loop on the tiny checkpoint, CPU only | Pruning nothing with a zero gate reproduces the ungated model; split and single-process gradients agree | no GPU cost |
 | 1. Port | Kernel checks, ten updates, then one ungated BF16 epoch | Losses in the recorded band; ID within 0.02 of `fast-lr5e-5` (0.9098) | $60–100 |
 | 2. Screen | About 8 one-epoch gated runs | Best run at 25% kept is within 0.02 ID of its own full-context score and beats random blocks | $110–180 |
-| 3. Confirm | No new training: the selected screen run, scored once on OOD | Its ID loss at the chosen setting, against its own full-context score, is at most 0.01 (paired bootstrap reported); OOD reported per source | evaluation only |
-| 4. FP4 | Simulated FP4 arm, then the Blackwell run | Set after stage 3 | open |
+| 3. Confirm | No new training: the selected screen run, scored once on OOD at the chosen setting and at full context | Mean-OOD loss from pruning is at most 0.01, with no single source collapsing (paired bootstrap, per source) | evaluation only |
+| 4. Release model | Out of scope here: the chosen setting with FP4 on Blackwell | User decision after stage 3 | open |
 
 - **Time:** an ungated epoch is estimated at 1.3–1.8 h on `gpu_2x_h100_sxm5`
   ($9.58/h on 2026-12-25). The pruned pass adds about 12% more tokens on our
@@ -136,14 +126,16 @@ The final variant still trains and is evaluated on Blackwell.
   1.5–2.3 h ($14–22). Stage 1 replaces these guesses with measurements.
 - **Screen order,** one factor at a time: start from the released seed-2
   adapter or from scratch; gate learning rate; gate layer 3 or 7; keep-rate
-  range;  a second epoch. The paper's gate warmup is 1,000 steps and our epoch has 245
-  updates, so too few updates is the first suspect if the gate learns nothing.
+  range; a second epoch. The paper's gate warmup is 1,000 steps and our epoch
+  has 245 updates, so too few updates is the first suspect if the gate learns
+  nothing.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,
   AdamW at 5e-5 for the LoRA.
 - **Evaluation:** the 3,012-row CoT-removed ID set, scored in the training
   stack at full context and over the keep-rate and threshold sweep above.
   Report macro and per-source pAUROC@20, recall at 1% FPR, calibration and
-  ties. OOD plays no part in choosing.
+  ties. Tune on ID only; OOD is one check afterwards
+  that nothing broke (user, 2026-12-25).
 - **Baselines at equal tokens kept:** random blocks, most recent blocks, head plus tail,
   and the training-free selection of the
   [token-slack diagnostic](../../experiments/serving/qwen4_token_slack/README.md).
