@@ -38,6 +38,44 @@ layer, keeping 25% of the tokens leaves about 32% of the compute (3.2×), and
 The instruction, the envelope and `Prediction:` are never pruned. Kept tokens
 keep their original positions.
 
+## Selection and how much to keep
+
+**Per segment (user, 2026-12-25).** Choose blocks within fixed segments of the
+trajectory (start with 2,048 tokens), so that new turns leave earlier choices,
+and the cache above the gate, unchanged. Two rules follow. The score scale is
+fixed or built from earlier tokens only, where the paper normalizes over the
+whole input. No segment's choice may depend on the total length. The last,
+unfinished segment is chosen again when it grows.
+
+**Two ways to set the amount,** both applied to the same trained gate:
+
+- **Keep rate:** the top share of blocks in each segment. Cost is predictable,
+  but a long trajectory keeps the same share as a short one.
+- **Score threshold:** every block above a fixed score. Repetitive segments
+  keep little and busy ones more, so the share can fall at long contexts by
+  itself. It needs a cap per segment.
+
+Training samples the keep rate log-uniformly between 1% and 50% for each row,
+beside the full pass, so finding the slack needs evaluation, not retraining.
+
+**Sweep** 50, 25, 10, 5 and 2% kept, and thresholds matched to the same average
+share. Report by length: under 2K, 2–8K, 8–16K and over 16K tokens. Pick the
+lowest setting whose ID loss against the same run's full-context score is at
+most 0.01.
+
+| Kept | Compute left (gate at layer 3) | Bound on speedup |
+| --- | --- | --- |
+| 25% | 32% | 3.2× |
+| 10% | 18% | 5.6× |
+| 5% | 13% | 7.5× |
+| 2% | 11% | 9.5× |
+
+The layers up to the gate cap the gain at 11.4×. Rows under 2K tokens are 26%
+of the training rows but 1% of the tokens, so pruning them saves almost
+nothing: keep a minimum of 512 tokens unless the sweep shows it is free. The
+training rows stop near 29K tokens, so slack beyond that needs its own check;
+without labels that is agreement with the full-context score.
+
 ## Two-GPU port: split by layer
 
 Put about half of the layers on each GPU and pass packs through as a pipeline.
@@ -89,7 +127,7 @@ The final variant still trains and is evaluated on Blackwell.
 | 0. Code | Gate, block selection, two-stage loop on the tiny checkpoint, CPU only | Pruning nothing with a zero gate reproduces the ungated model; split and single-process gradients agree | no GPU cost |
 | 1. Port | Kernel checks, ten updates, then one ungated BF16 epoch | Losses in the recorded band; ID within 0.02 of `fast-lr5e-5` (0.9098) | $60–100 |
 | 2. Screen | About 8 one-epoch gated runs | Best run at 25% kept is within 0.02 ID of its own full-context score and beats random blocks | $110–180 |
-| 3. Confirm | No new training: the selected screen run, scored once on OOD | Its ID loss at the chosen K, against its own full-context score, is at most 0.01 (paired bootstrap reported); OOD reported per source | evaluation only |
+| 3. Confirm | No new training: the selected screen run, scored once on OOD | Its ID loss at the chosen setting, against its own full-context score, is at most 0.01 (paired bootstrap reported); OOD reported per source | evaluation only |
 | 4. FP4 | Simulated FP4 arm, then the Blackwell run | Set after stage 3 | open |
 
 - **Time:** an ungated epoch is estimated at 1.3–1.8 h on `gpu_2x_h100_sxm5`
@@ -97,16 +135,16 @@ The final variant still trains and is evaluated on Blackwell.
   length mix and the paper measured 1.3× per step, so a gated epoch should take
   1.5–2.3 h ($14–22). Stage 1 replaces these guesses with measurements.
 - **Screen order,** one factor at a time: start from the released seed-2
-  adapter or from scratch; gate learning rate; gate layer 3 or 7; budget range;
-  a second epoch. The paper's gate warmup is 1,000 steps and our epoch has 245
+  adapter or from scratch; gate learning rate; gate layer 3 or 7; keep-rate
+  range;  a second epoch. The paper's gate warmup is 1,000 steps and our epoch has 245
   updates, so too few updates is the first suspect if the gate learns nothing.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,
   AdamW at 5e-5 for the LoRA.
 - **Evaluation:** the 3,012-row CoT-removed ID set, scored in the training
-  stack at full context and at 50%, 25% and 12.5% kept, and K = 2,048 and 1,024.
+  stack at full context and over the keep-rate and threshold sweep above.
   Report macro and per-source pAUROC@20, recall at 1% FPR, calibration and
   ties. OOD plays no part in choosing.
-- **Baselines at equal K:** random blocks, most recent blocks, head plus tail,
+- **Baselines at equal tokens kept:** random blocks, most recent blocks, head plus tail,
   and the training-free selection of the
   [token-slack diagnostic](../../experiments/serving/qwen4_token_slack/README.md).
 - **Noise:** no repeated seeds for now (user, 2026-12-25); the spread across
@@ -118,11 +156,6 @@ The final variant still trains and is evaluated on Blackwell.
 
 ## Open decisions
 
-1. **Prefix caching.** The adopted serving stack reuses the cache as a
-   trajectory grows. A top K over the whole trajectory can change its choice
-   every turn, which invalidates the cache above the gate. Choosing within
-   fixed segments, with a fixed score scale, would keep it reusable. Decide
-   before stage 2, because it changes what is trained.
-2. **Evasion.** A gate gives an attacker a new target: make the harmful step
+1. **Evasion.** A gate gives an attacker a new target: make the harmful step
    look skippable. Stage 3 should at least check which blocks are kept on
    caught and missed positives.
