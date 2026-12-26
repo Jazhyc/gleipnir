@@ -222,6 +222,30 @@ adapter, keep rates; `repeat_seed1.json`).
 - **Training loss hid it.** Pruned loss over updates 161-240 was 0.214, against
   0.193 for seed 0 and 0.259 for the centred run.
 
+### Training keep rates of 10-50%: within the 1-50% seeds (2026-12-26)
+
+`gated-keep10` is `gated-scaled` (seed 0, same rows) with training keep rates
+drawn from 10-50% instead of 1-50% (`keep_10_50.json`).
+
+| Kept (nominal) | Gate | Random blocks | 1-50%, seeds 0 and 1 |
+| --- | --- | --- | --- |
+| 100% | 0.8932 | | 0.9132, 0.9114 |
+| 51% (50%) | 0.8757 | 0.8683 | 0.9147, 0.8902 |
+| 26% (25%) | 0.8204 | 0.7757 | 0.8727, 0.7954 |
+| 14% (10%) | 0.7298 | 0.6831 | 0.8119, 0.7155 |
+| 10% (5%) | 0.6408 | 0.6253 | 0.7664, 0.6684 |
+| 8% (2%) | 0.5962 | not run | 0.7007, 0.6266 |
+
+- **Misses the bar:** 0.073 below its full context at 25% kept, 0.045 above
+  random blocks. The 1-50% seeds bracket it, so one run shows no gain.
+- **Full context is the lowest of the gated runs,** 0.017 below the ungated
+  epoch and mostly on Gloom Exfiltration (0.826). One run cannot say whether
+  the range or chance did that.
+- **The training rows did not predict it.** Over updates 221-240 the pruned
+  loss was 0.155 against 0.139 at full context, a gap of 0.016 (0.039 in
+  `gated-scaled`, which keeps less in training). Each row is seen once, so this
+  is not memorized; the loss from pruning is larger on the ID sources.
+
 ### Short gate-only tests
 
 `gate_tests.py` freezes the ungated epoch's adapter and trains only the gate on
