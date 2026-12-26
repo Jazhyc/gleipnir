@@ -49,7 +49,7 @@ This says nothing about quality, speed or memory: the test model is random.
 - **Minimum kept:** the 512-token floor applies to the first segment. A floor
   on the whole row would change earlier choices as the row grows.
 - **Optimizer:** AdamW for the gate too; the paper uses Muon for its matrices.
-- **Matching the full pass (built and CPU-tested 2026-12-26, not run):** we
+- **Matching the full pass (option, no gain in [short tests](#matching-the-full-pass-no-gain-2026-12-26)):** we
   supervise one token per row, the paper every answer token. `match_weight`
   adds the distance between a row's pruned and full final states (2,048
   values at the prediction token), each dimension divided by its variance over
@@ -277,3 +277,40 @@ choice, not monitor quality. Loss at full context is 0.151-0.166.
   random blocks at step 120 and was stopped at about step 180.
 
 Records: `results/tokengate_pilot/{gated-epoch,gated-scaled,gate-tests,gate-offset,gate-centred,gate-rescore}`.
+
+### Matching the full pass: no gain (2026-12-26)
+
+Six short tests (`match_tests.py`, `results/tokengate_pilot/match-tests`): 960
+training rows, 240 steps of 4 rows, gate and adapter trained together from the
+ungated epoch's adapter, keep rates 10-50%, no centring. Matching at weight 3,
+set by a 40-step calibration. Soft-target loss on 576 other training rows, all
+of which the starting adapter had trained on.
+
+| Test | Full | Gate, 25% | Random, 25% | Gate, 10% | Random, 10% |
+| --- | --- | --- | --- | --- | --- |
+| Plain, seed 1 | 0.165 | 0.237 | 0.274 | 0.324 | 0.412 |
+| Plain, seed 2 | 0.161 | 0.350 | 0.244 | 0.503 | 0.362 |
+| Plain, seed 3 | 0.167 | 0.232 | 0.248 | 0.336 | 0.360 |
+| Matching, seed 1 | 0.172 | 0.293 | 0.235 | 0.433 | 0.379 |
+| Matching, seed 2 | 0.185 | 0.318 | 0.312 | 0.463 | 0.470 |
+| Matching, seed 3 | 0.159 | 0.198 | 0.246 | 0.291 | 0.407 |
+
+- **Gap to full context at 25% kept:** 0.109 plain (0.065-0.189 over seeds),
+  0.097 with matching (0.039-0.133). The difference is far inside the seeds'
+  spread, for both the mean and the spread itself.
+- **The gate does not reliably beat random blocks:** mean loss at 25% kept is
+  0.273 against 0.255 plain, 0.270 against 0.264 with matching.
+- **The weight rule was flawed.** It balanced the two losses' pull on the final
+  state, not on the parameters. At the second step of seed 1, where both runs
+  are identical, matching raised the gradient norm from 7 to 1,329.
+- **By source,** most of the loss from pruning is on BashBench or BashArena, but
+  which one changes with the seed.
+
+### Finished gates disagree
+
+All gates start identical: matrices copied from layer 3's shared expert, readout
+zero. The finished readouts of the four gated epochs have cosine similarity
+0.10-0.21 (chance: 0 +/- 0.04), while the matrices of the two 1-50% seeds differ
+by 6%. The direction the gate takes is set in training, not by its start; whether
+the gates still choose similar blocks was not compared.
+

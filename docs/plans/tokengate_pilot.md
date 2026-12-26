@@ -1,8 +1,8 @@
 # TokenGate pilot for Gleipnir 2 35B on two H100s
 
 Status: stages 0 and 1 done, stage 2 started
-([record](../../experiments/training/tokengate_pilot/README.md)): the best gated
-epoch keeps half the tokens at no measurable ID cost but misses the bar at 25%.
+([record](../../experiments/training/tokengate_pilot/README.md)): no gated
+epoch reaches the bar at 25% kept, and results vary widely with the seed.
 Further runs wait for the user. User direction, 2026-12-25: prototype on Lambda H100s, then train the
 chosen variant with FP4 projections on Blackwell. Thresholds, arms and costs
 below are proposals to freeze in the experiment README before the first run.
@@ -134,23 +134,14 @@ projections shift the scores.
   range; a second epoch. The paper's gate warmup is 1,000 steps and our epoch
   has 245 updates. An epoch with centred scores and everything else as in
   `gated-scaled` (2026-12-26) scored 0.7890 at 25% kept against that run's
-  0.8727. Current run (user, 2026-12-26): `gated-scaled-s1` repeats
-  `gated-scaled` with seed 1 (row order, initial adapter, keep rates;
-  `repeat_seed1.json`), scored on ID with the same sweep and random blocks at
-  50%. Its gap to 0.8727 at 25% kept is the first measure of run-to-run
-  variation; a gap near 0.08 would mean the centred run's loss may be chance.
-  Queued behind it (user, 2026-12-26): `gated-keep10`, `gated-scaled` with
-  training keep rates of 10-50% instead of 1-50% (`keep_10_50.json`, seed 0,
-  same rows), since 59% of the draws kept under 10%. Judged by the stage 2 bar
-  and against 0.8727 at 25% kept; scores below 10% kept are reported only.
-  Then (user, 2026-12-26): six short tests of matching each pruned pass to its
-  full pass
-  ([record](../../experiments/training/tokengate_pilot/README.md#choices-that-differ-from-the-paper)),
-  three seeds with and without it (`match_tests.py`): 960 rows, 240 steps, gate
-  and adapter trained together, uncentred, keep rates 10-50%. The weight gives
-  both losses the same median pull in a 40-step calibration. Judged on 576 other
-  training rows by the pruned loss minus the full loss at 25% and 10% kept, and
-  by its spread over seeds; full loss and random blocks are reported beside it.
+  0.8727. Done since (user, 2026-12-26;
+  [record](../../experiments/training/tokengate_pilot/README.md)): the seed-1
+  repeat scored 0.7954 at 25% kept, so seeds differ by about as much as the
+  variants do; training keep rates of 10-50% scored 0.8204, between the two
+  seeds; and six short tests found no gain from matching each pruned pass to its
+  full pass. No gate passes the bar. Proposed next, not approved: check whether
+  the blocks the full model's later attention layers read most beat random
+  blocks, and if so start the gate from them.
   Short gate-only tests proved too noisy to choose a schedule or an
   optimizer.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,
