@@ -219,9 +219,11 @@ them.
 - **TokenGate pilot** (user, 2026-12-25): learned token pruning for Gleipnir 2
   35B, prototyped on two Lambda H100s ([plan](plans/tokengate_pilot.md)). The
   ungated H100 epoch reproduced the B300 arm (ID 0.9106 against 0.9098;
-  [record](../experiments/training/tokengate_pilot/README.md)). The gated
-  screens (stage 2) wait for the user; the fix for
-  the hang with more than two passes in flight is untested on GPUs.
+  [record](../experiments/training/tokengate_pilot/README.md)). The best
+  gated epoch keeps half the tokens at no measurable ID cost (0.915) and scores
+  0.873 at 25% kept (random blocks 0.796), short of the bar of 0.02 below full
+  context. An epoch with centred scores is the next candidate; it and the OOD
+  check wait for the user.
 - **Left from the 2026-12-16 queue** (paused). Evaluation speed was worked
   on 2026-12-17 on a B300. The nightly re-profile found no reason to move the
   pin ([result](../experiments/evaluation/qwen4_ood/README.md#result-96-trajectories-pin-against-nightly-2026-12-17-b300)).

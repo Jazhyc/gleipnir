@@ -1,8 +1,9 @@
 # TokenGate pilot for Gleipnir 2 35B on two H100s
 
-Status: stages 0 and 1 done
-([record](../../experiments/training/tokengate_pilot/README.md)); stage 2 waits
-for the user. User direction, 2026-12-25: prototype on Lambda H100s, then train the
+Status: stages 0 and 1 done, stage 2 started
+([record](../../experiments/training/tokengate_pilot/README.md)): the best gated
+epoch keeps half the tokens at no measurable ID cost but misses the bar at 25%.
+Further runs wait for the user. User direction, 2026-12-25: prototype on Lambda H100s, then train the
 chosen variant with FP4 projections on Blackwell. Thresholds, arms and costs
 below are proposals to freeze in the experiment README before the first run.
 
@@ -125,15 +126,15 @@ projections shift the scores.
   ($9.58/h on 2026-12-25). The pruned pass adds about 12% more tokens on our
   length mix and the paper measured 1.3× per step, so a gated epoch should take
   1.5–2.3 h ($14–22). **Measured in stage 1:** the ungated epoch took 2.05 h
-  ($20); after tuning, 1.5 h ($15) is projected. Gated updates run at 8.3K
-  tokens/s, so a gated epoch projects to 2.5 h ($24), or about 2 h ($19) if the
-  passes-in-flight hang is fixed. Eight runs with roughly 40 min each of setup
-  and keep-rate scoring (a guess) come to $200–250.
+  ($20); after tuning, 1.5 h ($15) is projected. **Measured in stage 2:**
+  a gated epoch takes 2.05 h ($20), and scoring ID at 13 keep settings about
+  55 min ($9).
 - **Screen order,** one factor at a time: start from the released seed-2
   adapter or from scratch; gate learning rate; gate layer 3 or 7; keep-rate
   range; a second epoch. The paper's gate warmup is 1,000 steps and our epoch
-  has 245 updates, so too few updates is the first suspect if the gate learns
-  nothing.
+  has 245 updates. Next: an epoch with centred scores, everything else
+  unchanged. Short gate-only tests proved too noisy to choose a schedule or an
+  optimizer.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,
   AdamW at 5e-5 for the LoRA.
 - **Evaluation:** the 3,012-row CoT-removed ID set, scored in the training

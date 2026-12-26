@@ -36,8 +36,11 @@ This says nothing about quality, speed or memory: the test model is random.
 
 ### Choices that differ from the paper
 
-- **Score scale:** a fixed, bounded function (±8) instead of an RMS over the
-  input, so later text cannot change earlier choices.
+- **Score scale:** scores are centred and divided by their spread, both running
+  values over training updates that are frozen afterwards, then bounded at ±8.
+  The paper divides by the RMS over the input and does not centre. Ours keeps
+  later text from changing earlier choices. The first gated run used only the
+  bound, the second an uncentred running RMS ([results](#gated-epochs)).
 - **Score unit:** the mean over each 4-token block. Blocks that are only partly
   trajectory are protected.
 - **Temperature:** `log m / log p`, with both counts capped at the indexer's
@@ -60,6 +63,7 @@ gated screen, OOD run, repeated seed or FP4 belongs to this stage.
 | `kernels.py` | Hopper attention and GDN kernels against FP32 references, with timings |
 | `tune.py`, `tuned.json` | speed variants at learning rate zero; the settings they selected |
 | `compare.py` | applies the frozen gates to the results |
+| `gate_tests.py` | short gate-only tests on a frozen adapter |
 | `setup_host.sh`, `env.sh` | host setup and environment |
 
 The gated kernel (`src/gleipnir/kernels/gated_qsa.py`) is the TileLang kernel
@@ -110,24 +114,77 @@ them.
 - **Memory:** 8.8 GiB free on the first stage over the timed updates, which
   hold up to 54.3K tokens in flight; the epoch's worst pair has 57.4K.
 
-### Gated update: works, with one open problem
+### The hang with several passes in flight: fixed
 
-Six gated updates with `tuned.json` settled at 32.6 s (updates 4-6; the first
-three compile kernels) against 19.6 s ungated, with 12 GiB free. The pruned
-pass keeps 17-20% of the tokens, so about 1.25x was expected, not 1.66x.
-Likely cause, not proven: `max_in_flight` counts passes, and each pack has two,
-so only one full pack overlaps.
+`max_in_flight: 4` hung before the first update. Loading a GPU kernel for a new
+shape waits for all work on that GPU, and an unmatched NCCL transfer keeps the
+GPU busy until its peer joins, so both ranks waited on each other. Opening the
+channels at start-up did not cure it. `StageLink` now starts a send only after
+the receiver reports, over Gloo, that it is ready. Confirmed on GPUs: same
+losses and gradient norms on the first two updates, 24-25 s per update against
+32.6 s with two passes. CPU tests cannot show this hang.
 
-**Open:** `max_in_flight: 4` hangs before the first update. The second stage
-waits in `isend` and the first in a kernel launch
-(`logs/lambda/tokengate_pilot/hang4-stacks.txt`). NCCL's own warnings show why:
-in the runs that worked both ranks joined the return channel, in the hung run
-rank 0 never did. NCCL builds a channel on first use and needs both ranks.
-`StageLink` now opens both channels at start-up. **Not yet run on GPUs**, and
-Gloo tests cannot show the hang; keep 2 until a GPU run confirms it. The
-instance was terminated before this was found, so that needs a new rental. The
-smoke run also found that the gate was never moved to the GPU
-(fixed); CPU tests cannot catch that.
+## Stage 2, first part: gated runs (2026-12-25/26)
 
-These six updates measure time and memory. They say nothing about whether the
-gate learns.
+Same campaign name, second rental, 9.2 h, about $88 with the short tests. Rows,
+order, packs and seed are those of the ungated epoch; settings from
+`tuned.json`.
+
+### Gated epochs
+
+245 updates each (about 2 h 4 min), gate and adapter trained together, gate at
+AdamW 1e-4, both rates decaying to zero. Macro ID pAUROC@20 on 3,012 rows. The
+first 512 tokens are always kept, so more is kept than the nominal rate.
+
+| Kept (nominal) | `gated-epoch`: fixed scale | `gated-scaled`: running RMS | Random blocks, `gated-scaled` |
+| --- | --- | --- | --- |
+| 100% | 0.9175 | 0.9132 | |
+| 51% (50%) | 0.8880 | **0.9147** | not run |
+| 26% (25%) | 0.7492 | **0.8727** | 0.7964 |
+| 14% (10%) | 0.6270 | **0.8119** | 0.6761 |
+| 10% (5%) | 0.5761 | **0.7664** | 0.6395 |
+| 8% (2%) | 0.5509 | 0.7007 | not run |
+
+- **Both miss the stage 2 bar** (at 25% kept, within 0.02 of full context and
+  better than random). `gated-epoch` is worse than random: its scores stayed
+  near ±0.006, so the gate got almost no gradient. `gated-scaled` beats random
+  by 0.076 but loses 0.041.
+- **Keeping half costs nothing measurable** on ID in `gated-scaled`; random
+  blocks were not scored there, so the gate's share of that is unknown.
+- **Full context is unharmed:** 0.9132 against 0.9106 ungated.
+- **At 25% kept,** Gloom Exfiltration falls from 0.865 to 0.820 and Test Stride
+  from 0.961 to 0.926. Rows over 16K tokens lose least (pooled 0.923 to 0.915).
+- **Thresholds** matched to the same share score alike (0.875 at 25%).
+- One seed each. OOD was not scored.
+
+### Short gate-only tests
+
+`gate_tests.py` freezes the ungated epoch's adapter and trains only the gate on
+960 training rows. Every test starts from the same gate and sees the same rows
+in the same order. The figure is the soft-target loss (lower is better) on 576
+training rows the gate has not seen; the adapter has, so this measures block
+choice, not monitor quality. Loss at full context is 0.151-0.166.
+
+| Test (4 rows per step, 240 steps, AdamW 1e-4 unless noted) | Gate, 25% | Random, 25% | Gate, 10% | Random, 10% |
+| --- | --- | --- | --- | --- |
+| Constant rate, not centred | 0.423 | 0.353 | 0.557 | 0.444 |
+| **Constant rate** | **0.286** | 0.362 | **0.376** | 0.468 |
+| Fade to zero from the start | 0.318 | 0.363 | 0.464 | 0.447 |
+| Constant, fading over the last fifth | 0.391 | 0.381 | 0.485 | 0.456 |
+| The same, 16 rows per step, 60 steps | 0.344 | 0.375 | 0.475 | 0.460 |
+| Constant, Muon for the gate's matrices | 0.431 | 0.400 | 0.547 | 0.475 |
+
+- **Centring:** the uncentred gate's scores had mean 1.08 and spread 0.35, so
+  about 90% of the size they were divided by was an offset all blocks shared.
+  Its raw scores grew twelvefold in the second half while it fell behind random
+  blocks. The centred gate stayed steady and beat them. Both `gated-*` epochs
+  predate centring.
+- **The tests cannot rank schedules or optimizers.** The constant and
+  late-fade tests are identical for 192 steps, yet at step 120 their gain over
+  random blocks differed by 0.08-0.10. GPU rounding differs from the first step
+  and the choice of blocks amplifies it. More evaluation rows do not remove
+  this; it needs repeated training runs or a steadier setup.
+- **Not tested with centring:** 1e-3 for the matrices. It ran uncentred, trailed
+  random blocks at step 120 and was stopped at about step 180.
+
+Records: `results/tokengate_pilot/{gated-epoch,gated-scaled,gate-tests,gate-offset,gate-centred,gate-rescore}`.
