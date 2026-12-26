@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from gleipnir.training.token_gate import (
+    SCORE_EPS,
     BlockScorer,
     GatedLayout,
     KeepPolicy,
@@ -261,6 +262,26 @@ def test_scores_are_scaled_by_a_running_size_that_stays_fixed_afterwards():
     longer = GatedLayout((61,), ((0, 60),), 16, 4)
     grown = copy(torch.cat([hidden[:40], torch.randn(21, 6) * 5]), longer)
     torch.testing.assert_close(grown[:10], scores[:10])
+
+
+def test_uncentred_scores_are_divided_by_the_running_size_alone():
+    layout = _layout()
+    generator = torch.Generator().manual_seed(0)
+    gate, up = (torch.randn(16, 8, generator=generator) for _ in range(2))
+    scorer = BlockScorer.from_mlp(gate, up)
+    scorer.centred = False
+    with torch.no_grad():
+        scorer.readout.fill_(0.1)
+    hidden = torch.randn(87, 8, generator=generator)
+    scorer(hidden, layout)
+    scorer.advance()
+    assert scorer.mean == 0 and scorer.mean_square > 0
+    rows = hidden[(layout.block_starts[:, None] + torch.arange(4)).flatten()]
+    features = torch.nn.functional.silu(rows @ gate.T) * (rows @ up.T)
+    raw = (features @ scorer.readout).view(-1, 4).mean(1).detach()
+    torch.testing.assert_close(scorer.mean_square, raw.square().mean())
+    want = bounded(raw / (scorer.mean_square + SCORE_EPS).sqrt())
+    torch.testing.assert_close(scorer(hidden, layout).detach(), want)
 
 
 def test_centred_scores_ignore_a_shared_offset_and_old_gates_still_load():

@@ -34,12 +34,13 @@ KEEP_RATES = (0.5, 0.25, 0.1, 0.05, 0.02)
 
 
 def config(overrides: Path | None = None) -> dict[str, Any]:
-    """The frozen contract, with a run's opted-in training and split settings."""
+    """The frozen contract, with the changes a run opts into."""
     contract = json.loads(CONFIG.read_text())
     if overrides is not None:
         changes = json.loads(overrides.read_text())
-        for section in ("training", "split"):
+        for section in ("training", "split", "optimization", "data", "reference"):
             contract[section].update(changes.get(section, {}))
+        contract["gate"] = changes.get("gate", {})
     return contract
 
 
@@ -130,6 +131,9 @@ def build_stage(
     model.config.use_cache = False
     gate = Qwen4TokenGate(model, GATE_LAYER) if gated else None
     receipt["gate"] = "fresh" if gate is not None else None
+    if gate is not None:
+        gate.scorer.centred = contract.get("gate", {}).get("centred", True)
+        receipt["gate_centred"] = gate.scorer.centred
     if gate is not None and adapter is not None:
         saved = Path(adapter) / "token_gate.safetensors"
         if saved.is_file():

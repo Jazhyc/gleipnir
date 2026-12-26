@@ -134,8 +134,12 @@ projections shift the scores.
   range; a second epoch. The paper's gate warmup is 1,000 steps and our epoch
   has 245 updates. An epoch with centred scores and everything else as in
   `gated-scaled` (2026-12-26) scored 0.7890 at 25% kept against that run's
-  0.8727. Next, not approved: repeat `gated-scaled` with another seed to learn
-  the run-to-run variation, or clip the gate apart from the adapter. Short gate-only tests proved too noisy to choose a schedule or an
+  0.8727. Current run (user, 2026-12-26): `gated-scaled-s1` repeats
+  `gated-scaled` with seed 1 (row order, initial adapter, keep rates;
+  `repeat_seed1.json`), scored on ID with the same sweep and random blocks at
+  50%. Its gap to 0.8727 at 25% kept is the first measure of run-to-run
+  variation; a gap near 0.08 would mean the centred run's loss may be chance.
+  Short gate-only tests proved too noisy to choose a schedule or an
   optimizer.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,
   AdamW at 5e-5 for the LoRA.

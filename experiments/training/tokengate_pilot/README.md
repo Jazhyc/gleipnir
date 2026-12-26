@@ -177,10 +177,11 @@ host whose GPU fabric never initialized (CUDA error 802).
   above random blocks. At 50% it is level with them.
 - **Training:** the pruned loss led `gated-scaled` until update 60 (0.295
   against 0.363), then stalled: 0.259 against 0.178 over updates 221-240.
-- **Possible cause, untested:** the median gradient norm stayed at 15-19 from
-  update 71, against 5-12 for `gated-scaled`. The spread (0.0017) is a
-  twelfth of the offset, so dividing by it magnifies each step of the gate,
-  and the adapter shares the clip at 1.0.
+- **Cause unknown.** The median gradient norm stayed at 15-19 from update 71,
+  against 5-12 for `gated-scaled`. A smaller divisor does not explain it: the
+  two were equal (0.0018-0.0020) over the last 70 updates. Nor does the clip
+  the gate shares with the adapter: it acted on every update of both runs, and
+  the adapter's full-context loss was the same (0.140 against 0.136).
 - **Not a save or load fault:** the stored offset and spread equal the last
   training values.
 - **Run-to-run variation is unknown.** No gated setting has been repeated, so

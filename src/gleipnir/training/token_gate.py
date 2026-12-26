@@ -284,7 +284,11 @@ class BlockScorer(nn.Module):
     out their differences. Here both are running values over training updates,
     constant within an update and after training, so later text cannot change
     earlier choices. Protected tokens score 0, the average block's score.
+    With ``centred`` off the running mean stays zero, so scores are divided by
+    their root mean square alone.
     """
+
+    centred = True
 
     def __init__(self, hidden: int, intermediate: int) -> None:
         super().__init__()
@@ -337,7 +341,8 @@ class BlockScorer(nn.Module):
         self._seen.clear()
         if count > 0:
             memory = torch.clamp(self.updates / (self.updates + 1), max=SCORE_MEMORY)
-            self.mean.lerp_(total / count, 1 - memory)
+            if self.centred:
+                self.mean.lerp_(total / count, 1 - memory)
             self.mean_square.lerp_(squares / count, 1 - memory)
             self.updates += 1
 
