@@ -222,7 +222,7 @@ them.
   [record](../experiments/training/tokengate_pilot/README.md)). The best
   gated epoch keeps half the tokens at no measurable ID cost (0.915) and scores
   0.873 at 25% kept (random blocks 0.796), short of the bar of 0.02 below full
-  context. An epoch with centred scores is the next candidate; it and the OOD
+  context. Centring the scores did worse (0.789). The next run and the OOD
   check wait for the user.
 - **Left from the 2026-12-16 queue** (paused). Evaluation speed was worked
   on 2026-12-17 on a B300. The nightly re-profile found no reason to move the

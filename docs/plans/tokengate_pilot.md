@@ -132,10 +132,10 @@ projections shift the scores.
 - **Screen order,** one factor at a time: start from the released seed-2
   adapter or from scratch; gate learning rate; gate layer 3 or 7; keep-rate
   range; a second epoch. The paper's gate warmup is 1,000 steps and our epoch
-  has 245 updates. Current run (user, 2026-12-26): `gated-centred`, an epoch
-  with centred scores and everything else as in `gated-scaled`, judged by the
-  stage 2 bar and compared with that run's 0.8727 at 25% kept; random blocks
-  are also scored at 50%. Short gate-only tests proved too noisy to choose a schedule or an
+  has 245 updates. An epoch with centred scores and everything else as in
+  `gated-scaled` (2026-12-26) scored 0.7890 at 25% kept against that run's
+  0.8727. Next, not approved: repeat `gated-scaled` with another seed to learn
+  the run-to-run variation, or clip the gate apart from the adapter. Short gate-only tests proved too noisy to choose a schedule or an
   optimizer.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,
   AdamW at 5e-5 for the LoRA.

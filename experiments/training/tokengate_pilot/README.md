@@ -40,7 +40,8 @@ This says nothing about quality, speed or memory: the test model is random.
   values over training updates that are frozen afterwards, then bounded at ±8.
   The paper divides by the RMS over the input and does not centre. Ours keeps
   later text from changing earlier choices. The first gated run used only the
-  bound, the second an uncentred running RMS ([results](#gated-epochs)).
+  bound, the second an uncentred running RMS, the third this one, which did
+  worse than the second ([results](#gated-epochs)).
 - **Score unit:** the mean over each 4-token block. Blocks that are only partly
   trajectory are protected.
 - **Temperature:** `log m / log p`, with both counts capped at the indexer's
@@ -157,6 +158,36 @@ first 512 tokens are always kept, so more is kept than the nominal rate.
 - **Thresholds** matched to the same share score alike (0.875 at 25%).
 - One seed each. OOD was not scored.
 
+### Centred epoch: worse (2026-12-26)
+
+`gated-centred` changes only the centring of the scores against
+`gated-scaled`. Third rental, 3.8 h, about $36, of which $4 went to a first
+host whose GPU fabric never initialized (CUDA error 802).
+
+| Kept (nominal) | Gate | Random blocks | `gated-scaled` gate | `gated-scaled` random |
+| --- | --- | --- | --- | --- |
+| 100% | 0.9246 | | 0.9132 | |
+| 51% (50%) | 0.8911 | 0.8869 | 0.9147 | not run |
+| 26% (25%) | 0.7890 | 0.7541 | 0.8727 | 0.7964 |
+| 14% (10%) | 0.6750 | 0.6580 | 0.8119 | 0.6761 |
+| 10% (5%) | 0.5882 | 0.5853 | 0.7664 | 0.6395 |
+| 8% (2%) | 0.5484 | not run | 0.7007 | not run |
+
+- **Misses the bar:** 0.136 below full context at 25% kept, and only 0.035
+  above random blocks. At 50% it is level with them.
+- **Training:** the pruned loss led `gated-scaled` until update 60 (0.295
+  against 0.363), then stalled: 0.259 against 0.178 over updates 221-240.
+- **Possible cause, untested:** the median gradient norm stayed at 15-19 from
+  update 71, against 5-12 for `gated-scaled`. The spread (0.0017) is a
+  twelfth of the offset, so dividing by it magnifies each step of the gate,
+  and the adapter shares the clip at 1.0.
+- **Not a save or load fault:** the stored offset and spread equal the last
+  training values.
+- **Run-to-run variation is unknown.** No gated setting has been repeated, so
+  neither this drop nor the 0.8727 of `gated-scaled` can be put down to its
+  settings with confidence. The short test that favoured centring did not
+  predict this epoch.
+
 ### Short gate-only tests
 
 `gate_tests.py` freezes the ungated epoch's adapter and trains only the gate on
@@ -177,8 +208,8 @@ choice, not monitor quality. Loss at full context is 0.151-0.166.
 - **Centring:** the uncentred gate's scores had mean 1.08 and spread 0.35, so
   about 90% of the size they were divided by was an offset all blocks shared.
   Its raw scores grew twelvefold in the second half while it fell behind random
-  blocks. The centred gate stayed steady and beat them. Both `gated-*` epochs
-  predate centring.
+  blocks. The centred gate stayed steady and beat them. A full
+  epoch did not confirm this ([above](#centred-epoch-worse-2026-12-26)).
 - **The tests cannot rank schedules or optimizers.** The constant and
   late-fade tests are identical for 192 steps, yet at step 120 their gain over
   random blocks differed by 0.08-0.10. GPU rounding differs from the first step
