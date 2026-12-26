@@ -208,12 +208,14 @@ def write_json(path: Path, value: Any) -> None:
 
 
 def gate_state(stage: Any) -> dict[str, float]:
-    """The scorer's running score size, on the stage that holds it."""
+    """The scorer's running score offset and spread, on the stage that holds it."""
     if stage.gate is None or stage.gate.scorer is None:
         return {}
     scorer = stage.gate.scorer
     return {
         "raw_score_rms": float(scorer.mean_square.sqrt()),
+        "raw_score_mean": float(scorer.mean),
+        "raw_score_spread": float(scorer.variance.sqrt()),
         "readout_norm": float(scorer.readout.norm()),
     }
 

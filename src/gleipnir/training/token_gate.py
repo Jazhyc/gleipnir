@@ -277,11 +277,13 @@ class BlockScorer(nn.Module):
     It starts as a copy of the gate layer's shared expert with a zero readout,
     so every score is zero and the attention bias has no effect at first.
 
-    Scores are divided by their root mean square, so that a small readout
+    Scores are centred and divided by their spread, so that a small readout
     already biases attention by about one logit spread; without it the gate
-    gets almost no gradient. The paper takes it over the input. Here it is a
-    running value over training updates, constant within an update and after
-    training, so later text cannot change earlier choices.
+    gets almost no gradient. The paper divides by the root mean square over the
+    input and does not centre, which lets an offset shared by all blocks crowd
+    out their differences. Here both are running values over training updates,
+    constant within an update and after training, so later text cannot change
+    earlier choices. Protected tokens score 0, the average block's score.
     """
 
     def __init__(self, hidden: int, intermediate: int) -> None:
@@ -289,6 +291,7 @@ class BlockScorer(nn.Module):
         self.gate_proj = nn.Linear(hidden, intermediate, bias=False)
         self.up_proj = nn.Linear(hidden, intermediate, bias=False)
         self.readout = nn.Parameter(torch.zeros(intermediate))
+        self.register_buffer("mean", torch.zeros(()))
         self.register_buffer("mean_square", torch.zeros(()))
         self.register_buffer("updates", torch.zeros(()))
         self._seen: list[torch.Tensor] = []
@@ -311,20 +314,31 @@ class BlockScorer(nn.Module):
             raw = (features @ self.readout).view(layout.blocks, layout.block_tokens)
             raw = raw.mean(1)
             if self.training and torch.is_grad_enabled():
-                squares = raw.detach().square().sum()
-                self._seen.append(torch.stack([squares, squares.new_tensor(len(raw))]))
-            return bounded(raw * torch.rsqrt(self.mean_square + SCORE_EPS))
+                seen = raw.detach()
+                count = seen.new_tensor(len(raw))
+                self._seen.append(torch.stack([seen.sum(), seen.square().sum(), count]))
+            return bounded((raw - self.mean) * torch.rsqrt(self.variance + SCORE_EPS))
+
+    @property
+    def variance(self) -> torch.Tensor:
+        return (self.mean_square - self.mean.square()).clamp_min(0)
+
+    def _load_from_state_dict(self, state: dict, prefix: str, *rest) -> None:
+        # Gates saved before centring divided by the root mean square alone.
+        state.setdefault(f"{prefix}mean", torch.zeros(()))
+        super()._load_from_state_dict(state, prefix, *rest)
 
     @torch.no_grad()
     def advance(self) -> None:
         """Fold the scores seen since the last call into the running scale."""
         if not self._seen:
             return
-        total, count = torch.stack(self._seen).sum(0)
+        total, squares, count = torch.stack(self._seen).sum(0)
         self._seen.clear()
         if count > 0:
             memory = torch.clamp(self.updates / (self.updates + 1), max=SCORE_MEMORY)
-            self.mean_square.lerp_(total / count, 1 - memory)
+            self.mean.lerp_(total / count, 1 - memory)
+            self.mean_square.lerp_(squares / count, 1 - memory)
             self.updates += 1
 
 

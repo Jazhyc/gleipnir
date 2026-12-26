@@ -261,3 +261,25 @@ def test_scores_are_scaled_by_a_running_size_that_stays_fixed_afterwards():
     longer = GatedLayout((61,), ((0, 60),), 16, 4)
     grown = copy(torch.cat([hidden[:40], torch.randn(21, 6) * 5]), longer)
     torch.testing.assert_close(grown[:10], scores[:10])
+
+
+def test_centred_scores_ignore_a_shared_offset_and_old_gates_still_load():
+    torch.manual_seed(0)
+    layout = GatedLayout((41,), ((0, 40),), 16, 4)
+    hidden = torch.randn(41, 6)
+    scorer = BlockScorer(6, 10)
+    with torch.no_grad():
+        scorer.readout.normal_()
+        # A large offset: one feature that is the same for every token.
+        hidden[:, 0] = 30.0
+    for _ in range(40):
+        scorer(hidden, layout)
+        scorer.advance()
+    assert scorer.mean.abs() > scorer.variance.sqrt()
+    scores = scorer(hidden, layout)
+    assert scores.mean().abs() < 0.2 and 0.7 < scores.std() < 1.3
+    old = {k: v for k, v in scorer.state_dict().items() if k != "mean"}
+    loaded = BlockScorer(6, 10)
+    loaded.load_state_dict(old)
+    assert loaded.mean == 0
+    torch.testing.assert_close(loaded.variance, scorer.mean_square)

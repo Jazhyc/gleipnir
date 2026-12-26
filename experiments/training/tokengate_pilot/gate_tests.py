@@ -25,6 +25,8 @@ import copy
 import json
 import os
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +79,27 @@ def optimizers(
     return [
         (o, schedule(o, lambda i: learning_rate(kind, i, steps, warmup))) for o in out
     ]
+
+
+@contextmanager
+def score_offsets(stage: Any) -> Iterator[list[torch.Tensor]]:
+    """Collect ``[count, sum, sum of squares]`` of the scores the gate gives, to
+    see how much of their size is an offset that every block shares."""
+    seen: list[torch.Tensor] = []
+    scorer = stage.gate.scorer if stage.gate is not None else None
+    if scorer is None:
+        yield seen
+        return
+
+    def record(_module, _inputs, scores):
+        s = scores.detach().double()
+        seen.append(torch.stack([s.new_tensor(len(s)), s.sum(), s.square().sum()]))
+
+    handle = scorer.register_forward_hook(record)
+    try:
+        yield seen
+    finally:
+        handle.remove()
 
 
 def judge(
@@ -157,7 +180,16 @@ def main() -> None:
     args.output.mkdir(parents=True, exist_ok=True)
 
     def check(pipeline: Any, name: str, step: int) -> None:
-        losses = evaluate(pipeline, held_out)
+        with score_offsets(pipeline.stage) as seen:
+            losses = evaluate(pipeline, held_out)
+        if seen:
+            count, total, squares = torch.stack(seen).sum(0).tolist()
+            mean = total / count
+            spread = max(0.0, squares / count - mean**2) ** 0.5
+            print(
+                f"scores {name} step {step} mean {mean:+.3f} spread {spread:.3f}",
+                flush=True,
+            )
         if losses is None:
             return
         result = {"variant": name, "step": step, **judge(losses)}
