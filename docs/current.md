@@ -223,7 +223,10 @@ them.
   epoch reaches the bar (within 0.02 of full context at 25% kept): the same
   setting scored 0.873 and 0.795 with two seeds (random blocks 0.796 and
   0.750), and centring, keep rates of 10-50% and matching the full pass gave no
-  clear gain. The next run and the OOD check wait for the user.
+  clear gain. The blocks the full model reads most do work without any training
+  (0.849 against 0.722 for random blocks and 0.885 at full context on 1,024 ID
+  rows), so starting the gate from them is proposed. The next run and the OOD
+  check wait for the user.
 - **Left from the 2026-12-16 queue** (paused). Evaluation speed was worked
   on 2026-12-17 on a B300. The nightly re-profile found no reason to move the
   pin ([result](../experiments/evaluation/qwen4_ood/README.md#result-96-trajectories-pin-against-nightly-2026-12-17-b300)).

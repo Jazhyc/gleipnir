@@ -226,3 +226,14 @@ def test_read_check_passes_only_a_clear_lead_over_every_random_arm():
     # Random blocks of another size that do as well take the lead away.
     result["policies"]["random-b16-r0.25"] = result["policies"]["all-b4-r0.25"]
     assert read_check.judge(result, draws=50)["passed"] == []
+
+
+def test_read_check_uses_the_projects_pauroc():
+    from gleipnir.evaluation.metrics import normalized_partial_auroc
+
+    rng = np.random.default_rng(1)
+    labels = np.tile([0, 1], 100)
+    scores = labels + rng.normal(size=200)
+    halves = [np.arange(100), np.arange(100, 200)]
+    want = np.mean([normalized_partial_auroc(labels[h], scores[h]) for h in halves])
+    assert read_check.pauroc(labels, scores, halves) == pytest.approx(want)

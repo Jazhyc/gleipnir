@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 
 from experiments.training.tokengate_pilot.run import OUTPUT, ROOT, config, write_json
+from gleipnir.evaluation.metrics import normalized_partial_auroc
 
 BANDS = (0, 2048, 8192, 16384)  # input lengths reported apart
 
@@ -162,12 +163,10 @@ def gated(name: str) -> dict[str, Any]:
 def pooled(
     rows: list[dict[str, Any]], scores: np.ndarray, chosen: np.ndarray
 ) -> float | None:
-    from sklearn.metrics import roc_auc_score
-
     labels = np.array([r["label"] for r in rows])[chosen]
     if len(set(labels.tolist())) < 2:
         return None
-    return float(roc_auc_score(labels, scores[chosen], max_fpr=0.2))
+    return normalized_partial_auroc(labels, scores[chosen])
 
 
 def main() -> None:

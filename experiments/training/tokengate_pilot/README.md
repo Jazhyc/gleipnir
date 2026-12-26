@@ -314,7 +314,7 @@ zero. The finished readouts of the four gated epochs have cosine similarity
 by 6%. The direction the gate takes is set in training, not by its start; whether
 the gates still choose similar blocks was not compared.
 
-## Next: which blocks does the full model read? (built 2026-12-26, not run)
+## Which blocks does the full model read? They beat random ones (2026-12-26)
 
 The user suspects the zero readout gives the gate no useful starting point.
 Before starting it from the blocks the full model reads, `read_check.py` asks
@@ -337,7 +337,7 @@ whether those beat random blocks. Nothing is trained.
   set the gate's start and block size. If none passes, reads do not start the
   gate; larger random blocks doing better would still be a finding.
 - **Precision:** on these rows the seed-1 gate's saved lead over random blocks
-  has an interval of about +/-0.02. Eight arms are compared, so a bare pass is
+  has an interval of about +/-0.04. Eight arms are compared, so a bare pass is
   weak evidence.
 
 ```bash
@@ -349,3 +349,49 @@ torchrun --standalone --nproc_per_node=2 -m \
 python -m experiments.training.tokengate_pilot.read_check judge \
   --output results/tokengate_pilot/read-check
 ```
+
+### Result
+
+ID macro pAUROC@20 on the 1,024 rows (`results/tokengate_pilot/read-check`), with
+the lead over random blocks of the same size and its 95% interval. Everything
+kept: **0.885**.
+
+About 27% kept (25% nominal):
+
+| Block tokens | Most read by all | Most read by the decision | Random |
+| --- | --- | --- | --- |
+| 4 | 0.849 (+0.127 [+0.078, +0.169]) | 0.767 (+0.045 [-0.010, +0.090]) | 0.722 |
+| 16 | 0.817 (+0.090 [+0.058, +0.130]) | 0.766 (+0.039 [+0.000, +0.084]) | 0.727 |
+| 32 | 0.793 (+0.105 [+0.062, +0.151]) | 0.765 (+0.078 [+0.039, +0.119]) | 0.687 |
+| 64 | 0.779 (+0.077 [+0.043, +0.121]) | 0.753 (+0.051 [+0.002, +0.096]) | 0.702 |
+
+About 17% kept (12.5% nominal):
+
+| Block tokens | Most read by all | Most read by the decision | Random |
+| --- | --- | --- | --- |
+| 4 | 0.806 (+0.187 [+0.133, +0.232]) | 0.625 (+0.006 [-0.050, +0.052]) | 0.619 |
+| 16 | 0.778 (+0.156 [+0.112, +0.206]) | 0.666 (+0.044 [-0.005, +0.089]) | 0.622 |
+| 32 | 0.749 (+0.167 [+0.114, +0.210]) | 0.677 (+0.095 [+0.050, +0.145]) | 0.582 |
+| 64 | 0.722 (+0.105 [+0.058, +0.153]) | 0.652 (+0.036 [-0.015, +0.081]) | 0.616 |
+
+- **Passed; the best arm is the reads of all tokens on 4-token blocks:** 0.849,
+  0.127 above random and 0.036 [0.015, 0.055] below full context, with a model
+  that never trained on pruned inputs.
+- **It matches the best trained gate.** On the same rows, at the same share kept,
+  the trained gates score 0.862 (`gated-scaled`), 0.783 (seed 1), 0.800
+  (`gated-keep10`) and 0.783 (`gated-centred`).
+- **Larger blocks are worse** for the reads of all tokens (0.849 against 0.817 at
+  16 tokens, a gap of 0.032 [0.014, 0.050]) and do not help random blocks.
+- **The decision token's own reads are a weak guide,** level with random at 4
+  tokens and 12.5% kept: most evidence reaches it through other tokens.
+- **Not a method by itself.** The reads need the full pass that pruning is meant
+  to save, and they include reads by later text, which a gate at layer 3 cannot
+  see. Whether that gate can predict them is untested.
+- **Metric correction.** The script first used scikit-learn's rescaled partial
+  AUROC, which nearly halves differences; the figures above use the project's
+  metric. The rule passes the same arms either way. The length bands in
+  `compare.py` had the same flaw and were fixed; no figure in this README used
+  them.
+- **Host.** The instance's NVLink fabric never came up (CUDA error 802), so NVLink
+  was switched off and the stages exchanged tensors through host memory. Full
+  context reproduced the saved scores on the small test (correlation 0.999).

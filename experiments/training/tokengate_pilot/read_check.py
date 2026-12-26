@@ -23,6 +23,7 @@ from typing import Any
 import numpy as np
 
 from experiments.training.tokengate_pilot import data, run
+from gleipnir.evaluation.metrics import normalized_partial_auroc
 from gleipnir.training.block_reads import ORDERS, ReadArm, score_by_reads
 
 BLOCKS = (4, 16, 32, 64)
@@ -50,11 +51,10 @@ def sample(records: list[dict[str, Any]], per_group: int) -> list[dict[str, Any]
 
 
 def pauroc(labels: np.ndarray, scores: np.ndarray, groups: list[np.ndarray]) -> float:
-    """Macro pAUROC at 20% FPR over the sources."""
-    from sklearn.metrics import roc_auc_score
-
+    """Macro pAUROC at 20% FPR over the sources, on the project's scale
+    (scikit-learn's ``max_fpr`` rescales it and nearly halves differences)."""
     return float(
-        np.mean([roc_auc_score(labels[g], scores[g], max_fpr=0.2) for g in groups])
+        np.mean([normalized_partial_auroc(labels[g], scores[g]) for g in groups])
     )
 
 

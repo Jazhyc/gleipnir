@@ -139,10 +139,12 @@ projections shift the scores.
   repeat scored 0.7954 at 25% kept, so seeds differ by about as much as the
   variants do; training keep rates of 10-50% scored 0.8204, between the two
   seeds; and six short tests found no gain from matching each pruned pass to its
-  full pass. No gate passes the bar. Next, built at the user's request and
-  waiting for their go-ahead to run: whether the blocks the full model reads
-  most beat random blocks, at four block sizes (`read_check.py`; the rule is in
-  the record). If so, the gate would start from them.
+  full pass. No gate passes the bar. Then, without training: the 4-token
+  blocks that all later tokens of the full model read most scored 0.849 at 25%
+  kept on 1,024 ID rows, against 0.722 for random blocks and 0.885 for full
+  context (`read_check.py`), level with the best trained gate. Proposed next, not
+  approved: train the gate to predict those reads, then test that start against
+  the zero start in the short tests.
   Short gate-only tests proved too noisy to choose a schedule or an
   optimizer.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,
