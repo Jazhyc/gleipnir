@@ -184,10 +184,34 @@ host whose GPU fabric never initialized (CUDA error 802).
   the adapter's full-context loss was the same (0.140 against 0.136).
 - **Not a save or load fault:** the stored offset and spread equal the last
   training values.
-- **Run-to-run variation is unknown.** No gated setting has been repeated, so
-  neither this drop nor the 0.8727 of `gated-scaled` can be put down to its
-  settings with confidence. The short test that favoured centring did not
-  predict this epoch.
+- **Within run-to-run variation:** see the repeat below. The short test that
+  favoured centring did not predict this epoch either.
+
+### Repeat with seed 1: the gate varies by 0.08 (2026-12-26)
+
+`gated-scaled-s1` repeats `gated-scaled` with another seed (row order, initial
+adapter, keep rates; `repeat_seed1.json`).
+
+| Kept (nominal) | Seed 1 gate | Seed 1 random | Seed 0 gate | Seed 0 random |
+| --- | --- | --- | --- | --- |
+| 100% | 0.9114 | | 0.9132 | |
+| 51% (50%) | 0.8902 | 0.8723 | 0.9147 | not run |
+| 26% (25%) | 0.7954 | 0.7501 | 0.8727 | 0.7964 |
+| 14% (10%) | 0.7155 | 0.6429 | 0.8119 | 0.6761 |
+| 10% (5%) | 0.6684 | 0.5796 | 0.7664 | 0.6395 |
+| 8% (2%) | 0.6266 | not run | 0.7007 | not run |
+
+- **Misses the bar:** 0.116 below full context at 25% kept, 0.045 above
+  random blocks.
+- **The seed moves the 25% score by 0.077** and the full-context score by
+  0.002, so the instability is in the pruned pass. Most of it is Gloom
+  Exfiltration (0.689 against 0.820). Even random blocks differ by 0.046, so
+  the adapter's tolerance of missing text varies too, not only the choice.
+- **Centring is undecided:** the centred epoch's 0.7890 is level with this
+  repeat. So is the claim that half the tokens can go for free: seed 1 loses
+  0.021 there.
+- **Training loss hid it.** Pruned loss over updates 161-240 was 0.214, against
+  0.193 for seed 0 and 0.259 for the centred run.
 
 ### Short gate-only tests
 
