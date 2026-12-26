@@ -308,7 +308,7 @@ def sweep(
     contract: dict[str, Any], snapshot: Path, run: Any, link: Any
 ) -> dict[str, Any]:
     """The plan's keep rates, thresholds that keep the same average share on
-    256 training rows, and random blocks at three of the rates."""
+    256 training rows, and random blocks at the four highest rates."""
     from gleipnir.training.token_gate import KeepPolicy
 
     cuts: list[Any] = [None]
@@ -328,7 +328,7 @@ def sweep(
     for rate, cut in list(zip(KEEP_RATES, cuts[0], strict=True))[1:]:
         # No segment may keep more than four times the target share.
         out[f"threshold-{rate}"] = KeepPolicy(threshold=cut, max_rate=4 * rate, **floor)
-    for rate in KEEP_RATES[1:4]:
+    for rate in KEEP_RATES[:4]:
         out[f"random-{rate}"] = KeepPolicy(rate=rate, order="random", **floor)
     return out
 
