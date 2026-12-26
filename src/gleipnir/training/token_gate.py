@@ -32,6 +32,8 @@ from torch import nn
 SCORE_LIMIT = 8.0
 SCORE_EPS = 1e-6  # on the variance, as in the paper: at most a 1000x gain
 SCORE_MEMORY = 0.9  # of the running mean square, per update
+STATE_MEMORY = 0.98  # of the final states' running moments, per update
+STATE_FLOOR = 0.01  # of the mean variance, added to every dimension's
 
 
 @dataclass(frozen=True)
@@ -345,6 +347,53 @@ class BlockScorer(nn.Module):
                 self.mean.lerp_(total / count, 1 - memory)
             self.mean_square.lerp_(squares / count, 1 - memory)
             self.updates += 1
+
+
+class StateMatch:
+    """How far each pruned row's final state is from its full-context state.
+
+    The full pass is the target and gets no gradient from this. Each dimension
+    is divided by its variance over training rows, so a few large dimensions
+    cannot dominate: 0 is a perfect match and about 2 is another row's state.
+    The variance is a running value, constant within an update. The first
+    update only measures it.
+    """
+
+    def __init__(self) -> None:
+        self.updates = 0
+        self.mean = self.mean_square = torch.zeros(())
+        self._seen: list[torch.Tensor] = []
+
+    @property
+    def variance(self) -> torch.Tensor:
+        return (self.mean_square - self.mean.square()).clamp_min(0)
+
+    def target(self, states: torch.Tensor) -> torch.Tensor:
+        """Take the full pass's ``[rows, D]`` states as targets."""
+        states = states.detach().float()
+        self._seen.append(states)
+        return states
+
+    def loss(self, states: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        """The mean over a pack's rows."""
+        error = (states.float() - target).square()
+        if self.updates == 0:
+            return 0.0 * error.mean()
+        variance = self.variance
+        # A nearly constant dimension must not get an enormous weight.
+        return (error / (variance + STATE_FLOOR * variance.mean())).mean()
+
+    @torch.no_grad()
+    def advance(self) -> None:
+        if not self._seen:
+            return
+        states = torch.cat(self._seen)
+        self._seen.clear()
+        memory = min(self.updates / (self.updates + 1), STATE_MEMORY)
+        mean, square = states.mean(0), states.square().mean(0)
+        self.mean = memory * self.mean.to(mean) + (1 - memory) * mean
+        self.mean_square = memory * self.mean_square.to(mean) + (1 - memory) * square
+        self.updates += 1
 
 
 def _inverse_softplus(value: float) -> float:

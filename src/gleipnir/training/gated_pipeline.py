@@ -36,7 +36,12 @@ from gleipnir.training.backends.qwen4_token_gate import (
     pruned_branch,
 )
 from gleipnir.training.packing import packed_partition
-from gleipnir.training.token_gate import GatedLayout, KeepPolicy, sample_keep_rates
+from gleipnir.training.token_gate import (
+    GatedLayout,
+    KeepPolicy,
+    StateMatch,
+    sample_keep_rates,
+)
 
 
 @dataclass(frozen=True)
@@ -54,12 +59,16 @@ class GateTraining:
     max_in_flight: int = 2
     # Tokens the first stage keeps in flight; a longer unit still runs, alone.
     max_in_flight_tokens: int | None = None
+    # Weight of matching each pruned row's final state to its full pass's.
+    match_weight: float = 0.0
 
     def __post_init__(self) -> None:
         if self.max_in_flight < 1:
             raise ValueError("at least one unit must be in flight")
         if not self.max_grad_norm > 0:
             raise ValueError("max_grad_norm must be positive")
+        if self.match_weight < 0:
+            raise ValueError("match_weight must not be negative")
 
 
 class StageLink:
@@ -153,6 +162,7 @@ class _Pack:
     weight: float
     boundary: Boundary | None = None
     waiting: int = 0
+    target: torch.Tensor | None = None  # the full pass's final states
 
 
 @dataclass
@@ -197,6 +207,9 @@ class GatedPipeline:
         self.link, self.device = link, torch.device(device)
         self.stream_dtype, self.autocast = stream_dtype, autocast
         self.branches = ("full", "pruned") if gated else ("full",)
+        if settings.match_weight and not gated:
+            raise ValueError("matching compares the full and the pruned pass")
+        self.match = StateMatch() if settings.match_weight else None
 
     def _context(self) -> Any:
         if self.autocast is None:
@@ -240,6 +253,32 @@ class GatedPipeline:
         if loss.ndim:
             raise ValueError("the loss must be a scalar mean over the pack's rows")
         return loss * (pack.weight / len(self.branches))
+
+    def _objective(
+        self, hidden: torch.Tensor, branch: Branch, pack: _Pack, totals: torch.Tensor
+    ) -> torch.Tensor:
+        """One unit's share of the update's loss, added up in ``totals``: each
+        branch's task loss, then with matching its loss and both losses' pull
+        (the mean gradient norm of a row's final state, before weighting)."""
+        column = 0 if branch.kept is None else 1
+        logits, states = self.stage.decide(hidden, branch)
+        loss = self._scaled_loss(logits, pack)
+        totals[column] += loss.detach()
+        if self.match is None:
+            return loss
+        rows = states[0, : len(pack.rows)]
+        if column == 0:  # the full branch runs first
+            pack.target = self.match.target(rows)
+            return loss
+        share = pack.weight / len(self.branches)
+        distance = self.match.loss(rows, pack.target) * share
+        pack.target = None
+        first = len(self.branches)
+        totals[first] += distance.detach()
+        for offset, part in enumerate((loss, distance), first + 1):
+            (pull,) = torch.autograd.grad(part, states, retain_graph=True)
+            totals[offset] += pull.float().norm(dim=-1).sum()
+        return loss + self.settings.match_weight * distance
 
     def _ids(self, pack: _Pack) -> torch.Tensor:
         ids = [t for f in pack.rows for t in f["direct_input_ids"]]
@@ -323,7 +362,7 @@ class GatedPipeline:
                 with self._context():
                     source = pack.boundary = self.stage.prefix(ids, pack.layout)
             pack.waiting = len(self.branches)
-            for column, kind in enumerate(self.branches):
+            for kind in self.branches:
                 tokens = sum(self._branch_lengths(pack, kind))
                 while in_flight and self._full(in_flight, tokens):
                     self._collect(in_flight)
@@ -331,9 +370,7 @@ class GatedPipeline:
                 unit.tokens = tokens
                 if self.link is None:
                     with self._context():
-                        logits = self.stage.readout(unit.outputs[0], branch)
-                        loss = self._scaled_loss(logits, pack)
-                    totals[column] += loss.detach()
+                        loss = self._objective(unit.outputs[0], branch, pack, totals)
                     unit.outputs = [loss]
                     self._finish(unit, None)
                     continue
@@ -353,15 +390,14 @@ class GatedPipeline:
 
     def _upper(self, packs: list[_Pack], totals: torch.Tensor) -> None:
         for pack in packs:
-            for column, kind in enumerate(self.branches):
+            for kind in self.branches:
                 hidden, scores, branch = self._receive(
                     self._branch_lengths(pack, kind), pruned=kind == "pruned"
                 )
                 inputs = [x.requires_grad_() for x in (hidden, scores) if x is not None]
                 with self._context():
                     top = self.stage.resume(hidden, scores, pack.layout, branch)
-                    loss = self._scaled_loss(self.stage.readout(top, branch), pack)
-                totals[column] += loss.detach()
+                    loss = self._objective(top, branch, pack, totals)
                 loss.backward()
                 self.link.send(*(x.grad for x in inputs))
 
@@ -370,7 +406,10 @@ class GatedPipeline:
     ) -> dict[str, float]:
         """Forward and backward of one update; adds to the parameters' grads."""
         packs = self._packs(features, update)
-        totals = torch.zeros(len(self.branches), device=self.device)
+        names = [f"loss_{k}" for k in self.branches]
+        if self.match is not None:
+            names += ["loss_match", "pull_task", "pull_match"]
+        totals = torch.zeros(len(names), device=self.device)
         if self.stage.first:
             self._lower(packs, totals)
         else:
@@ -381,10 +420,13 @@ class GatedPipeline:
         values = (totals * len(self.branches)).tolist()
         if not all(math.isfinite(v) for v in values):
             raise FloatingPointError("nonfinite gated update loss")
+        if self.match is not None:
+            self.match.advance()
+        losses = values[: len(self.branches)]
         kept = sum(sum(self._branch_lengths(p, self.branches[-1])) for p in packs)
         return {
-            **{f"loss_{k}": v for k, v in zip(self.branches, values, strict=True)},
-            "loss": sum(values) / len(values),
+            **dict(zip(names, values, strict=True)),
+            "loss": sum(losses) / len(losses),
             "packs": len(packs),
             "tokens": sum(p.layout.tokens for p in packs),
             "kept_tokens": kept,

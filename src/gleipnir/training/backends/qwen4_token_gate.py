@@ -449,6 +449,13 @@ class GatedStage:
 
     def readout(self, hidden: torch.Tensor, branch: Branch) -> torch.Tensor:
         """Every row's logits at its last token (always protected)."""
+        return self.decide(hidden, branch)[0]
+
+    def decide(
+        self, hidden: torch.Tensor, branch: Branch
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Every row's logits at its last token, and the states ``[1, n, D]``
+        they are read from (rows first, then padding)."""
         if not self.last:
             raise ValueError("only the last stage reads logits")
         ends = PackedSequenceLayout(branch.lengths).decision_positions(hidden.device)
@@ -456,7 +463,8 @@ class GatedStage:
         # Few-row LM-head GEMMs run far below peak; see packing._HEAD_ROWS.
         padded = torch.cat((ends, ends[-1:].expand(-rows % _HEAD_ROWS)))
         mixed = self.text.hyper_connection_mixer(hidden)
-        return self.lm.lm_head(mixed[:, padded])[0, :rows]
+        states = mixed[:, padded]
+        return self.lm.lm_head(states)[0, :rows], states
 
 
 def gated_logits(

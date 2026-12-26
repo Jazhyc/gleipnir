@@ -3,8 +3,8 @@
 torchrun --nproc_per_node=2 -m experiments.training.tokengate_pilot.gate_tests \
     --output DIR --variants FILE --adapter DIR --snapshot DIR
 
-The model stays fixed, so a test asks one thing: does this optimizer teach the
-gate to pick better blocks than chance? Every variant starts from the same
+By default the model stays fixed, so a test asks one thing: does this setting
+teach the gate to pick better blocks than chance? Every variant starts from the same
 fresh gate, sees the same rows, and is judged on training rows its gate never
 saw (the adapter did), by the soft-target loss on pruned inputs against random
 blocks at the same keep rate. ID and OOD rows are not used.
@@ -12,7 +12,11 @@ blocks at the same keep rate. ID and OOD rows are not used.
 FILE is a JSON list of {"name", "matrices": "adamw"|"muon", "matrix_lr", "lr"},
 with optional "schedule" ("constant" after warmup, "fade" from the warmup's end
 to zero, or "hold", which fades over the last fifth) and "batch" (a multiple of
---batch: the same rows in the same order, in fewer steps).
+--batch: the same rows in the same order, in fewer steps). "match" weighs the
+distance between each row's pruned and full final states. "seed" reorders the
+same training rows and redraws their keep rates, to see how much a setting
+varies. "adapter_lr" trains the adapter too, from the same start each time; it
+is frozen otherwise.
 
 --rescore FILE instead compares gates that earlier tests saved: a JSON object of
 names to directories, each scored on --held-out rows, with per-row losses kept.
@@ -56,7 +60,9 @@ def optimizers(
     """The gate's matrices on AdamW or Muon (at AdamW-like step sizes, as the
     paper's code does), the rest on AdamW, all on the variant's schedule."""
     kind = variant.get("schedule", "constant")
-    named = [(n, p) for n, p in stage.parameters() if n.startswith("token_gate.")]
+    every = stage.parameters()
+    named = [(n, p) for n, p in every if n.startswith("token_gate.")]
+    adapter = [p for n, p in every if not n.startswith("token_gate.")]
     matrices = [p for _, p in named if p.ndim > 1]
     rest = [p for _, p in named if p.ndim <= 1]
     out = []
@@ -75,6 +81,10 @@ def optimizers(
                 torch.optim.AdamW(matrices, lr=variant["matrix_lr"], weight_decay=0.0)
             )
     out.append(torch.optim.AdamW(rest, lr=variant["lr"], weight_decay=0.0))
+    if adapter and "adapter_lr" in variant:
+        out.append(
+            torch.optim.AdamW(adapter, lr=variant["adapter_lr"], weight_decay=0.0)
+        )
     schedule = torch.optim.lr_scheduler.LambdaLR
     return [
         (o, schedule(o, lambda i: learning_rate(kind, i, steps, warmup))) for o in out
@@ -102,6 +112,14 @@ def score_offsets(stage: Any) -> Iterator[list[torch.Tensor]]:
         handle.remove()
 
 
+def reordered(order: list[int], seed: int | None) -> list[int]:
+    """The same rows in another order; ``None`` keeps the order."""
+    if seed is None:
+        return list(order)
+    generator = torch.Generator().manual_seed(seed)
+    return [order[i] for i in torch.randperm(len(order), generator=generator)]
+
+
 def judge(
     losses: dict[str, np.ndarray], *, draws: int = 2000
 ) -> dict[str, dict[str, float]]:
@@ -111,6 +129,8 @@ def judge(
         k: {"loss": float(v.mean())} for k, v in losses.items()
     }
     pick = np.random.default_rng(0)
+    for name, values in losses.items():
+        out[name]["over_full"] = float((values - losses["full"]).mean())
     for rate in RATES:
         gain = losses[f"random-{rate}"] - losses[f"gate-{rate}"]
         means = gain[pick.integers(0, len(gain), (draws, len(gain)))].mean(1)
@@ -217,8 +237,10 @@ def main() -> None:
         stage, _ = run.build_stage(
             contract, args.snapshot, link, gated=True, adapter=args.adapter
         )
-        for parameter in stage.model.parameters():
+        adapter = [p for p in stage.model.parameters() if p.requires_grad]
+        for parameter in adapter:
             parameter.requires_grad_(False)
+        start = None
         fresh = copy.deepcopy(stage.gate.state_dict())
         if args.rescore:
             for name, folder in json.loads(args.rescore.read_text()).items():
@@ -230,13 +252,29 @@ def main() -> None:
             size = variant.get("batch", args.batch)
             if size % args.batch or used % size:
                 raise ValueError("a variant's batch must regroup the same rows")
+            rows = reordered(order[:used], variant.get("seed"))
             batches = [
-                [features[i] for i in order[s : s + size]] for s in range(0, used, size)
+                [features[i] for i in rows[s : s + size]] for s in range(0, used, size)
             ]
+            joint = "adapter_lr" in variant
+            if start is not None:
+                with torch.no_grad():
+                    for parameter, value in zip(adapter, start, strict=True):
+                        parameter.copy_(value)
+            elif joint:
+                start = [p.detach().cpu().clone() for p in adapter]
+            for parameter in adapter:
+                parameter.requires_grad_(joint)
+                parameter.grad = None
             steps = len(batches)
             warmup = max(1, args.warmup * args.batch // size)
             stage.gate.load_state_dict(fresh)
-            pipeline = run.pipeline(contract, stage, link)
+            chosen = run.gate_settings(contract)
+            if "match" in variant:
+                chosen["match_weight"] = variant["match"]
+            seeded = copy.deepcopy(contract)
+            seeded["optimization"]["seed"] = variant.get("seed", 0)
+            pipeline = run.pipeline(seeded, stage, link, **chosen)
             stepped = optimizers(stage, variant, steps, warmup)
             started = time.time()
             with (args.output / f"{variant['name']}-{rank}.jsonl").open("x") as log:

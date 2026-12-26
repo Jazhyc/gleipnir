@@ -7,9 +7,11 @@ import torch
 
 from gleipnir.training.token_gate import (
     SCORE_EPS,
+    STATE_FLOOR,
     BlockScorer,
     GatedLayout,
     KeepPolicy,
+    StateMatch,
     bounded,
     cooling,
     gate_channels,
@@ -304,3 +306,42 @@ def test_centred_scores_ignore_a_shared_offset_and_old_gates_still_load():
     loaded.load_state_dict(old)
     assert loaded.mean == 0
     torch.testing.assert_close(loaded.variance, scorer.mean_square)
+
+
+def test_state_match_is_measured_in_the_rows_own_spread():
+    generator = torch.Generator().manual_seed(0)
+    scale = torch.tensor([1.0, 100.0, 0.01, 1.0])
+    rows = torch.randn(4000, 4, generator=generator) * scale + 5
+    match = StateMatch()
+    other = rows.roll(1, 0)
+    assert match.loss(other, match.target(rows)) == 0, "the first update measures"
+    match.advance()
+    assert match.updates == 1 and match.loss(rows, rows) == 0
+    match = StateMatch()
+    even = rows / scale
+    match.target(even)
+    match.advance()
+    assert match.loss(even.roll(1, 0), even) == pytest.approx(
+        2 / (1 + STATE_FLOOR), rel=0.1
+    )
+    before = match.variance.clone()
+    match.target(even * 3)
+    torch.testing.assert_close(match.variance, before)  # constant until advance
+    pruned = even.clone().requires_grad_()
+    full = (even + 1).requires_grad_()
+    match.loss(pruned, match.target(full)).backward()
+    assert full.grad is None and pruned.grad.abs().sum() > 0
+
+
+def test_state_match_gives_large_dimensions_no_extra_weight():
+    rows = torch.randn(4000, 2, generator=torch.Generator().manual_seed(1))
+    rows = rows * torch.tensor([1.0, 5.0])
+    match = StateMatch()
+    match.target(rows)
+    match.advance()
+    parts = []
+    for column in range(2):
+        moved = rows.clone()
+        moved[:, column] += rows[:, column].std()
+        parts.append(match.loss(moved, rows))
+    assert parts[0] == pytest.approx(parts[1].item(), rel=0.2)

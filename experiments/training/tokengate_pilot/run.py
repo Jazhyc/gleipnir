@@ -160,10 +160,16 @@ def build_stage(
     return GatedStage(model, gate, layers), receipt
 
 
-def keep_rates(contract: dict[str, Any]) -> dict[str, float]:
-    """The range each training row's keep rate is drawn from, if a run sets it."""
-    chosen = contract.get("gate", {}).get("keep_rates")
-    return dict(zip(("low_rate", "high_rate"), chosen, strict=True)) if chosen else {}
+def gate_settings(contract: dict[str, Any]) -> dict[str, float]:
+    """What a run sets of the range that training keep rates are drawn from and
+    of the weight for matching pruned to full final states."""
+    chosen = contract.get("gate", {})
+    out = {}
+    if "keep_rates" in chosen:
+        out["low_rate"], out["high_rate"] = chosen["keep_rates"]
+    if "match_weight" in chosen:
+        out["match_weight"] = chosen["match_weight"]
+    return out
 
 
 def attention_context(gated: bool) -> Any:
@@ -266,11 +272,11 @@ def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
     scheduler = get_linear_schedule_with_warmup(
         optimizer, math.ceil(settings["warmup_ratio"] * total), total
     )
-    rates = keep_rates(contract)
-    run = pipeline(contract, stage, link, **rates)
+    chosen = gate_settings(contract) if gated else {}
+    run = pipeline(contract, stage, link, **chosen)
     updates = total if args.updates is None else args.updates
     receipt.update(training=contract["training"], split=contract["split"])
-    receipt["keep_rates"] = rates if gated else None
+    receipt["gate_settings"] = chosen
     receipt.update(gated=gated, gate_learning_rate=args.gate_lr if gated else None)
     receipt.update(updates=updates, torch=torch.__version__, stage=link.rank)
     receipt["gpu"] = torch.cuda.get_device_name()

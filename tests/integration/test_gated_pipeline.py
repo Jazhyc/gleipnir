@@ -13,7 +13,7 @@ pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
 SPLIT = 5
 
 
-def _run(link, *, gated, dtype, in_flight, output, tokens=None):
+def _run(link, *, gated, dtype, in_flight, output, tokens=None, match=0.0):
     """Two updates of a tiny model; ``link`` is None for the whole model."""
     from gleipnir.training.backends.qwen4_token_gate import GatedStage, split_model
     from gleipnir.training.gated_pipeline import (
@@ -48,6 +48,7 @@ def _run(link, *, gated, dtype, in_flight, output, tokens=None):
             max_grad_norm=0.05,
             max_in_flight=in_flight,
             max_in_flight_tokens=tokens,
+            match_weight=match,
         ),
         gated=gated,
         link=link,
@@ -60,7 +61,7 @@ def _run(link, *, gated, dtype, in_flight, output, tokens=None):
     metrics, gradients = [], {}
     for update in range(2):
         metrics.append(pipeline.update(tiny.features(), update, optimizer))
-        if update == 0:
+        if update == (1 if match else 0):  # the first only measures the states
             gradients = {n: p.grad.clone() for n, p in stage.parameters()}
     save_adapter(stage, link, output)
     policies = [None]
@@ -75,6 +76,12 @@ CASES = {
     "gated-four": {"gated": True, "dtype": torch.float32, "in_flight": 4},
     "gated-one": {"gated": True, "dtype": torch.float32, "in_flight": 1},
     "ungated": {"gated": False, "dtype": torch.float32, "in_flight": 2, "tokens": 90},
+    "gated-match": {
+        "gated": True,
+        "dtype": torch.float32,
+        "in_flight": 2,
+        "match": 0.5,
+    },
     "gated-bf16": {"gated": True, "dtype": torch.bfloat16, "in_flight": 2},
 }
 
@@ -141,6 +148,9 @@ def test_split_update_matches_one_process(runs, name):
         for a, b in zip(got, want, strict=True):
             assert a["kept_tokens"] == b["kept_tokens"]
             torch.testing.assert_close(a["logits"], b["logits"], atol=1e-5, rtol=1e-4)
+    if "match" in options:
+        assert metrics[0]["loss_match"] == 0 < metrics[1]["loss_match"]
+        assert min(metrics[1]["pull_task"], metrics[1]["pull_match"]) > 0
     split = parts[0][1] | parts[1][1]
     assert split.keys() == gradients.keys()
     assert not parts[0][1].keys() & parts[1][1].keys()

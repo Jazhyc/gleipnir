@@ -126,16 +126,24 @@ def test_gate_schedules_share_a_warmup_and_differ_after_it():
 def test_runs_change_only_what_their_files_say():
     folder = run.CONFIG.parent
     tuned = run.config(folder / "tuned.json")
-    assert run.keep_rates(tuned) == {} and run.keep_rates(run.config()) == {}
+    assert run.gate_settings(tuned) == {} and run.gate_settings(run.config()) == {}
     repeat = run.config(folder / "repeat_seed1.json")
     narrow = run.config(folder / "keep_10_50.json")
-    assert run.keep_rates(narrow) == {"low_rate": 0.1, "high_rate": 0.5}
+    assert run.gate_settings(narrow) == {"low_rate": 0.1, "high_rate": 0.5}
     changed = {k for k in tuned if tuned[k] != narrow[k]}
     assert changed == {"gate"} and not narrow["gate"]["centred"]
-    assert run.keep_rates(repeat) == {}
+    assert run.gate_settings(repeat) == {}
     assert {k for k in tuned if tuned[k] != repeat[k]} == {
         "gate",
         "optimization",
         "data",
         "reference",
     }
+
+
+def test_gate_tests_reorder_only_the_training_rows():
+    rows = list(range(100, 140))
+    assert gate_tests.reordered(rows, None) == rows
+    first, second = gate_tests.reordered(rows, 1), gate_tests.reordered(rows, 2)
+    assert sorted(first) == sorted(second) == rows and first != second
+    assert first == gate_tests.reordered(rows, 1)

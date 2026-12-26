@@ -298,3 +298,37 @@ def test_in_flight_units_are_capped_by_count_and_tokens(held, tokens, limit, ful
     assert (
         GatedPipeline._full(SimpleNamespace(settings=settings), units, tokens) is full
     )
+
+
+def test_matching_adds_its_weighted_gradient_and_leaves_the_task_losses():
+    from gleipnir.training.token_gate import StateMatch
+
+    grads, metrics = {}, {}
+    moments = None
+    for weight in (0.0, 1e-30, 1.0, 2.0):
+        model = tiny.adapted_model()
+        stage = gated.GatedStage(model, tiny.token_gate(model))
+        pipeline = _pipeline(stage, match_weight=weight)
+        assert (pipeline.match is None) == (weight == 0)
+        with tiny.runtime():
+            if weight:
+                if moments is None:  # measured on these rows, then reused
+                    pipeline.accumulate(tiny.features(), 0)
+                    moments = pipeline.match
+                    for _, parameter in stage.parameters():
+                        parameter.grad = None
+                pipeline.match = StateMatch()
+                pipeline.match.__dict__.update(moments.__dict__, _seen=[], updates=1)
+            metrics[weight] = pipeline.accumulate(tiny.features(), 0)
+        grads[weight] = {n: p.grad.clone() for n, p in stage.parameters()}
+    for name in ("loss_full", "loss_pruned", "loss"):
+        assert metrics[1.0][name] == pytest.approx(metrics[0.0][name], rel=1e-6)
+    assert metrics[1.0]["loss_match"] > 0
+    for name, base in grads[0.0].items():
+        torch.testing.assert_close(grads[1e-30][name], base, atol=1e-7, rtol=1e-4)
+        one, two = grads[1.0][name] - base, grads[2.0][name] - base
+        torch.testing.assert_close(two, 2 * one, atol=2e-6, rtol=1e-3, msg=name)
+    assert (
+        grads[1.0][next(n for n in grads[0.0] if n.endswith("readout"))]
+        - grads[0.0][next(n for n in grads[0.0] if n.endswith("readout"))]
+    ).abs().max() > 0

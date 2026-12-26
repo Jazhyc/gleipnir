@@ -49,6 +49,15 @@ This says nothing about quality, speed or memory: the test model is random.
 - **Minimum kept:** the 512-token floor applies to the first segment. A floor
   on the whole row would change earlier choices as the row grows.
 - **Optimizer:** AdamW for the gate too; the paper uses Muon for its matrices.
+- **Matching the full pass (built and CPU-tested 2026-12-26, not run):** we
+  supervise one token per row, the paper every answer token. `match_weight`
+  adds the distance between a row's pruned and full final states (2,048
+  values at the prediction token), each dimension divided by its variance over
+  training rows: 0 is a perfect match, about 2 another row's state. The full
+  pass is a fixed target. Weight 0 is the training used so far. The log's
+  `pull_task` and `pull_match` are the two losses' gradient norms at that state,
+  for choosing the weight. In `gate_tests.py`, `match`, `seed` and `adapter_lr`
+  set the weight, the row order and keep rates, and whether the adapter trains.
 
 ## Stage 1: the H100 port
 
