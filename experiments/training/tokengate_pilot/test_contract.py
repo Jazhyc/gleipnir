@@ -90,7 +90,7 @@ def test_gate_tests_split_the_gate_and_judge_against_random():
 
     for kind in ("adamw", "muon"):
         variant = {"matrices": kind, "matrix_lr": 1e-3, "lr": 1e-4}
-        stepped = gate_tests.optimizers(Stage(), variant, warmup=4)
+        stepped = gate_tests.optimizers(Stage(), variant, steps=20, warmup=4)
         held = [p for o, _ in stepped for g in o.param_groups for p in g["params"]]
         assert len(held) == 2 and not any(p.numel() == 1 for p in held)
         assert stepped[0][0].param_groups[0]["lr"] == pytest.approx(2.5e-4)
@@ -107,3 +107,17 @@ def test_gate_tests_split_the_gate_and_judge_against_random():
         losses |= {f"gate-{rate}": noise, f"random-{rate}": noise + 0.1}
     result = gate_tests.judge(losses)["gate-0.25"]
     assert result["gain_over_random"] == pytest.approx(0.1) and result["low"] > 0
+
+
+def test_gate_schedules_share_a_warmup_and_differ_after_it():
+    rates = {
+        kind: [gate_tests.learning_rate(kind, i, 100, 10) for i in range(100)]
+        for kind in ("constant", "fade", "hold")
+    }
+    for values in rates.values():
+        assert values[0] == pytest.approx(0.1) and values[9] == 1.0
+        assert all(0 < v <= 1 for v in values)
+    assert rates["constant"][-1] == 1.0
+    assert rates["hold"][:81] == rates["constant"][:81]
+    assert rates["hold"][-1] == pytest.approx(0.05)
+    assert rates["fade"][55] == pytest.approx(0.5)

@@ -9,7 +9,13 @@ fresh gate, sees the same rows, and is judged on training rows its gate never
 saw (the adapter did), by the soft-target loss on pruned inputs against random
 blocks at the same keep rate. ID and OOD rows are not used.
 
-FILE is a JSON list of {"name", "matrices": "adamw"|"muon", "matrix_lr", "lr"}.
+FILE is a JSON list of {"name", "matrices": "adamw"|"muon", "matrix_lr", "lr"},
+with optional "schedule" ("constant" after warmup, "fade" from the warmup's end
+to zero, or "hold", which fades over the last fifth) and "batch" (a multiple of
+--batch: the same rows in the same order, in fewer steps).
+
+--rescore FILE instead compares gates that earlier tests saved: a JSON object of
+names to directories, each scored on --held-out rows, with per-row losses kept.
 """
 
 from __future__ import annotations
@@ -32,9 +38,22 @@ from experiments.training.tokengate_pilot import data, run
 RATES = (0.25, 0.1)
 
 
-def optimizers(stage: Any, variant: dict[str, Any], warmup: int) -> list[Any]:
+def learning_rate(kind: str, step: int, steps: int, warmup: int) -> float:
+    """The share of the full learning rate at a zero-based step."""
+    if step < warmup:
+        return (step + 1) / warmup
+    if kind == "constant":
+        return 1.0
+    start = {"fade": warmup, "hold": steps - steps // 5}[kind]
+    return min(1.0, max(0.0, (steps - step) / (steps - start)))
+
+
+def optimizers(
+    stage: Any, variant: dict[str, Any], steps: int, warmup: int
+) -> list[Any]:
     """The gate's matrices on AdamW or Muon (at AdamW-like step sizes, as the
-    paper's code does), the rest on AdamW; linear warmup, then constant."""
+    paper's code does), the rest on AdamW, all on the variant's schedule."""
+    kind = variant.get("schedule", "constant")
     named = [(n, p) for n, p in stage.parameters() if n.startswith("token_gate.")]
     matrices = [p for _, p in named if p.ndim > 1]
     rest = [p for _, p in named if p.ndim <= 1]
@@ -55,7 +74,9 @@ def optimizers(stage: Any, variant: dict[str, Any], warmup: int) -> list[Any]:
             )
     out.append(torch.optim.AdamW(rest, lr=variant["lr"], weight_decay=0.0))
     schedule = torch.optim.lr_scheduler.LambdaLR
-    return [(o, schedule(o, lambda i: min(1.0, (i + 1) / warmup))) for o in out]
+    return [
+        (o, schedule(o, lambda i: learning_rate(kind, i, steps, warmup))) for o in out
+    ]
 
 
 def judge(
@@ -107,7 +128,9 @@ def evaluate(pipeline: Any, rows: list[dict[str, Any]]) -> dict[str, np.ndarray]
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--variants", type=Path, required=True)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--variants", type=Path)
+    group.add_argument("--rescore", type=Path)
     parser.add_argument("--adapter", type=Path, required=True)
     parser.add_argument("--snapshot", type=Path, required=True)
     parser.add_argument("--overrides", type=Path)
@@ -130,10 +153,6 @@ def main() -> None:
     order = data.epoch_order(len(features), args.batch, seed=1)
     order = [i for batch in order for i in batch]
     used = args.steps * args.batch
-    batches = [
-        [features[i] for i in order[s : s + args.batch]]
-        for s in range(0, used, args.batch)
-    ]
     held_out = [features[i] for i in order[used : used + args.held_out]]
     args.output.mkdir(parents=True, exist_ok=True)
 
@@ -142,6 +161,9 @@ def main() -> None:
         if losses is None:
             return
         result = {"variant": name, "step": step, **judge(losses)}
+        if args.rescore:
+            rows = {k: v.tolist() for k, v in losses.items()}
+            run.write_json(args.output / f"rows-{name}.json", rows)
         with (args.output / "checks.jsonl").open("a") as log:
             log.write(json.dumps(result) + "\n")
         text = " ".join(
@@ -166,10 +188,24 @@ def main() -> None:
         for parameter in stage.model.parameters():
             parameter.requires_grad_(False)
         fresh = copy.deepcopy(stage.gate.state_dict())
-        for variant in json.loads(args.variants.read_text()):
+        if args.rescore:
+            for name, folder in json.loads(args.rescore.read_text()).items():
+                saved = Path(folder) / f"{name}-{rank}.pt"
+                stage.gate.load_state_dict(torch.load(saved, weights_only=True))
+                check(run.pipeline(contract, stage, link), name, args.steps)
+        variants = json.loads(args.variants.read_text()) if args.variants else []
+        for variant in variants:
+            size = variant.get("batch", args.batch)
+            if size % args.batch or used % size:
+                raise ValueError("a variant's batch must regroup the same rows")
+            batches = [
+                [features[i] for i in order[s : s + size]] for s in range(0, used, size)
+            ]
+            steps = len(batches)
+            warmup = max(1, args.warmup * args.batch // size)
             stage.gate.load_state_dict(fresh)
             pipeline = run.pipeline(contract, stage, link)
-            stepped = optimizers(stage, variant, args.warmup)
+            stepped = optimizers(stage, variant, steps, warmup)
             started = time.time()
             with (args.output / f"{variant['name']}-{rank}.jsonl").open("x") as log:
                 for step, rows in enumerate(batches, 1):
@@ -187,13 +223,13 @@ def main() -> None:
                     log.flush()
                     if rank == 0 and step % 20 == 0:
                         print(
-                            f"{variant['name']} {step}/{args.steps} full "
+                            f"{variant['name']} {step}/{steps} full "
                             f"{metrics['loss_full']:.3f} pruned "
                             f"{metrics['loss_pruned']:.3f} {state} "
                             f"{time.time() - started:.0f}s",
                             flush=True,
                         )
-                    if step in (args.steps // 2, args.steps):
+                    if step in (steps // 2, steps):
                         check(pipeline, variant["name"], step)
             torch.save(
                 stage.gate.state_dict(), args.output / f"{variant['name']}-{rank}.pt"
