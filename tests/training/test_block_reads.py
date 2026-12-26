@@ -119,3 +119,77 @@ def test_a_trained_gate_is_refused():
         block_reads.score_by_reads(_pipeline(_stage(True)), tiny.features(), ARMS)
     with pytest.raises(ValueError, match="order"):
         ReadArm("score", 4, 0.5)
+
+
+def _example(tokens=96, seed=0):
+    """Reads that depend on one direction of the states, plus noise."""
+    generator = torch.Generator().manual_seed(seed)
+    layout = GatedLayout((tokens + 1,), ((0, tokens),), segment_tokens=32)
+    hidden = torch.randn(tokens + 1, 16, generator=generator)
+    signal = hidden[:tokens, 3].view(-1, 4).mean(1)
+    return block_reads.ReadExample(layout, hidden, (3 * signal).exp())
+
+
+def test_read_loss_is_lowest_at_the_targets_and_ignores_offsets():
+    example = _example()
+    shares = block_reads.read_targets(example, "share", 0.25)
+    # Three segments of eight blocks.
+    torch.testing.assert_close(shares.view(3, 8).sum(1), torch.ones(3))
+    top = block_reads.read_targets(example, "top", 0.25).view(3, 8)
+    assert (top > 0).sum(1).tolist() == [2, 2, 2] and top.max() == 0.5
+    offsets = torch.tensor([1.0, -4.0, 30.0]).repeat_interleave(8)
+    at = block_reads.read_loss(shares.log(), shares, example.layout)
+    moved = block_reads.read_loss(shares.log() + offsets, shares, example.layout)
+    entropy = -(shares * shares.log()).sum() / 3
+    torch.testing.assert_close(at, entropy)
+    torch.testing.assert_close(moved, at, atol=1e-5, rtol=1e-5)
+    noise = shares.log() + torch.randn(24, generator=torch.Generator().manual_seed(1))
+    assert block_reads.read_loss(noise, shares, example.layout) > at
+
+
+@pytest.mark.parametrize("target", ["share", "top"])
+def test_fit_learns_blocks_it_has_not_seen(target):
+    from gleipnir.training.token_gate import BlockScorer
+
+    torch.manual_seed(0)
+    scorer = BlockScorer(16, 32)
+    scorer.centred = False
+    policy = KeepPolicy(rate=0.25)
+    unseen = [_example(seed=s) for s in range(100, 110)]
+    examples = [_example(seed=s) for s in range(40)]
+    losses = block_reads.fit(scorer, examples, target=target, lr=1e-2, epochs=6)
+    scorer.eval()
+    found = block_reads.captured(lambda e: scorer(e.hidden, e.layout), unseen, policy)
+    best = block_reads.captured(lambda e: e.reads, unseen, policy)
+    chance = block_reads.captured(
+        lambda e: e.reads, unseen, KeepPolicy(rate=0.25, order="random")
+    )
+    assert losses[-1] < losses[0]
+    assert found > chance + 0.6 * (best - chance)
+
+
+def test_predicted_arms_use_the_scorer_only_to_choose():
+    """A scorer that reproduces the reads must reproduce the "all" arm."""
+    from dataclasses import replace as changed
+
+    pipeline, features = _pipeline(_stage()), tiny.features()
+    arm = ReadArm("all", 4, 0.5, min_tokens=0)
+    predicted = changed(arm, order="predicted")
+    with tiny.runtime():
+        examples = block_reads.collect(pipeline, features)
+        assert [e.layout for e in examples] == [
+            p.layout for p in pipeline._packs(features, 0)
+        ]
+        known = {e.layout: e for e in examples}
+
+        def scorer(hidden, layout):
+            torch.testing.assert_close(hidden, known[layout].hidden)
+            return known[layout].reads
+
+        scored = block_reads.score_by_reads(
+            pipeline, features, [arm, predicted], scorer=scorer
+        )
+        with pytest.raises(ValueError, match="scorer"):
+            block_reads.score_by_reads(pipeline, features, [predicted])
+    for a, b in zip(scored[arm.name], scored[predicted.name], strict=True):
+        assert torch.equal(a["logits"], b["logits"])

@@ -89,7 +89,7 @@ CASES = {
 def _reads(link):
     """Pruning by reads with a fresh gate, split or whole."""
     from gleipnir.training.backends.qwen4_token_gate import GatedStage, split_model
-    from gleipnir.training.block_reads import score_by_reads
+    from gleipnir.training.block_reads import collect, score_by_reads
     from gleipnir.training.gated_pipeline import GatedPipeline, GateTraining
 
     model = tiny.adapted_model()
@@ -108,7 +108,9 @@ def _reads(link):
         link=link,
         stream_dtype=torch.float32,
     )
-    return score_by_reads(pipeline, tiny.features(), tiny.READ_ARMS)
+    examples = collect(pipeline, tiny.features())
+    reads = examples and [(e.hidden, e.reads) for e in examples]
+    return score_by_reads(pipeline, tiny.features(), tiny.READ_ARMS), reads
 
 
 def worker(rank, root):
@@ -205,10 +207,14 @@ def test_split_update_matches_one_process(runs, name):
 @pytest.mark.integration
 def test_split_pruning_by_reads_matches_one_process(runs):
     root, whole = runs
-    assert torch.load(root / "reads-0.pt") is None
-    split = torch.load(root / "reads-1.pt")
-    assert split.keys() == whole["reads"].keys()
-    for name, want in whole["reads"].items():
+    nothing, reads = torch.load(root / "reads-0.pt")
+    split, no_reads = torch.load(root / "reads-1.pt")
+    assert nothing is None and no_reads is None
+    scored, expected = whole["reads"]
+    for got, want in zip(reads, expected, strict=True):
+        torch.testing.assert_close(got, want, atol=1e-5, rtol=1e-4)
+    assert split.keys() == scored.keys()
+    for name, want in scored.items():
         for a, b in zip(split[name], want, strict=True):
             assert a["kept_tokens"] == b["kept_tokens"]
             torch.testing.assert_close(a["logits"], b["logits"], atol=1e-5, rtol=1e-4)

@@ -10,6 +10,7 @@ from experiments.training.tokengate_pilot import (
     compare,
     data,
     gate_tests,
+    predict_check,
     read_check,
     run,
 )
@@ -237,3 +238,61 @@ def test_read_check_uses_the_projects_pauroc():
     halves = [np.arange(100), np.arange(100, 200)]
     want = np.mean([normalized_partial_auroc(labels[h], scores[h]) for h in halves])
     assert read_check.pauroc(labels, scores, halves) == pytest.approx(want)
+
+
+def _examples(count):
+    from gleipnir.training.block_reads import ReadExample
+    from gleipnir.training.token_gate import GatedLayout
+
+    out = []
+    for seed in range(count):
+        generator = torch.Generator().manual_seed(seed)
+        layout = GatedLayout((4097,), ((0, 4096),))
+        hidden = torch.randn(4097, 8, generator=generator)
+        signal = hidden[:4096, 2].view(-1, 4).mean(1)
+        # Later blocks of a segment are read more, whatever they say.
+        place = 3 * torch.arange(512).repeat(2) / 512
+        out.append(ReadExample(layout, hidden, (4 * signal + place).exp()))
+    return out
+
+
+def test_predict_check_keeps_the_best_setting_and_beats_position(monkeypatch):
+    from gleipnir.training.token_gate import BlockScorer
+
+    monkeypatch.setattr(predict_check, "RATES", (1e-6, 1e-2))
+    torch.manual_seed(0)
+    scorer = BlockScorer(8, 16).requires_grad_(False)
+    examples = _examples(28)
+    best, report = predict_check.predictors(
+        scorer, examples[:24], examples[24:], epochs=4
+    )
+    captured = {k: v["captured"] for k, v in report["settings"].items()}
+    assert len(captured) == 4 and report["chosen"].endswith("lr0.01")
+    assert max(captured.values()) == captured[report["chosen"]]
+    assert report["random"] < report["position"] < captured[report["chosen"]]
+    assert captured[report["chosen"]] < report["best_possible"]
+    assert best.readout.any() and not scorer.readout.any(), "the gate stays fresh"
+
+
+def test_predict_check_judges_the_recovered_lead():
+    rng = np.random.default_rng(0)
+    labels = np.tile([0, 1], 200)
+    noise = rng.normal(size=400)
+    gains = {"full": 4.0}
+    for rate in read_check.RATES:
+        gains |= {f"all-b4-r{rate}": 3.0, f"random-b4-r{rate}": 1.0}
+        gains[f"predicted-b4-r{rate}"] = 2.5
+    result = {
+        "labels": labels.tolist(),
+        "sources": ["a"] * 200 + ["b"] * 200,
+        "prompt_tokens": [100] * 400,
+        "policies": {
+            k: {"margins": (g * labels + noise).tolist(), "kept_tokens": [25] * 400}
+            for k, g in gains.items()
+        },
+    }
+    judged = predict_check.judge(result)
+    assert judged["predictable"] and 0.5 < judged["recovered"]["r0.25"] < 1
+    result["policies"]["predicted-b4-r0.25"] = result["policies"]["random-b4-r0.25"]
+    assert not predict_check.judge(result)["predictable"]
+    assert {a.name for a in predict_check.arms()} == set(gains) - {"full"}

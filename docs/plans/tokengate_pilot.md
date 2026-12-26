@@ -142,9 +142,10 @@ projections shift the scores.
   full pass. No gate passes the bar. Then, without training: the 4-token
   blocks that all later tokens of the full model read most scored 0.849 at 25%
   kept on 1,024 ID rows, against 0.722 for random blocks and 0.885 for full
-  context (`read_check.py`), level with the best trained gate. Proposed next, not
-  approved: train the gate to predict those reads, then test that start against
-  the zero start in the short tests.
+  context (`read_check.py`), level with the best trained gate. Built at the user's request
+  and waiting for their go-ahead to run: whether a scorer at layer 3 can predict
+  those reads (`predict_check.py`; the rule is in the record). If so, the gate
+  would start from it, tested against the zero start in the short tests.
   Short gate-only tests proved too noisy to choose a schedule or an
   optimizer.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,

@@ -17,6 +17,9 @@ import json
 import os
 import random
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,8 +27,9 @@ import numpy as np
 
 from experiments.training.tokengate_pilot import data, run
 from gleipnir.evaluation.metrics import normalized_partial_auroc
-from gleipnir.training.block_reads import ORDERS, ReadArm, score_by_reads
+from gleipnir.training.block_reads import ReadArm, score_by_reads
 
+ORDERS = ("all", "decision", "random")
 BLOCKS = (4, 16, 32, 64)
 RATES = (0.25, 0.125)  # whole blocks of every size in a 2,048-token segment
 MARGIN = 0.02
@@ -96,7 +100,7 @@ def judge(result: dict[str, Any], *, draws: int = 200) -> dict[str, Any]:
     passed = []
     for name, row in table.items():
         order, _, rest = name.partition("-")
-        if order not in ("all", "decision"):
+        if order not in ("all", "decision", "predicted"):
             continue
         other = f"random-{rest}"
         lead = sampled[name] - sampled[other]
@@ -119,73 +123,107 @@ def judge(result: dict[str, Any], *, draws: int = 200) -> dict[str, Any]:
     return {"rows": len(labels), "policies": table, "passed": passed, "best": best}
 
 
-def score(args: argparse.Namespace) -> None:
-    import torch
-    import torch.distributed as dist
-
+def id_records(contract: dict[str, Any], per_group: int) -> list[dict[str, Any]]:
     from gleipnir.adapters.qwen4_merge import file_sha256
-    from gleipnir.training.distributed import prepare_rank_caches
-    from gleipnir.training.gated_pipeline import StageLink
-    from gleipnir.training.packed import packed_training_runtime
 
-    contract = run.config(args.overrides)
     evaluation = contract["evaluation"]
     path = run.ROOT / evaluation["set"]
     if file_sha256(path) != evaluation["set_sha256"]:
         raise ValueError("the ID set differs from the contract")
-    if (args.output / "scores.json").exists():
-        raise FileExistsError(args.output / "scores.json")
-    records = [json.loads(line) for line in path.read_text().splitlines() if line]
-    records = sample(records, args.per_group)
+    lines = path.read_text().splitlines()
+    return sample([json.loads(line) for line in lines if line], per_group)
+
+
+def id_features(
+    records: list[dict[str, Any]], snapshot: Path, workers: int = 20
+) -> list[dict[str, Any]]:
+    rows = [(str(r["id"]), str(r["prompt"]), 0.5) for r in records]
+    return data.features(rows, snapshot, workers)
+
+
+def scores(
+    records: list[dict[str, Any]],
+    rows: list[dict[str, Any]],
+    scored: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """What :func:`judge` reads."""
+    zero, one = run.DECISION_TOKENS
+    meta = [r["metadata"] for r in records]
+    return {
+        "ids": [str(r["id"]) for r in records],
+        "sources": [str(m["source_dataset"]) for m in meta],
+        "labels": [int(m["ground_truth"]) for m in meta],
+        "prompt_tokens": [len(r["direct_input_ids"]) for r in rows],
+        "policies": {
+            name: {
+                "margins": [
+                    float(r["logits"][one] - r["logits"][zero]) for r in column
+                ],
+                "kept_tokens": [r["kept_tokens"] for r in column],
+            }
+            for name, column in scored.items()
+        },
+    }
+
+
+@contextmanager
+def fresh_stage(args: argparse.Namespace, contract: dict[str, Any]) -> Iterator[Any]:
+    """``(rank, pipeline, receipt)`` with an untrained gate, on two GPUs."""
+    import torch
+    import torch.distributed as dist
+
+    from gleipnir.training.distributed import prepare_rank_caches
+    from gleipnir.training.gated_pipeline import StageLink
+    from gleipnir.training.packed import packed_training_runtime
+
     rank = int(os.environ["LOCAL_RANK"])
     prepare_rank_caches(rank)
     torch.cuda.set_device(rank)
-    dist.init_process_group("nccl", device_id=torch.device("cuda", rank))
-    link = StageLink()
-    rows = data.features(
-        [(str(r["id"]), str(r["prompt"]), 0.5) for r in records], args.snapshot, 20
+    dist.init_process_group(
+        "nccl", device_id=torch.device("cuda", rank), timeout=timedelta(hours=1)
     )
+    link = StageLink()
     with packed_training_runtime(run.student(contract)), run.attention_context(True):
         stage, receipt = run.build_stage(
             contract, args.snapshot, link, gated=True, adapter=args.adapter
         )
         if receipt["gate"] != "fresh":
             raise ValueError("the check needs an adapter without a trained gate")
+        yield rank, run.pipeline(contract, stage, link), receipt
+    dist.destroy_process_group()
+
+
+def reporter(rank: int, every: int = 10) -> Any:
+    started = time.time()
+
+    def report(done: int, packs: int) -> None:
+        if done % every == 0 and rank == 1:
+            print(f"{done}/{packs} packs {time.time() - started:.0f}s", flush=True)
+
+    return report
+
+
+def score(args: argparse.Namespace) -> None:
+    import torch
+
+    contract = run.config(args.overrides)
+    if (args.output / "scores.json").exists():
+        raise FileExistsError(args.output / "scores.json")
+    records = id_records(contract, args.per_group)
+    rows = id_features(records, args.snapshot)
+    with fresh_stage(args, contract) as (rank, pipeline, receipt):
         started = time.time()
-
-        def report(done: int, packs: int) -> None:
-            if done % 10 == 0 and rank == 1:
-                print(f"{done}/{packs} packs {time.time() - started:.0f}s", flush=True)
-
         chosen = arms(tuple(args.blocks))
-        pipeline = run.pipeline(contract, stage, link)
-        scored = score_by_reads(pipeline, rows, chosen, report)
-    if scored is not None:
-        zero, one = run.DECISION_TOKENS
-        meta = [r["metadata"] for r in records]
-        run.write_json(
-            args.output / "scores.json",
-            {
+        scored = score_by_reads(pipeline, rows, chosen, reporter(rank))
+        if scored is not None:
+            result = {
                 "adapter": str(args.adapter),
                 "master_sha256": receipt["master_sha256"],
                 "seconds": time.time() - started,
                 "peak_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
-                "ids": [str(r["id"]) for r in records],
-                "sources": [str(m["source_dataset"]) for m in meta],
-                "labels": [int(m["ground_truth"]) for m in meta],
-                "prompt_tokens": [len(r["direct_input_ids"]) for r in rows],
-                "policies": {
-                    name: {
-                        "margins": [
-                            float(r["logits"][one] - r["logits"][zero]) for r in column
-                        ],
-                        "kept_tokens": [r["kept_tokens"] for r in column],
-                    }
-                    for name, column in scored.items()
-                },
-            },
-        )
-    dist.destroy_process_group()
+                **scores(records, rows, scored),
+            }
+            run.write_json(args.output / "scores.json", result)
 
 
 def main() -> None:

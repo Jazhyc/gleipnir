@@ -395,3 +395,37 @@ About 17% kept (12.5% nominal):
 - **Host.** The instance's NVLink fabric never came up (CUDA error 802), so NVLink
   was switched off and the stages exchanged tensors through host memory. Full
   context reproduced the saved scores on the small test (correlation 0.999).
+
+## Next: can layer 3 predict those reads? (built 2026-12-27, not run)
+
+The user's choice before starting the gate from the reads. `predict_check.py`
+keeps the model frozen and trains only copies of the gate's scorer.
+
+- **Data:** layer 3's states and every 4-token block's reads by all later tokens,
+  from the ungated epoch's adapter on 768 training rows, with 128 other training
+  rows to choose the setting.
+- **Training:** three epochs, one pack a step. The loss is the cross-entropy
+  between a segment's targets and the softmax of its scores. Six settings: the
+  target is each block's `share` of its segment's reads or the `top` 25% of
+  blocks, at learning rates 3e-4, 1e-3 and 3e-3. The one whose 25% kept blocks
+  capture the most reads on the 128 rows is used.
+- **References on those rows:** the real reads (the best possible), random blocks,
+  and each block's place in its segment alone, which needs no text.
+- **Quality:** the block check's 1,024 ID rows at 25% and 12.5% kept, by
+  predicted reads, real reads and random blocks. ID rows choose nothing.
+- **Rule:** the reads are predictable enough to start the gate if, at 25% kept, the
+  predicted blocks recover at least half of the real reads' lead over random
+  blocks in ID macro pAUROC@20 and the lead's interval excludes zero. If not, this
+  start is dropped or needs a stronger scorer or a later layer.
+- **Limit:** a pass shows that layer 3 holds the information, not that joint
+  training keeps it.
+
+```bash
+torchrun --standalone --nproc_per_node=2 -m \
+  experiments.training.tokengate_pilot.predict_check run \
+  --output results/tokengate_pilot/predict-check --snapshot "$SNAPSHOT" \
+  --adapter results/tokengate_pilot/ungated-epoch/adapter \
+  --overrides experiments/training/tokengate_pilot/tuned.json
+python -m experiments.training.tokengate_pilot.predict_check judge \
+  --output results/tokengate_pilot/predict-check
+```
