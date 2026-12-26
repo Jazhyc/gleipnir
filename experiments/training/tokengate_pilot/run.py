@@ -160,6 +160,12 @@ def build_stage(
     return GatedStage(model, gate, layers), receipt
 
 
+def keep_rates(contract: dict[str, Any]) -> dict[str, float]:
+    """The range each training row's keep rate is drawn from, if a run sets it."""
+    chosen = contract.get("gate", {}).get("keep_rates")
+    return dict(zip(("low_rate", "high_rate"), chosen, strict=True)) if chosen else {}
+
+
 def attention_context(gated: bool) -> Any:
     """Route gated layers to the GPU kernel with the bias built in."""
     if not gated:
@@ -260,9 +266,11 @@ def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
     scheduler = get_linear_schedule_with_warmup(
         optimizer, math.ceil(settings["warmup_ratio"] * total), total
     )
-    run = pipeline(contract, stage, link)
+    rates = keep_rates(contract)
+    run = pipeline(contract, stage, link, **rates)
     updates = total if args.updates is None else args.updates
     receipt.update(training=contract["training"], split=contract["split"])
+    receipt["keep_rates"] = rates if gated else None
     receipt.update(gated=gated, gate_learning_rate=args.gate_lr if gated else None)
     receipt.update(updates=updates, torch=torch.__version__, stage=link.rank)
     receipt["gpu"] = torch.cuda.get_device_name()

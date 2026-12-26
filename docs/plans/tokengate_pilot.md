@@ -139,6 +139,10 @@ projections shift the scores.
   `repeat_seed1.json`), scored on ID with the same sweep and random blocks at
   50%. Its gap to 0.8727 at 25% kept is the first measure of run-to-run
   variation; a gap near 0.08 would mean the centred run's loss may be chance.
+  Queued behind it (user, 2026-12-26): `gated-keep10`, `gated-scaled` with
+  training keep rates of 10-50% instead of 1-50% (`keep_10_50.json`, seed 0,
+  same rows), since 59% of the draws kept under 10%. Judged by the stage 2 bar
+  and against 0.8727 at 25% kept; scores below 10% kept are reported only.
   Short gate-only tests proved too noisy to choose a schedule or an
   optimizer.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,
