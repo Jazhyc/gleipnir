@@ -143,10 +143,14 @@ projections shift the scores.
   training keep rates of 10-50% instead of 1-50% (`keep_10_50.json`, seed 0,
   same rows), since 59% of the draws kept under 10%. Judged by the stage 2 bar
   and against 0.8727 at 25% kept; scores below 10% kept are reported only.
-  Next, not approved: short tests of matching each pruned pass to its full pass
+  Then (user, 2026-12-26): six short tests of matching each pruned pass to its
+  full pass
   ([record](../../experiments/training/tokengate_pilot/README.md#choices-that-differ-from-the-paper)),
-  several seeds with and without it, judged by the pruned loss minus the full
-  loss and by its spread over seeds.
+  three seeds with and without it (`match_tests.py`): 960 rows, 240 steps, gate
+  and adapter trained together, uncentred, keep rates 10-50%. The weight gives
+  both losses the same median pull in a 40-step calibration. Judged on 576 other
+  training rows by the pruned loss minus the full loss at 25% and 10% kept, and
+  by its spread over seeds; full loss and random blocks are reported beside it.
   Short gate-only tests proved too noisy to choose a schedule or an
   optimizer.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,

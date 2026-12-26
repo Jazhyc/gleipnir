@@ -112,6 +112,18 @@ def score_offsets(stage: Any) -> Iterator[list[torch.Tensor]]:
         handle.remove()
 
 
+def balanced_weight(log: Path, skip: int = 10) -> float:
+    """The match weight that gives both losses the same median pull on a row's
+    final state, to one significant digit, from a calibration run's log."""
+    rows = [json.loads(line) for line in log.read_text().splitlines()][skip:]
+    ratio = np.median([r["pull_task"] for r in rows]) / np.median(
+        [r["pull_match"] for r in rows]
+    )
+    if not 1e-4 <= ratio <= 1e4:
+        raise ValueError(f"implausible balance between the losses: {ratio}")
+    return float(f"{ratio:.0e}")
+
+
 def reordered(order: list[int], seed: int | None) -> list[int]:
     """The same rows in another order; ``None`` keeps the order."""
     if seed is None:
@@ -181,6 +193,7 @@ def main() -> None:
     parser.add_argument("--batch", type=int, default=4)
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--held-out", type=int, default=192)
+    parser.add_argument("--final-only", action="store_true", help="no halfway check")
     args = parser.parse_args()
     from gleipnir.training.distributed import prepare_rank_caches
     from gleipnir.training.gated_pipeline import StageLink
@@ -213,7 +226,7 @@ def main() -> None:
         if losses is None:
             return
         result = {"variant": name, "step": step, **judge(losses)}
-        if args.rescore:
+        if args.rescore or step == args.steps:
             rows = {k: v.tolist() for k, v in losses.items()}
             run.write_json(args.output / f"rows-{name}.json", rows)
         with (args.output / "checks.jsonl").open("a") as log:
@@ -299,7 +312,7 @@ def main() -> None:
                             f"{time.time() - started:.0f}s",
                             flush=True,
                         )
-                    if step in (steps // 2, steps):
+                    if step == steps or (step == steps // 2 and not args.final_only):
                         check(pipeline, variant["name"], step)
             torch.save(
                 stage.gate.state_dict(), args.output / f"{variant['name']}-{rank}.pt"

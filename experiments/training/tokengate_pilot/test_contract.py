@@ -147,3 +147,22 @@ def test_gate_tests_reorder_only_the_training_rows():
     first, second = gate_tests.reordered(rows, 1), gate_tests.reordered(rows, 2)
     assert sorted(first) == sorted(second) == rows and first != second
     assert first == gate_tests.reordered(rows, 1)
+
+
+def test_match_tests_pair_each_seed_and_balance_the_losses(tmp_path):
+    from experiments.training.tokengate_pilot import match_tests
+
+    log = tmp_path / "calibration-1.jsonl"
+    rows = [{"pull_task": 9.0, "pull_match": 0.0}] * 10
+    rows += [{"pull_task": 0.3 * k, "pull_match": 2.0 * k} for k in (1, 2, 3)]
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    weight = gate_tests.balanced_weight(log)
+    assert weight == pytest.approx(0.1) or weight == pytest.approx(0.2)
+    found = match_tests.variants(weight)
+    assert len(found) == 6 and len({v["name"] for v in found}) == 6
+    for plain, match in zip(found[::2], found[1::2], strict=True):
+        assert "match" not in plain and match["match"] == weight
+        ignored = {"name", "match"}
+        assert {k: v for k, v in plain.items() if k not in ignored} == {
+            k: v for k, v in match.items() if k not in ignored
+        }
