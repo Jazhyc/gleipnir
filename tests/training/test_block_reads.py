@@ -1,0 +1,121 @@
+"""Reads recorded through the attention backward, and pruning by them."""
+
+from dataclasses import replace
+
+import pytest
+import torch
+
+from tests.helpers import token_gate as tiny
+
+pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+
+from gleipnir.training import block_reads  # noqa: E402
+from gleipnir.training.backends import qwen4_token_gate as gated  # noqa: E402
+from gleipnir.training.block_reads import ReadArm  # noqa: E402
+from gleipnir.training.gated_pipeline import (  # noqa: E402
+    GatedPipeline,
+    GateTraining,
+)
+from gleipnir.training.token_gate import GatedLayout, KeepPolicy  # noqa: E402
+
+ARMS = tiny.READ_ARMS
+
+
+def _stage(random=False):
+    model = tiny.adapted_model()
+    return gated.GatedStage(model, tiny.token_gate(model, random=random))
+
+
+def _pipeline(stage):
+    settings = GateTraining(max_packed_tokens=130, min_tokens=0, segment_tokens=16)
+    return GatedPipeline(
+        stage, tiny.loss, settings, gated=True, stream_dtype=torch.float32
+    )
+
+
+def test_reads_are_the_attention_weights():
+    """Against weights computed directly from the kernel's own inputs."""
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    heads, key_heads, tokens, width = 4, 2, 12, 8
+    torch.manual_seed(0)
+    query = torch.randn(1, heads, tokens, width)
+    key, value = torch.randn(2, 1, key_heads, tokens, width)
+    allowed = torch.rand(tokens, tokens).tril() > 0.3
+    allowed |= torch.eye(tokens, dtype=torch.bool)
+
+    class Attention(torch.nn.Module):
+        num_key_value_groups = heads // key_heads
+        is_causal = False
+
+    decisions = torch.tensor([4, 11])
+    with torch.no_grad(), block_reads.recorded_reads(decisions) as seen:
+        output, _ = ALL_ATTENTION_FUNCTIONS["sdpa"](
+            Attention(), query, key, value, allowed[None, None], scaling=0.3
+        )
+    logits = query @ key.repeat_interleave(2, 1).mT * 0.3
+    weights = logits.masked_fill(~allowed, -torch.inf).softmax(-1)[0].mean(0)
+    assert not output.requires_grad
+    assert output.shape == (1, tokens, heads, width)
+    want = torch.stack((weights.sum(0), weights[decisions].sum(0)))
+    torch.testing.assert_close(seen[0], want)
+
+
+def test_ranking_sums_blocks_and_breaks_the_decision_tokens_ties():
+    layout = GatedLayout((13,), ((0, 12),), segment_tokens=12)
+    reads = torch.zeros(2, 13)
+    reads[0, :12] = torch.arange(12.0)
+    reads[1, 2] = 0.5
+    every = block_reads.block_ranking(reads, layout, "all")
+    assert every.tolist() == [6, 22, 38]
+    decision = block_reads.block_ranking(reads, layout, "decision")
+    assert decision.argsort(descending=True).tolist() == [0, 2, 1]
+
+
+def test_arms_match_separate_pruned_passes():
+    stage = _stage()
+    features = tiny.features()
+    with tiny.runtime():
+        scored = block_reads.score_by_reads(_pipeline(stage), features, ARMS)
+        full = _pipeline(stage).score(features, [None])[0]
+        # Four-token random blocks are the pipeline's own baseline.
+        random = _pipeline(stage).score(
+            features, [KeepPolicy(rate=0.5, order="random")]
+        )
+    assert list(scored) == ["full", *(a.name for a in ARMS)]
+    for got, want in ((scored["full"], full), (scored["random-b4-r0.5"], random[0])):
+        for a, b in zip(got, want, strict=True):
+            assert a["kept_tokens"] == b["kept_tokens"]
+            torch.testing.assert_close(a["logits"], b["logits"], atol=1e-6, rtol=1e-5)
+    row = {name: rows[3] for name, rows in scored.items()}
+    # Row 3 prunes tokens 10-82 in segments of 16: blocks 12-80 of four tokens
+    # (4 of 16 tokens kept at least per segment), 16-80 of eight.
+    layout = GatedLayout((90,), ((10, 82),), segment_tokens=16)
+    for arm in ARMS:
+        sized = replace(layout, block_tokens=arm.block_tokens)
+        assert row[arm.name]["kept_tokens"] == sized.kept_lengths([arm.policy])[0] < 90
+    logits = [row[a.name]["logits"] for a in ARMS if a.block_tokens == 4]
+    assert all((a - logits[-1]).abs().max() > 1e-4 for a in logits[:-1])
+
+
+def test_kept_blocks_are_the_ones_read_most(monkeypatch):
+    kept = []
+    original = block_reads.pruned_branch
+
+    def record(layout, ranking, policies):
+        kept.append((ranking, layout.select_blocks(ranking, policies)))
+        return original(layout, ranking, policies)
+
+    monkeypatch.setattr(block_reads, "pruned_branch", record)
+    with tiny.runtime():
+        block_reads.score_by_reads(_pipeline(_stage()), tiny.features(), ARMS[:1])
+    for ranking, keep in kept:
+        assert ranking.min() >= 0 and ranking.max() > 0
+        assert ranking[keep].mean() > ranking[~keep].mean()
+
+
+def test_a_trained_gate_is_refused():
+    with tiny.runtime(), pytest.raises(ValueError, match="trained"):
+        block_reads.score_by_reads(_pipeline(_stage(True)), tiny.features(), ARMS)
+    with pytest.raises(ValueError, match="order"):
+        ReadArm("score", 4, 0.5)

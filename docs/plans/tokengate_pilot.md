@@ -139,9 +139,10 @@ projections shift the scores.
   repeat scored 0.7954 at 25% kept, so seeds differ by about as much as the
   variants do; training keep rates of 10-50% scored 0.8204, between the two
   seeds; and six short tests found no gain from matching each pruned pass to its
-  full pass. No gate passes the bar. Proposed next, not approved: check whether
-  the blocks the full model's later attention layers read most beat random
-  blocks, and if so start the gate from them.
+  full pass. No gate passes the bar. Next, built at the user's request and
+  waiting for their go-ahead to run: whether the blocks the full model reads
+  most beat random blocks, at four block sizes (`read_check.py`; the rule is in
+  the record). If so, the gate would start from them.
   Short gate-only tests proved too noisy to choose a schedule or an
   optimizer.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,

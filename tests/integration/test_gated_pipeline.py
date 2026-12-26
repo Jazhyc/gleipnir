@@ -86,6 +86,31 @@ CASES = {
 }
 
 
+def _reads(link):
+    """Pruning by reads with a fresh gate, split or whole."""
+    from gleipnir.training.backends.qwen4_token_gate import GatedStage, split_model
+    from gleipnir.training.block_reads import score_by_reads
+    from gleipnir.training.gated_pipeline import GatedPipeline, GateTraining
+
+    model = tiny.adapted_model()
+    gate = tiny.token_gate(model, random=False)
+    layers = range(8)
+    if link is not None:
+        # The model's only gated attention layer is on the second stage.
+        layers = range(SPLIT) if link.rank == 0 else range(SPLIT, 8)
+        split_model(model, layers)
+        gate.keep_layers(layers)
+    pipeline = GatedPipeline(
+        GatedStage(model, gate, layers),
+        tiny.loss,
+        GateTraining(max_packed_tokens=95, min_tokens=0, segment_tokens=16),
+        gated=True,
+        link=link,
+        stream_dtype=torch.float32,
+    )
+    return score_by_reads(pipeline, tiny.features(), tiny.READ_ARMS)
+
+
 def worker(rank, root):
     from datetime import timedelta
     from pathlib import Path
@@ -106,6 +131,7 @@ def worker(rank, root):
             for name, options in CASES.items():
                 result = _run(link, output=Path(root) / name, **options)
                 torch.save(result, Path(root) / f"{name}-{rank}.pt")
+            torch.save(_reads(link), Path(root) / f"reads-{rank}.pt")
     finally:
         torch.distributed.destroy_process_group()
 
@@ -123,6 +149,7 @@ def runs(tmp_path_factory):
                 name: _run(None, output=root / f"{name}-whole", **options)
                 for name, options in CASES.items()
             }
+            whole["reads"] = _reads(None)
     finally:
         torch.set_num_threads(threads)
         while not split.join():
@@ -173,3 +200,15 @@ def test_split_update_matches_one_process(runs, name):
         config["target_modules"].sort()  # PEFT writes a set, in any order
         configs.append(config)
     assert configs[0] == configs[1]
+
+
+@pytest.mark.integration
+def test_split_pruning_by_reads_matches_one_process(runs):
+    root, whole = runs
+    assert torch.load(root / "reads-0.pt") is None
+    split = torch.load(root / "reads-1.pt")
+    assert split.keys() == whole["reads"].keys()
+    for name, want in whole["reads"].items():
+        for a, b in zip(split[name], want, strict=True):
+            assert a["kept_tokens"] == b["kept_tokens"]
+            torch.testing.assert_close(a["logits"], b["logits"], atol=1e-5, rtol=1e-4)

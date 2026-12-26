@@ -6,7 +6,13 @@ import numpy as np
 import pytest
 import torch
 
-from experiments.training.tokengate_pilot import compare, data, gate_tests, run
+from experiments.training.tokengate_pilot import (
+    compare,
+    data,
+    gate_tests,
+    read_check,
+    run,
+)
 
 
 def test_the_contract_fits_the_trainers_validators():
@@ -166,3 +172,57 @@ def test_match_tests_pair_each_seed_and_balance_the_losses(tmp_path):
         assert {k: v for k, v in plain.items() if k not in ignored} == {
             k: v for k, v in match.items() if k not in ignored
         }
+
+
+def test_read_check_arms_and_sample():
+    arms = read_check.arms()
+    assert len(arms) == 24 == len({a.name for a in arms})
+    for arm in arms:  # a full segment keeps exactly its share at every size
+        blocks = 2048 // arm.block_tokens
+        assert (blocks * arm.rate).is_integer()
+    records = [
+        {
+            "id": i,
+            "metadata": {"source_dataset": "ab"[i % 2], "ground_truth": i % 3 % 2},
+        }
+        for i in range(120)
+    ]
+    chosen = read_check.sample(records, 10)
+    assert chosen == read_check.sample(records, 10)
+    ids = [r["id"] for r in chosen]
+    assert ids == sorted(ids) and len(set(ids)) == 40
+    with pytest.raises(ValueError, match="only"):
+        read_check.sample(records, 50)
+
+
+def test_read_check_passes_only_a_clear_lead_over_every_random_arm():
+    rng = np.random.default_rng(0)
+    labels = np.tile([0, 1], 200)
+    noise = rng.normal(size=400)
+    result = {
+        "labels": labels.tolist(),
+        "sources": ["a"] * 200 + ["b"] * 200,
+        "prompt_tokens": [100] * 400,
+        "policies": {
+            name: {
+                "margins": (gain * labels + noise).tolist(),
+                "kept_tokens": [25] * 400,
+            }
+            for name, gain in {
+                "full": 4.0,
+                "all-b4-r0.25": 2.0,
+                "decision-b4-r0.25": 1.0,
+                "random-b4-r0.25": 1.0,
+                "all-b4-r0.125": 3.0,
+                "random-b4-r0.125": 1.0,
+            }.items()
+        },
+    }
+    judged = read_check.judge(result, draws=50)
+    assert judged["passed"] == ["all-b4-r0.25"] and judged["best"] == "all-b4-r0.25"
+    row = judged["policies"]["all-b4-r0.25"]
+    assert row["kept"] == 0.25 and 0 < row["low"] < row["over_random"] < row["high"]
+    assert judged["policies"]["decision-b4-r0.25"]["over_random"] == 0
+    # Random blocks of another size that do as well take the lead away.
+    result["policies"]["random-b16-r0.25"] = result["policies"]["all-b4-r0.25"]
+    assert read_check.judge(result, draws=50)["passed"] == []

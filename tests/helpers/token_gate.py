@@ -5,9 +5,16 @@ from contextlib import contextmanager
 import torch
 import torch.nn.functional as F
 
+from gleipnir.training.block_reads import ReadArm
+
 LAYER = 3
 LENGTHS = (70, 9, 41, 90)
 SPANS = ((6, 61), (4, 4), (5, 33), (10, 82))
+READ_ARMS = tuple(
+    ReadArm(order, size, 0.5, min_tokens=0)
+    for size in (4, 8)
+    for order in ("all", "decision", "random")
+)
 
 
 def adapted_model():

@@ -314,3 +314,38 @@ zero. The finished readouts of the four gated epochs have cosine similarity
 by 6%. The direction the gate takes is set in training, not by its start; whether
 the gates still choose similar blocks was not compared.
 
+## Next: which blocks does the full model read? (built 2026-12-26, not run)
+
+The user suspects the zero readout gives the gate no useful starting point.
+Before starting it from the blocks the full model reads, `read_check.py` asks
+whether those beat random blocks. Nothing is trained.
+
+- **Reads:** the attention weight a block receives in the full pass, averaged
+  over heads and the attention layers above layer 3, either from **all** later
+  tokens or from the **decision** token alone (ties go to the reads of all).
+  They come from the kernels' own backward
+  ([`block_reads.py`](../../../src/gleipnir/training/block_reads.py)). The
+  model's Gated DeltaNet layers also move information; reads do not see that.
+- **Arms:** all, decision and random blocks of 4, 16, 32 and 64 tokens, keeping
+  25% and 12.5% of each segment (whole blocks at every size). The gate is fresh,
+  so its scores add nothing to attention.
+- **Model and rows:** the ungated epoch's adapter, which never trained with
+  pruning, on 1,024 ID rows: 256 random ones per source and label.
+- **Rule:** an arm passes if at 25% kept its ID macro pAUROC@20 is at least 0.02
+  above random blocks of its size, the paired bootstrap interval excludes zero,
+  and it beats random blocks of every other size. The best passing arm would
+  set the gate's start and block size. If none passes, reads do not start the
+  gate; larger random blocks doing better would still be a finding.
+- **Precision:** on these rows the seed-1 gate's saved lead over random blocks
+  has an interval of about +/-0.02. Eight arms are compared, so a bare pass is
+  weak evidence.
+
+```bash
+torchrun --standalone --nproc_per_node=2 -m \
+  experiments.training.tokengate_pilot.read_check run \
+  --output results/tokengate_pilot/read-check --snapshot "$SNAPSHOT" \
+  --adapter results/tokengate_pilot/ungated-epoch/adapter \
+  --overrides experiments/training/tokengate_pilot/tuned.json
+python -m experiments.training.tokengate_pilot.read_check judge \
+  --output results/tokengate_pilot/read-check
+```
