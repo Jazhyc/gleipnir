@@ -528,7 +528,7 @@ loss in brackets (`results/tokengate_pilot/scorers/{l3,l7}`):
 - **Decision by the rule:** the gate stays at layer 3 and starts from
   `scorers/l3/scorer-token.pt`.
 
-## Next: starting from the trained scorer (built 2026-12-27, not run)
+## Starting from the trained scorer: far better than from zero (2026-12-27)
 
 Does a gate that starts from the scorer that predicts the reads
 (`scorers/l3/scorer-token.pt`) train better than one that starts from zero?
@@ -581,3 +581,43 @@ torchrun --standalone --nproc_per_node=2 -m \
 python -m experiments.training.tokengate_pilot.start_tests judge \
   results/tokengate_pilot/start-tests
 ```
+
+### Result: both arms pass
+
+Mean loss on the 576 training rows, three seeds each
+(`results/tokengate_pilot/start-tests`):
+
+| Arm | Full | Gate, 25% (seeds 1, 2, 3) | Random, 25% | Gate, 10% | Random, 10% | Lead over `zero` at 25% |
+| --- | --- | --- | --- | --- | --- | --- |
+| `zero` | 0.164 | 0.273 (0.237, 0.350, 0.232) | 0.255 | 0.388 | 0.378 | |
+| Trained scorer, no training | 0.146 | 0.181 | 0.352 | 0.214 | 0.463 | |
+| `informed` | 0.158 | 0.173 (0.184, 0.165, 0.170) | 0.378 | 0.187 | 0.607 | 0.100 [0.045, 0.173] |
+| `frozen` | 0.153 | 0.163 (0.161, 0.163, 0.165) | 0.331 | 0.175 | 0.513 | 0.110 [0.056, 0.184] |
+
+At the user's request seed 3 of both arms was restarted to save its adapter and
+score the block check's 1,024 ID rows (the first `informed` seed 3 was cancelled
+at step 80, kept in `cancelled/`). ID macro pAUROC@20, one seed each:
+
+| Blocks | Full | 26% kept (25% nominal) | 17% kept (12.5% nominal) |
+| --- | --- | --- | --- |
+| Trained scorer, no training | 0.885 | 0.797 | 0.732 (first fit) |
+| `informed`, seed 3 | 0.896 | 0.853 | 0.804 |
+| random blocks, same run | | 0.732 | 0.605 |
+| `frozen`, seed 3 | 0.875 | 0.835 | 0.794 |
+| random blocks, same run | | 0.769 | 0.688 |
+
+- **The start matters more than anything tried before.** Both arms stay near full
+  context throughout training and their seeds agree.
+- **Training on pruned text helps on ID:** +0.056 [0.032, 0.080] `informed` and
+  +0.038 [0.019, 0.058] `frozen` over the untrained scorer at 26% kept, after 960
+  rows. That is level with pruning by the real reads before training (0.849).
+- **Not at the bar:** the cost at 26% kept is 0.043 [0.024, 0.063] and 0.039
+  [0.014, 0.061] against each arm's own full context; the bar is 0.02.
+- **Against the full gated epochs** on the same rows and share, `informed` leads
+  three of the four by 0.053-0.070 (intervals exclude zero) and is level with
+  the best (-0.009 [-0.032, 0.019]).
+- **Loss and ID disagree on the better arm.** `frozen` has the lower training-row
+  loss, so the rule names it; on ID `informed` is ahead by 0.018 [-0.005, 0.037]
+  at 26% kept and 0.021 [0.003, 0.043] at full context, with one seed. The
+  training rows flatter pruning, as the starting adapter had seen them.
+- **Kept:** `start-tests/{informed,frozen}-s3-adapter`.

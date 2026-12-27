@@ -226,7 +226,8 @@ them.
   clear gain. The blocks the full model reads most do work without any training
   (0.849 against 0.722 for random blocks and 0.885 at full context on 1,024 ID
   rows), and a scorer at layer 3 that predicts them reaches 0.795. Larger
-  scorers and layer 7 did no better, so starting the gate from that scorer is
+  scorers and layer 7 did no better, and short tests that start the gate from that
+  scorer reach 0.853 (0.896 at full context, one seed), so a full epoch from it is
   proposed. The next run and the OOD
   check wait for the user.
 - **Left from the 2026-12-16 queue** (paused). Evaluation speed was worked
