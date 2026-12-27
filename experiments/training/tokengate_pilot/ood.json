@@ -1,0 +1,13 @@
+{
+  "status": "frozen 2026-12-27 before scoring: gated-informed on the strict OOD suite at several keep rates; descriptive, nothing is tuned on it",
+  "set": "data/student_injection_awareness/regular/ood.jsonl",
+  "set_sha256": "42556d4f6ef6f7715b3b27f0b4d6f11ae83ef9c8499009489799032c2abbbf73",
+  "rows": 6395,
+  "sources": ["mle_sabotage", "agentdojo", "rogue_eval", "cua_shade_arena", "shade_arena", "iac"],
+  "keep_rates": [0.5, 0.25, 0.1],
+  "random_rates": [0.5, 0.25, 0.1],
+  "references": {
+    "candidate": "results/gleipnir2_first_round/nvfp4-lr5e-5-s2/predictions-ood.jsonl",
+    "one_epoch": "results/gleipnir2_first_round/fast-lr5e-5/predictions-ood.jsonl"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "status": "frozen 2026-12-26 before launch: gated-scaled again with seed 1",
+  "training": {"qsa_attention_backend": "flex_qblock"},
+  "split": {"first_stage_layers": 19, "max_in_flight": 4, "max_in_flight_tokens": 60000},
+  "optimization": {"seed": 1},
+  "gate": {"centred": false},
+  "data": {"packs": 4140},
+  "reference": {
+    "arm": "gleipnir2_first_round/nvfp4-lr5e-5-s1 (row order and packs; its losses are NVFP4)",
+    "metadata": "results/gleipnir2_first_round/nvfp4-lr5e-5-s1/causal_adapter/training_metadata.json"
+  }
+}

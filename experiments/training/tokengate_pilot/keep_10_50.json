@@ -1,0 +1,6 @@
+{
+  "status": "frozen 2026-12-26 before launch: gated-scaled again (seed 0) with training keep rates of 10-50% instead of 1-50%",
+  "training": {"qsa_attention_backend": "flex_qblock"},
+  "split": {"first_stage_layers": 19, "max_in_flight": 4, "max_in_flight_tokens": 60000},
+  "gate": {"centred": false, "keep_rates": [0.1, 0.5]}
+}

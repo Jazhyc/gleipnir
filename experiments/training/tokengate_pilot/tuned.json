@@ -1,0 +1,5 @@
+{
+  "status": "tuned on two H100s after the stage 1 epoch, for the gated runs; the epoch did not use it",
+  "training": {"qsa_attention_backend": "flex_qblock"},
+  "split": {"first_stage_layers": 19, "max_in_flight": 4, "max_in_flight_tokens": 60000}
+}

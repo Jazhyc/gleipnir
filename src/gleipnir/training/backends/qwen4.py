@@ -45,12 +45,16 @@ MINIMUM_VERSIONS = {"transformers": "5.26.0", "peft": "0.22.0"}
 EXPERTS_IMPLEMENTATIONS = frozenset({"eager", "grouped_mm"})
 GATED_DELTA_BACKENDS = frozenset({"fla", "flashqla"})
 QSA_ATTENTION_BACKENDS = frozenset(
-    {"sdpa", "tilelang_qsa", "flex_tilelang", "fa4", "fa4_qblock"}
+    {"sdpa", "tilelang_qsa", "flex_tilelang", "flex_qblock", "fa4", "fa4_qblock"}
 )
 # ``fa4_qblock``: QSA calls over longer sequences (in the packed recipe, packs
 # above the 16,384-token packing limit hold one row) run on the query-blocked
 # kernel (gleipnir.kernels.qsa_qblock), shorter ones on FA4.
 QBLOCK_MIN_TOKENS = 16385
+# ``flex_qblock`` (Hopper): the kernel's portable version, and
+# ``flex_tilelang`` below this many keys. On an H100 it beat TileLang on every
+# real pack timed, from 6.4K to 28K tokens (tokengate_pilot, selections.json).
+PORTABLE_QBLOCK_MIN_TOKENS = 4096
 EXPERT_LORA_APPLICATIONS = frozenset(
     {"weight_delta", "activations", "fused_activations", "fused_concat"}
 )
@@ -264,7 +268,8 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
     accepts only BF16 CUDA inputs, so it never falls back to ART's reference.
     ``flex_tilelang`` runs each call on FlexAttention over a block-sparse
     selection mask or on that TileLang kernel, whichever a measured cost model
-    says is faster (:func:`gleipnir.kernels.flex_qsa.hybrid_qsa`). ``fa4``
+    says is faster (:func:`gleipnir.kernels.flex_qsa.hybrid_qsa`), and
+    ``flex_qblock`` adds the query-blocked kernel above it. ``fa4``
     runs every call on FlashAttention 4 with a bit-packed selection mask
     (:func:`gleipnir.kernels.fa4_qsa.fa4_qsa`); each layer's mask is built once
     per step and reused by the checkpoint recompute and the backward.
@@ -384,9 +389,9 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
             # ART falls back to its gather reference without TileLang.
             raise RuntimeError("TileLang QSA needs an importable TileLang")
         receipt["kernel"] = tilelang_qsa.PROVENANCE
-        hybrid = backend == "flex_tilelang"
+        hybrid = backend in ("flex_tilelang", "flex_qblock")
         if hybrid:
-            from gleipnir.kernels import flex_qsa
+            from gleipnir.kernels import flex_qsa, qsa_qblock
 
             receipt["stats"] = stats = {}
             receipt["cost_model_us"] = {
@@ -405,6 +410,17 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
                 raise ValueError(
                     f"TileLang QSA needs BF16 CUDA inputs, got {query.dtype}"
                 )
+            if backend == "flex_qblock":
+                if key.shape[-2] >= PORTABLE_QBLOCK_MIN_TOKENS:
+                    stats["qblock_calls"] = stats.get("qblock_calls", 0) + 1
+                    output = qsa_qblock.portable_qblock_qsa(
+                        query.transpose(1, 2),
+                        key.transpose(1, 2),
+                        value.transpose(1, 2),
+                        indices,
+                        kwargs["scaling"],
+                    )
+                    return output, None
             if hybrid:
                 output = flex_qsa.hybrid_qsa(
                     query,
@@ -441,7 +457,7 @@ def qsa_attention(backend: str) -> Iterator[dict[str, Any]]:
     finally:
         ALL_ATTENTION_FUNCTIONS.register("sdpa", original)
         module.build_attention_mask_from_topk = original_mask
-        if backend == "flex_tilelang":
+        if backend in ("flex_tilelang", "flex_qblock"):
             masks.clear()
         if backend in ("fa4", "fa4_qblock"):
             prepared.clear()

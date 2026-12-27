@@ -1,7 +1,7 @@
 # Current state
 
 Status: current; update this page whenever a selection, release or open item
-changes. Date: 2026-12-23.
+changes. Date: 2026-12-25.
 
 What is in force now. Each line links to the document that owns the detail;
 read that before acting on it. Historical notes are not a live compute
@@ -216,6 +216,23 @@ them.
 
 ## Open items
 
+- **TokenGate pilot** (user, 2026-12-25): learned token pruning for Gleipnir 2
+  35B, prototyped on two Lambda H100s ([plan](plans/tokengate_pilot.md)). The
+  ungated H100 epoch reproduced the B300 arm (ID 0.9106 against 0.9098;
+  [record](../experiments/training/tokengate_pilot/README.md)). No gated
+  epoch reaches the bar (within 0.02 of full context at 25% kept): the same
+  setting scored 0.873 and 0.795 with two seeds (random blocks 0.796 and
+  0.750), and centring, keep rates of 10-50% and matching the full pass gave no
+  clear gain. The blocks the full model reads most do work without any training
+  (0.849 against 0.722 for random blocks and 0.885 at full context on 1,024 ID
+  rows), and a scorer at layer 3 that predicts them reaches 0.795. Larger
+  scorers and layer 7 did no better, and short tests that start the gate from that
+  scorer reach 0.853 (0.896 at full context, one seed), and a full epoch from it is
+  the best gated run (0.940 at full context, 0.930 at 51% kept, 0.889 at 26%) but
+  still loses 0.052 at 26%. On OOD it falls to 0.882 at full context (candidate
+  0.899) and 0.848 at 51% kept, so the ID gain does not carry over. Paused and out
+  of scope for Gleipnir 2 (user, 2026-12-27); a later attempt would start from a
+  [stronger teacher for the block scores](plans/tokengate_pilot.md#if-this-is-reopened).
 - **Left from the 2026-12-16 queue** (paused). Evaluation speed was worked
   on 2026-12-17 on a B300. The nightly re-profile found no reason to move the
   pin ([result](../experiments/evaluation/qwen4_ood/README.md#result-96-trajectories-pin-against-nightly-2026-12-17-b300)).

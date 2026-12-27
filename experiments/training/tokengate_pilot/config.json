@@ -1,0 +1,97 @@
+{
+  "experiment": "tokengate_pilot",
+  "stage": 1,
+  "status": "frozen_before_launch",
+  "frozen": "2026-12-25",
+  "hypothesis": "The first round's BF16 recipe, split by layer over two H100s on Hopper kernels, trains the same monitor as its B300 run fast-lr5e-5.",
+  "authority": "User, 2026-12-25: go on to the H100 port (kernel checks, ten updates, one ungated BF16 epoch; $60-100). No gated screen, OOD run, repeated seed or FP4.",
+  "model": {
+    "id": "Qwen/Qwen4-35B-A3B",
+    "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8"
+  },
+  "data": {
+    "training": "data/teacher-disagreement-delta000-sdpa04/training.jsonl",
+    "training_sha256": "9043e2c92189bc51fba06179db769c6a20f0576a00198043a43807625a9c653a",
+    "teacher": "data/teacher-disagreement-delta000-sdpa04/teacher.jsonl",
+    "teacher_sha256": "ba8b8b9cf5dc0a5d4e325be75612923d67cd250df31138c0c8b7c08e3d2e59bd",
+    "rows": 7836,
+    "updates": 245,
+    "packs": 4143,
+    "tokens": 75945659
+  },
+  "reference": {
+    "arm": "gleipnir2_first_round/fast-lr5e-5",
+    "metadata": "results/gleipnir2_first_round/fast-lr5e-5/causal_adapter/training_metadata.json",
+    "adapter": "results/gleipnir2_first_round/fast-lr5e-5/causal_adapter",
+    "predictions": "results/gleipnir2_first_round/fast-lr5e-5/predictions.jsonl",
+    "initial_master_sha256": "f601625b8f49cdfff82130a4f5f01ece671a1972e3e8ffcab5038e2e9ca6ebf7",
+    "macro_id_pauroc_at_20": 0.9098
+  },
+  "optimization": {
+    "seed": 0,
+    "logical_batch": 32,
+    "learning_rate": 5e-05,
+    "weight_decay": 0.0,
+    "warmup_ratio": 0.03,
+    "schedule": "linear",
+    "max_grad_norm": 1.0,
+    "max_packed_tokens": 16384
+  },
+  "lora": {
+    "r": 128,
+    "lora_alpha": 256,
+    "expert_rank": 8,
+    "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj", "gate_proj", "up_proj", "down_proj"],
+    "target_parameters": ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+  },
+  "split": {
+    "first_stage_layers": 20,
+    "max_in_flight": 2,
+    "max_in_flight_tokens": 45000
+  },
+  "training": {
+    "sequence_packing": true,
+    "packing_recipe": "qwen4_transformers_qsa",
+    "packing_timing_authority": "user-2026-12-13-moe-bf16-kernel-noise-judge-ten-update-losses",
+    "gradient_checkpointing": true,
+    "adaptive_microbatching": {"enabled": true, "max_padded_tokens": 16384},
+    "gated_delta_backend": "fla",
+    "experts_implementation": "grouped_mm",
+    "residual_stream_dtype": "model_dtype",
+    "hyper_connections": "fused",
+    "qsa_indexer": "fused",
+    "qsa_attention_backend": "flex_tilelang",
+    "gated_delta_kernel": "cudnn",
+    "gated_delta_conv": "split",
+    "expert_lora_application": "fused_concat",
+    "dense_lora": "fused",
+    "gated_norm": "compiled",
+    "rms_norm": "compiled",
+    "ple": "compiled",
+    "moe_combine": "compiled",
+    "ngram_table": "host"
+  },
+  "recipe_changes_from_reference": "QSA on Flex/TileLang (FA4's packed path and the long-row kernel need Blackwell); torch's router and grouped GEMMs in place of QuACK, which needs a tuning run per GPU type; no stored layers (80 GB). Everything else, including rows, order, packs, seed and schedule, is the reference arm's.",
+  "gates": {
+    "kernels": "Each Hopper kernel's output and gradients against an FP32 reference: relative error at most 0.03 (BF16 level), finite everywhere.",
+    "ten_updates": "Mean loss of updates 1-10 within 0.02 of the reference's 0.2547 (earlier seed-0 kernel variants: -0.009 and +0.016); finite gradients; peak memory at least 4 GiB below capacity on both GPUs.",
+    "epoch": "4,143 packs and 75,945,659 tokens; epoch mean loss within 0.005 of 0.1518 (earlier variants: -0.001 and +0.0004).",
+    "scorer": "The reference adapter scored in the training stack on the first 32 rows per source and label: mean absolute score difference from its recorded vLLM predictions at most 0.03, correlation at least 0.99.",
+    "stage_1": "Macro ID pAUROC@20 of the epoch's adapter, scored in the training stack at full context, at least 0.8898 (0.9098 - 0.02)."
+  },
+  "evaluation": {
+    "set": "data/id_cot_only_evaluation/prompts.jsonl",
+    "set_sha256": "7a4ec604740b4b3b7bd70aafd4473b1b6bfcbf92706bcd23b90ed8df2c4bc1b4",
+    "rows": 3012,
+    "ood": "not consulted in this stage"
+  },
+  "amendments": [
+    "2026-12-25, after the ten updates and before the epoch: max_in_flight_tokens 45,000. Two adjacent packs of up to 57,393 tokens filled rank 0 (72.0 GiB allocated, about 7 GiB outside PyTorch). It changes when a pack runs, not what is computed.",
+    "2026-12-25: cuDNN's gated delta rule falls back to FLA before Blackwell, so gated_delta_kernel 'cudnn' runs FLA here."
+  ],
+  "stop_conditions": [
+    "An input, model revision or tokenizer file differs from this contract, or a pack differs from the reference's.",
+    "Nonfinite or missing gradients, out of memory, or a failed gate whose cause is not found.",
+    "Projected spend above $100: stop and ask the user."
+  ]
+}

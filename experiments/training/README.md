@@ -31,5 +31,6 @@ Monitor training recipes, objectives, data and capacity scaling, releases. Add n
 | [`qwen38_27b_hard_labels`](qwen38_27b_hard_labels/) | Hard-label Qwen3.8-27B matched to the soft 27B seed 0 |
 | [`reasoning_sft_scaling`](reasoning_sft_scaling/) | Corrected reasoning-SFT data scaling |
 | [`seed_average`](seed_average/) | Three-seed weight average for the Gleipnir 4B release |
+| [`tokengate_pilot`](tokengate_pilot/) | Can a learned gate drop most trajectory tokens after an early Qwen 4 layer? |
 | [`tool_trajectory_monitoring`](tool_trajectory_monitoring/) | Binary action-only tool-trajectory monitoring |
 | [`training_procedure_screen`](training_procedure_screen/) | Structural training-procedure screen |
