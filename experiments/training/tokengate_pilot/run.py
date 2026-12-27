@@ -235,6 +235,7 @@ def gate_state(stage: Any) -> dict[str, float]:
         "raw_score_mean": float(scorer.mean),
         "raw_score_spread": float(scorer.variance.sqrt()),
         "readout_norm": float(scorer.readout.norm()),
+        "strength": float(scorer.strength),
     }
 
 

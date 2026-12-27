@@ -16,7 +16,13 @@ to zero, or "hold", which fades over the last fifth) and "batch" (a multiple of
 distance between each row's pruned and full final states. "seed" reorders the
 same training rows and redraws their keep rates, to see how much a setting
 varies. "adapter_lr" trains the adapter too, from the same start each time; it
-is frozen otherwise.
+is frozen otherwise. "readout_lr" is the scorer's readout's, "lr" by default.
+
+"start" loads a scorer that predict_check.py trained (a path from the repository
+root) in place of the zero start, centred as it was trained. "fade_in" raises its
+effect on attention from nothing to full over that many steps. "frozen" trains
+only the adapter: the scorer chooses blocks and adds nothing to attention.
+"check_start" also checks before the first step.
 
 --rescore FILE instead compares gates that earlier tests saved: a JSON object of
 names to directories, each scored on --held-out rows, with per-row losses kept.
@@ -54,6 +60,40 @@ def learning_rate(kind: str, step: int, steps: int, warmup: int) -> float:
     return min(1.0, max(0.0, (steps - step) / (steps - start)))
 
 
+def prepare(
+    stage: Any, variant: dict[str, Any], fresh: dict[str, Any], *, centred: bool
+) -> None:
+    """Give the stage's gate the variant's start; ``fresh`` is the untrained
+    gate's state and ``centred`` that gate's setting."""
+    gate, frozen = stage.gate, variant.get("frozen", False)
+    if not variant.get("start") and (frozen or variant.get("fade_in")):
+        raise ValueError("only a trained scorer can be frozen or faded in")
+    if frozen and variant.get("fade_in"):
+        raise ValueError("a frozen scorer has no effect on attention to fade in")
+    gate.load_state_dict(fresh)
+    gate.requires_grad_(not frozen)
+    if gate.scorer is None:
+        return
+    gate.scorer.centred = centred
+    if variant.get("start"):
+        saved = torch.load(
+            run.ROOT / variant["start"], map_location="cpu", weights_only=True
+        )
+        if not saved["readout"].any():
+            raise ValueError("the start is an untrained scorer")
+        gate.scorer.load_state_dict(saved)
+        gate.scorer.centred = True
+    if frozen:
+        gate.scorer.strength.zero_()
+
+
+def fade_in(stage: Any, variant: dict[str, Any], step: int) -> None:
+    """Set the scores' effect on attention for a zero-based step."""
+    steps = variant.get("fade_in", 0)
+    if steps and stage.gate.scorer is not None:
+        stage.gate.scorer.strength.fill_(min(1.0, (step + 1) / steps))
+
+
 def optimizers(
     stage: Any, variant: dict[str, Any], steps: int, warmup: int
 ) -> list[Any]:
@@ -64,7 +104,8 @@ def optimizers(
     named = [(n, p) for n, p in every if n.startswith("token_gate.")]
     adapter = [p for n, p in every if not n.startswith("token_gate.")]
     matrices = [p for _, p in named if p.ndim > 1]
-    rest = [p for _, p in named if p.ndim <= 1]
+    readout = [p for n, p in named if n.endswith("scorer.readout")]
+    rest = [p for n, p in named if p.ndim <= 1 and not n.endswith("scorer.readout")]
     out = []
     if matrices:
         if variant["matrices"] == "muon":
@@ -80,7 +121,12 @@ def optimizers(
             out.append(
                 torch.optim.AdamW(matrices, lr=variant["matrix_lr"], weight_decay=0.0)
             )
-    out.append(torch.optim.AdamW(rest, lr=variant["lr"], weight_decay=0.0))
+    vectors = [
+        {"params": readout, "lr": variant.get("readout_lr", variant["lr"])},
+        {"params": rest, "lr": variant["lr"]},
+    ]
+    if vectors := [g for g in vectors if g["params"]]:  # none in a frozen gate
+        out.append(torch.optim.AdamW(vectors, weight_decay=0.0))
     if adapter and "adapter_lr" in variant:
         out.append(
             torch.optim.AdamW(adapter, lr=variant["adapter_lr"], weight_decay=0.0)
@@ -255,6 +301,7 @@ def main() -> None:
             parameter.requires_grad_(False)
         start = None
         fresh = copy.deepcopy(stage.gate.state_dict())
+        centred = stage.gate.scorer is None or stage.gate.scorer.centred
         if args.rescore:
             for name, folder in json.loads(args.rescore.read_text()).items():
                 saved = Path(folder) / f"{name}-{rank}.pt"
@@ -281,7 +328,7 @@ def main() -> None:
                 parameter.grad = None
             steps = len(batches)
             warmup = max(1, args.warmup * args.batch // size)
-            stage.gate.load_state_dict(fresh)
+            prepare(stage, variant, fresh, centred=centred)
             chosen = run.gate_settings(contract)
             if "match" in variant:
                 chosen["match_weight"] = variant["match"]
@@ -289,17 +336,20 @@ def main() -> None:
             seeded["optimization"]["seed"] = variant.get("seed", 0)
             pipeline = run.pipeline(seeded, stage, link, **chosen)
             stepped = optimizers(stage, variant, steps, warmup)
+            if variant.get("check_start"):
+                check(pipeline, variant["name"], 0)
             started = time.time()
             with (args.output / f"{variant['name']}-{rank}.jsonl").open("x") as log:
                 for step, rows in enumerate(batches, 1):
                     for _, parameter in stage.parameters():
                         parameter.grad = None
+                    fade_in(stage, variant, step - 1)
                     metrics = pipeline.accumulate(rows, step - 1)
                     metrics["grad_norm"] = pipeline.clip()
                     for optimizer, schedule in stepped:
                         optimizer.step()
                         schedule.step()
-                    if stage.gate.scorer is not None:
+                    if stage.gate.scorer is not None:  # a frozen one saw nothing
                         stage.gate.scorer.advance()
                     state = run.gate_state(stage)
                     log.write(json.dumps({"step": step, **metrics, **state}) + "\n")

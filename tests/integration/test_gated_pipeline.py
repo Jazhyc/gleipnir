@@ -13,7 +13,9 @@ pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
 SPLIT = 5
 
 
-def _run(link, *, gated, dtype, in_flight, output, tokens=None, match=0.0):
+def _run(
+    link, *, gated, dtype, in_flight, output, tokens=None, match=0.0, frozen=False
+):
     """Two updates of a tiny model; ``link`` is None for the whole model."""
     from gleipnir.training.backends.qwen4_token_gate import GatedStage, split_model
     from gleipnir.training.gated_pipeline import (
@@ -29,6 +31,9 @@ def _run(link, *, gated, dtype, in_flight, output, tokens=None, match=0.0):
         if not parameter.requires_grad:
             parameter.data = parameter.data.to(dtype)
     gate = tiny.token_gate(model) if gated else None
+    if frozen:  # chooses blocks, adds nothing to attention
+        gate.requires_grad_(False)
+        gate.scorer.strength.zero_()
     layers = range(8)
     if link is not None:
         layers = range(SPLIT) if link.rank == 0 else range(SPLIT, 8)
@@ -81,6 +86,12 @@ CASES = {
         "dtype": torch.float32,
         "in_flight": 2,
         "match": 0.5,
+    },
+    "gated-frozen": {
+        "gated": True,
+        "dtype": torch.float32,
+        "in_flight": 2,
+        "frozen": True,
     },
     "gated-bf16": {"gated": True, "dtype": torch.bfloat16, "in_flight": 2},
 }
@@ -202,6 +213,26 @@ def test_split_update_matches_one_process(runs, name):
         config["target_modules"].sort()  # PEFT writes a set, in any order
         configs.append(config)
     assert configs[0] == configs[1]
+
+
+@pytest.mark.integration
+def test_a_frozen_gate_trains_only_the_adapter_and_is_saved_as_it_was(runs):
+    from safetensors.torch import load_file
+
+    root, whole = runs
+    metrics, gradients, _ = whole["gated-frozen"]
+    assert gradients.keys() == whole["ungated"][1].keys()
+    # At full context it is the ungated model.
+    want = whole["ungated"][0][0]["loss"]
+    assert metrics[0]["loss_full"] == pytest.approx(want, rel=1e-5)
+    assert metrics[0]["loss_pruned"] != metrics[0]["loss_full"]
+    assert metrics[0]["kept_tokens"] < metrics[0]["tokens"]
+    start = tiny.token_gate(tiny.adapted_model()).state_dict()
+    saved = load_file(root / "gated-frozen" / "token_gate.safetensors")
+    assert saved.keys() == start.keys()
+    assert saved.pop("scorer.strength") == 0 and start.pop("scorer.strength") == 1
+    moved = [k for k in saved if not torch.equal(saved[k], start[k])]
+    assert not moved
 
 
 @pytest.mark.integration

@@ -288,6 +288,10 @@ class BlockScorer(nn.Module):
     earlier choices. Protected tokens score 0, the average block's score.
     With ``centred`` off the running mean stays zero, so scores are divided by
     their root mean square alone.
+
+    ``strength`` multiplies the scores that later layers add to attention, not
+    the choice of blocks. It is 1 unless a trained scorer is faded in, or 0 to
+    choose blocks and leave attention alone.
     """
 
     centred = True
@@ -300,6 +304,7 @@ class BlockScorer(nn.Module):
         self.register_buffer("mean", torch.zeros(()))
         self.register_buffer("mean_square", torch.zeros(()))
         self.register_buffer("updates", torch.zeros(()))
+        self.register_buffer("strength", torch.ones(()))
         self._seen: list[torch.Tensor] = []
 
     @classmethod
@@ -352,6 +357,7 @@ class BlockScorer(nn.Module):
     def _load_from_state_dict(self, state: dict, prefix: str, *rest) -> None:
         # Gates saved before centring divided by the root mean square alone.
         state.setdefault(f"{prefix}mean", torch.zeros(()))
+        state.setdefault(f"{prefix}strength", torch.ones(()))
         super()._load_from_state_dict(state, prefix, *rest)
 
     @torch.no_grad()

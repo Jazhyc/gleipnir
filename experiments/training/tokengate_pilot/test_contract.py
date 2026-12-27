@@ -1,5 +1,6 @@
 """The stage-1 contract, its data order and its gates (no GPU)."""
 
+import copy
 import json
 
 import numpy as np
@@ -325,3 +326,106 @@ def test_predict_check_judges_scorers_against_random_and_the_token_scorer():
         predict_check.judge(later, first)
     names = {a.name for a in predict_check.arms()}
     assert names == set(first["policies"]) - {"full"}
+
+
+def _started(tmp_path, monkeypatch, **variant):
+    """A tiny stage whose gate was given a variant's start."""
+    from gleipnir.training.backends.qwen4_token_gate import GatedStage
+    from tests.helpers import token_gate as tiny
+
+    pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+    torch.manual_seed(0)
+    model = tiny.adapted_model()
+    fresh = tiny.token_gate(model, random=False)
+    trained = copy.deepcopy(fresh.scorer)
+    torch.nn.init.normal_(trained.readout)
+    trained.mean.fill_(0.5)
+    trained.mean_square.fill_(1.25)
+    state = trained.state_dict()
+    del state["strength"]  # as the prediction test saved it
+    torch.save(state, tmp_path / "scorer.pt")
+    monkeypatch.setattr(run, "ROOT", tmp_path)
+    stage = GatedStage(model, fresh)
+    start = copy.deepcopy(fresh.state_dict())
+    gate_tests.prepare(stage, {"start": "scorer.pt", **variant}, start, centred=False)
+    return stage, start, state
+
+
+def test_informed_start_loads_the_scorer_and_fades_it_in(tmp_path, monkeypatch):
+    variant = {"fade_in": 4}
+    stage, start, saved = _started(tmp_path, monkeypatch, **variant)
+    scorer = stage.gate.scorer
+    assert torch.equal(scorer.readout, saved["readout"]) and scorer.centred
+    strengths = []
+    for step in range(6):
+        gate_tests.fade_in(stage, variant, step)
+        strengths.append(float(scorer.strength))
+    assert strengths == [0.25, 0.5, 0.75, 1, 1, 1]
+    rates = {"matrices": "adamw", "matrix_lr": 1e-5, "readout_lr": 1e-5, "lr": 1e-4}
+    stepped = gate_tests.optimizers(stage, rates, steps=20, warmup=1)
+    found = {
+        id(p): g["lr"] for o, _ in stepped for g in o.param_groups for p in g["params"]
+    }
+    named = dict(stage.gate.named_parameters())
+    assert len(found) == len(named)
+    for name, parameter in named.items():
+        assert found[id(parameter)] == (1e-5 if name.startswith("scorer.") else 1e-4)
+    # The next variant's zero start keeps nothing of it.
+    gate_tests.prepare(stage, {}, start, centred=False)
+    assert not scorer.readout.any() and not scorer.centred and scorer.strength == 1
+    for bad in ({"frozen": True}, {"fade_in": 4}):
+        with pytest.raises(ValueError, match="only a trained scorer"):
+            gate_tests.prepare(stage, bad, start, centred=False)
+
+
+def test_frozen_scorer_leaves_only_the_adapter_to_train(tmp_path, monkeypatch):
+    stage, start, _ = _started(tmp_path, monkeypatch, frozen=True)
+    assert stage.gate.scorer.strength == 0
+    assert not any(n.startswith("token_gate.") for n, _ in stage.parameters())
+    rates = {"matrices": "adamw", "matrix_lr": 1e-4, "lr": 1e-4, "adapter_lr": 5e-5}
+    (only,) = gate_tests.optimizers(stage, rates, steps=20, warmup=1)
+    assert len(only[0].param_groups[0]["params"]) == len(stage.parameters())
+    gate_tests.prepare(stage, {}, start, centred=True)
+    assert all(p.requires_grad for p in stage.gate.parameters())
+
+
+def test_start_tests_change_only_the_start_and_judge_by_the_rule():
+    from experiments.training.tokengate_pilot import match_tests, start_tests
+
+    plain = {v["seed"]: v for v in match_tests.variants(1.0)[::2]}
+    found = start_tests.variants()
+    assert len({v["name"] for v in found}) == 6
+    assert sum(v.get("check_start", False) for v in found) == 1
+    allowed = {"name", "start", "frozen", "check_start"}
+    informed = allowed | {"fade_in", "matrix_lr", "readout_lr"}
+    for variant in found:
+        zero = plain[variant["seed"]]
+        changed = {k for k in variant if variant[k] != zero.get(k)}
+        assert changed <= (allowed if variant.get("frozen") else informed)
+        assert zero.keys() <= variant.keys()
+
+    noise = np.random.default_rng(0).normal(0, 0.05, (3, 400))
+
+    def losses(gate, random=0.26):
+        seeds = np.array(gate)[:, None] + noise
+        return {
+            "full": noise + 0.16,
+            "gate-0.25": seeds,
+            "random-0.25": noise + random,
+            "gate-0.1": seeds + 0.1,
+            "random-0.1": noise + 0.4,
+        }
+
+    judged = start_tests.judge(
+        losses([0.24, 0.35, 0.23]),
+        {
+            "informed": losses([0.21, 0.20, 0.22]),
+            "frozen": losses([0.19, 0.19, 0.27]),
+        },
+    )
+    assert judged["informed"]["passed"] and judged["informed"]["low"] > 0
+    assert judged["informed"]["lead_over_zero"] == pytest.approx(0.0633, abs=1e-3)
+    assert not judged["frozen"]["passed"], "one seed loses to random blocks"
+    assert judged["zero"]["gap_to_full"] == pytest.approx(0.1133, abs=1e-3)
+    with pytest.raises(ValueError, match="different rows"):
+        start_tests.judge(losses([0.2] * 3), {"x": {"full": noise[:, :9]}})

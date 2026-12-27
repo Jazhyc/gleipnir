@@ -146,9 +146,9 @@ projections shift the scores.
   predict those reads then scored 0.795, passing its rule with 57% of the lead
   over random blocks (`predict_check.py`). A wider scorer, one that sees its
   whole segment, and each of them at layer 7 scored 0.794-0.804, no better than
-  the simple one, so the gate stays at layer 3. Proposed next, not approved: start
-  the gate from that scorer, trained on or frozen, against the zero start in the
-  short tests.
+  the simple one, so the gate stays at layer 3. Built at the user's request
+  and waiting for their go-ahead to run: short tests that start the gate from that
+  scorer, trained on or frozen, against the zero start (`start_tests.py`).
   Short gate-only tests proved too noisy to choose a schedule or an
   optimizer.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,

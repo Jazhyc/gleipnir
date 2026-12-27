@@ -527,3 +527,50 @@ loss in brackets (`results/tokengate_pilot/scorers/{l3,l7}`):
   scorer's lead over random excludes zero.
 - **Decision by the rule:** the gate stays at layer 3 and starts from
   `scorers/l3/scorer-token.pt`.
+
+## Next: starting from the trained scorer (built 2026-12-27, not run)
+
+Does a gate that starts from the scorer that predicts the reads
+(`scorers/l3/scorer-token.pt`) train better than one that starts from zero?
+Three seeds each of two arms in the short tests (`start_tests.py`,
+`gate_tests.py`), with the matching tests' rows, seeds, keep rates (10-50%) and
+schedule:
+
+- **`informed`:** gate and adapter train together from the trained scorer. Its
+  effect on attention rises from nothing to full over the first 60 of 240 steps,
+  because the adapter has never seen it. The scorer trains at 1e-5: at the usual
+  1e-4 a short test moves the readout by 0.015, over half its trained size of
+  0.027. The attention gains and temperatures keep 1e-4.
+- **`frozen`:** only the adapter trains (5e-5, as in every arm). The scorer and
+  its scale are fixed, choose the blocks and add nothing to attention, which would
+  also make serving simpler. The adapter's lower layers still move the scorer's
+  input a little.
+- **`zero`:** the matching tests' three plain runs, not repeated. The code they
+  used gives the same updates today.
+
+**Confounds.** Both new arms centre the scores, as the scorer was trained; the
+plain runs did not. The informed arm also has its own scorer learning rate and
+fade-in. The tests compare recipes, not the start alone.
+
+**Rule,** on the 576 held-out training rows: an arm passes if its mean loss at 25%
+kept is at least 0.02 below the zero start's (0.273) and it beats random blocks in
+every seed. The passing arm with the lower loss is proposed for a full epoch,
+where ID decides. If none passes, the informed start is dropped. The interval over
+seeds and rows is reported; with three seeds, and zero starts that range from
+0.232 to 0.350, it is about 0.09 wide on each side, so only a large lead is firm.
+The seeds' spread and the start's own loss before training (one extra check) are
+reported too. The starting adapter was trained on these rows, so the losses are
+lower than on new text.
+
+About 2 h 40 min and $26 on two H100s, by the matching tests' 23 minutes a test.
+
+```bash
+python -m experiments.training.tokengate_pilot.start_tests variants starts.json
+torchrun --standalone --nproc_per_node=2 -m \
+  experiments.training.tokengate_pilot.gate_tests --variants starts.json \
+  --adapter results/tokengate_pilot/ungated-epoch/adapter --snapshot "$SNAPSHOT" \
+  --overrides experiments/training/tokengate_pilot/keep_10_50.json \
+  --final-only --held-out 576 --output results/tokengate_pilot/start-tests
+python -m experiments.training.tokengate_pilot.start_tests judge \
+  results/tokengate_pilot/start-tests
+```

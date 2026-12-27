@@ -275,7 +275,11 @@ class GatedStage:
         """Named trainable parameters, the gate's prefixed ``token_gate.``."""
         named = [(n, p) for n, p in self.model.named_parameters() if p.requires_grad]
         if self.gate is not None:
-            named += [(f"token_gate.{n}", p) for n, p in self.gate.named_parameters()]
+            named += [
+                (f"token_gate.{n}", p)
+                for n, p in self.gate.named_parameters()
+                if p.requires_grad
+            ]
         return named
 
     def _pass_kwargs(
@@ -395,7 +399,12 @@ class GatedStage:
             mixed, hyper, weights = self._checkpoint(gate_layer, mixer, hidden)
         finally:
             _HOST_CUTS.reset(token)
-        return Boundary.of(mixed, hyper, weights, self.gate.scorer(mixed[0], layout))
+        scorer = self.gate.scorer
+        # A frozen scorer must not train the layers below it either.
+        trained = any(p.requires_grad for p in scorer.parameters())
+        with torch.set_grad_enabled(torch.is_grad_enabled() and trained):
+            scores = scorer(mixed[0], layout)
+        return Boundary.of(mixed, hyper, weights, scores)
 
     def start(
         self,
@@ -411,7 +420,7 @@ class GatedStage:
             layers, ids = self.layers, source
         else:
             mixed, hyper, weights, scores = source.leaves
-            scores = layout.token_scores(scores)
+            scores = layout.token_scores(scores) * self.gate.scorer.strength
             if branch.kept is not None:
                 mixed, hyper, weights = (
                     x.index_select(1, branch.kept) for x in (mixed, hyper, weights)

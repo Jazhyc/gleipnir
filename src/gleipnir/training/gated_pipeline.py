@@ -583,10 +583,10 @@ def save_adapter(stage: GatedStage, link: StageLink | None, output: Path) -> Non
     from safetensors.torch import save_file
 
     named = {n: p.detach() for n, p in stage.parameters()}
-    gate = {n: t for n, t in named.items() if n.startswith("token_gate.")}
-    if stage.gate is not None:  # the score scale
-        gate |= {f"token_gate.{n}": t for n, t in stage.gate.named_buffers()}
-    adapter = {n: t for n, t in named.items() if n not in gate}
+    adapter = {n: t for n, t in named.items() if not n.startswith("token_gate.")}
+    gate = {}
+    if stage.gate is not None:  # frozen parts and the score scale included
+        gate = {f"token_gate.{n}": t for n, t in stage.gate.state_dict().items()}
     # PEFT drops, without an error, tensors of modules this process does not
     # hold, so each stage exports its own half before they are merged.
     exported = get_peft_model_state_dict(stage.model, state_dict=adapter)
