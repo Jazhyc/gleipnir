@@ -149,7 +149,11 @@ projections shift the scores.
   the simple one, so the gate stays at layer 3. Short tests that start the gate
   from that scorer, trained on or frozen, beat the zero start by 0.10-0.11 in loss
   with agreeing seeds, and reach 0.853 and 0.835 on ID at 26% kept (one seed each;
-  `start_tests.py`). Proposed next, not approved: one full epoch from the scorer.
+  `start_tests.py`). Approved 2026-12-27: one full epoch from the scorer and the
+  ungated epoch's adapter, at training keep rates of 1-50% (`informed.json`).
+  Longer term the user prefers a simpler recipe that works from a fresh start: fit
+  the scorer on the unadapted model's reads, then train one gated epoch with a fresh
+  adapter from it. Untested: whether that model's reads are as good a guide.
   Short gate-only tests proved too noisy to choose a schedule or an
   optimizer.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,
