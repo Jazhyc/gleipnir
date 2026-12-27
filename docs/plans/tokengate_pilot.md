@@ -3,7 +3,8 @@
 Status: paused (user, 2026-12-27) after stage 2 and an OOD check
 ([record](../../experiments/training/tokengate_pilot/README.md)): no gated
 epoch reaches the bar at 25% kept, and results vary widely with the seed.
-Further runs wait for the user. User direction, 2026-12-25: prototype on Lambda H100s, then train the
+Token pruning is not part of Gleipnir 2 (user, 2026-12-27); see
+[If this is reopened](#if-this-is-reopened). Original user direction, 2026-12-25: prototype on Lambda H100s, then train the
 chosen variant with FP4 projections on Blackwell. Thresholds, arms and costs
 below are proposals to freeze in the experiment README before the first run.
 
@@ -176,6 +177,31 @@ projections shift the scores.
   NVFP4 seeds spanned 0.013 ID: treat smaller gaps between runs as ties.
   Pruned against full context within one run is a paired comparison and
   should be less noisy.
+
+## If this is reopened
+
+The user considers this fundamental research, out of scope for the project for
+now (2026-12-27). Their reading of the OOD result: one soft score per transcript
+carries too little signal for the gate to learn a choice that generalizes, and it
+may need a teacher that gives well-calibrated scores for which tokens to prune.
+Nothing below has been tested.
+
+- **Teacher.** The user's idea is a stronger LLM that marks which parts of a
+  transcript matter. Its evidence may differ from what the monitor uses, and its
+  scores would need a calibration check. An alternative is to measure each block's
+  effect on the monitor's score by hiding random sets of blocks; that costs many
+  passes per transcript and undervalues repeated evidence.
+- **Why it could help OOD.** Neither teacher needs labels, so the scorer could
+  learn from a wider range of transcripts than the training set, separately from
+  the monitor's adapter. Calibrated scores would also allow pruning by threshold
+  instead of a fixed share.
+- **First test.** Prune with the teacher's own scores before training a scorer. If
+  that cannot stay within 0.02 of full context at 25% kept, a scorer trained to
+  copy it is unlikely to. The full model's reads, the one dense target tried so far,
+  miss this: 0.849 against 0.885 on 1,024 ID rows.
+- **Limit.** Better block scores would not by themselves fix the 0.018 OOD loss at
+  full context. Scoring the one-epoch gate on OOD (about $18) would show whether the
+  second epoch caused it.
 
 ## Open decisions
 
