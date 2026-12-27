@@ -436,3 +436,33 @@ def test_start_tests_change_only_the_start_and_judge_by_the_rule():
     assert found["seeds"] == 2 and not found["passed"], "a pass needs three seeds"
     with pytest.raises(ValueError, match="different rows"):
         start_tests.judge(losses([0.2] * 3), {"x": {"full": noise[:, :9]}})
+
+
+def test_short_tests_score_id_rows_as_the_block_check_does():
+    labels = [0, 1] * 40
+
+    class Pipeline:
+        def score(self, rows, policies):
+            assert policies[0] is None and len(policies) == 5
+            out = []
+            for policy in policies:
+                good = policy is None or policy.order == "score"
+                column = []
+                for i, label in enumerate(labels):
+                    logits = torch.zeros(32)
+                    logits[run.DECISION_TOKENS[1]] = label if good else i % 3
+                    column.append({"logits": logits, "kept_tokens": 5})
+                out.append(column)
+            return out
+
+    records = [
+        {"id": i, "metadata": {"source_dataset": "ab"[i // 40], "ground_truth": y}}
+        for i, y in enumerate(labels)
+    ]
+    rows = [{"direct_input_ids": [0] * 10}] * 80
+    table = read_check.judge(gate_tests.score_id(Pipeline(), records, rows))["policies"]
+    assert set(table) == {"full"} | {
+        f"{k}-b4-r{r}" for k in ("gate", "random") for r in read_check.RATES
+    }
+    assert table["gate-b4-r0.25"]["macro_pauroc_at_20"] == pytest.approx(1)
+    assert table["gate-b4-r0.25"]["over_random"] > 0.2

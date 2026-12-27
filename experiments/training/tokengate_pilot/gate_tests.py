@@ -24,6 +24,10 @@ effect on attention from nothing to full over that many steps. "frozen" trains
 only the adapter: the scorer chooses blocks and adds nothing to attention.
 "check_start" also checks before the first step.
 
+--save-adapter keeps each variant's trained adapter and gate (NAME-adapter), and
+--id-per-group N also scores it on the block check's ID rows (id-NAME.json, which
+``read_check.judge`` reads): N of each source and label.
+
 --rescore FILE instead compares gates that earlier tests saved: a JSON object of
 names to directories, each scored on --held-out rows, with per-row losses kept.
 """
@@ -45,7 +49,7 @@ import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 
-from experiments.training.tokengate_pilot import data, run
+from experiments.training.tokengate_pilot import data, read_check, run
 
 RATES = (0.25, 0.1)
 
@@ -226,6 +230,25 @@ def evaluate(pipeline: Any, rows: list[dict[str, Any]]) -> dict[str, np.ndarray]
     return out
 
 
+def score_id(
+    pipeline: Any, records: list[dict[str, Any]], rows: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The gate and random blocks on ID rows at the block check's keep rates,
+    as ``read_check.judge`` reads them; None on the first stage."""
+    from gleipnir.training.token_gate import KeepPolicy
+
+    policies: dict[str, Any] = {"full": None}
+    for rate in read_check.RATES:
+        for name, order in (("gate", "score"), ("random", "random")):
+            policies[f"{name}-b4-r{rate}"] = KeepPolicy(
+                rate=rate, min_tokens=512, order=order
+            )
+    scored = pipeline.score(rows, tuple(policies.values()))
+    if scored is None:
+        return None
+    return read_check.scores(records, rows, dict(zip(policies, scored, strict=True)))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--output", type=Path, required=True)
@@ -240,9 +263,11 @@ def main() -> None:
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--held-out", type=int, default=192)
     parser.add_argument("--final-only", action="store_true", help="no halfway check")
+    parser.add_argument("--save-adapter", action="store_true")
+    parser.add_argument("--id-per-group", type=int, default=0)
     args = parser.parse_args()
     from gleipnir.training.distributed import prepare_rank_caches
-    from gleipnir.training.gated_pipeline import StageLink
+    from gleipnir.training.gated_pipeline import StageLink, save_adapter
     from gleipnir.training.packed import packed_training_runtime
 
     contract = run.config(args.overrides)
@@ -257,6 +282,10 @@ def main() -> None:
     used = args.steps * args.batch
     held_out = [features[i] for i in order[used : used + args.held_out]]
     args.output.mkdir(parents=True, exist_ok=True)
+    records, id_rows = [], []
+    if args.id_per_group:
+        records = read_check.id_records(contract, args.id_per_group)
+        id_rows = read_check.id_features(records, args.snapshot)
 
     def check(pipeline: Any, name: str, step: int) -> None:
         with score_offsets(pipeline.stage) as seen:
@@ -367,6 +396,15 @@ def main() -> None:
             torch.save(
                 stage.gate.state_dict(), args.output / f"{variant['name']}-{rank}.pt"
             )
+            if args.save_adapter:
+                if not joint:
+                    raise ValueError("this variant trains no adapter to save")
+                save_adapter(stage, link, args.output / f"{variant['name']}-adapter")
+            if records:
+                result = score_id(pipeline, records, id_rows)
+                if result is not None:
+                    run.write_json(args.output / f"id-{variant['name']}.json", result)
+                    print(f"scored ID {variant['name']}", flush=True)
     link.flush()
     dist.destroy_process_group()
 
