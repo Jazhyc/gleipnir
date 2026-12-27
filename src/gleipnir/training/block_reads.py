@@ -17,7 +17,7 @@ reads from the gate layer's states, which a real gate would have to do.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any
@@ -39,20 +39,25 @@ ORDERS = ("all", "decision", "random", "predicted")
 class ReadArm:
     """Keep ``rate`` of each segment's blocks: those read most by ``all`` tokens
     or by the ``decision`` token (ties go to the reads of all), ``random`` ones,
-    or those a scorer ``predicted`` to be read most."""
+    or those a trained scorer ``predicted`` to be read most (``scorer`` names it
+    when there are several)."""
 
     order: str
     block_tokens: int
     rate: float
     min_tokens: int = 512
+    scorer: str = ""
 
     def __post_init__(self) -> None:
         if self.order not in ORDERS:
             raise ValueError(f"order must be one of {ORDERS}")
+        if self.scorer and self.order != "predicted":
+            raise ValueError("only predicted arms have a scorer")
 
     @property
     def name(self) -> str:
-        return f"{self.order}-b{self.block_tokens}-r{self.rate}"
+        order = f"{self.order}_{self.scorer}" if self.scorer else self.order
+        return f"{order}-b{self.block_tokens}-r{self.rate}"
 
     @property
     def policy(self) -> KeepPolicy:
@@ -160,17 +165,19 @@ def score_by_reads(
     features: Sequence[dict[str, Any]],
     arms: Sequence[ReadArm],
     report: Callable[[int, int], None] | None = None,
-    scorer: BlockScorer | None = None,
+    scorers: Mapping[str, BlockScorer] | None = None,
 ) -> dict[str, list[dict[str, Any]]] | None:
     """``{"full" or arm name: [{"logits", "kept_tokens"} per row]}`` on the last
     stage, None on the first. The last stage sends its layers' reads back before
-    the first can choose a pack's blocks. ``scorer`` ranks the ``predicted``
-    arms' blocks on the first stage; it adds nothing to attention."""
+    the first can choose a pack's blocks. ``scorers`` rank the ``predicted``
+    arms' blocks on the first stage; they add nothing to attention."""
     _check(pipeline)
     if len({a.name for a in arms}) != len(arms):
         raise ValueError("the arms repeat")
     stage, link = pipeline.stage, pipeline.link
-    if stage.first and scorer is None and any(a.order == "predicted" for a in arms):
+    scorers = scorers or {}
+    wanted = {a.scorer for a in arms if a.order == "predicted"}
+    if stage.first and wanted - scorers.keys():
         raise ValueError("predicted arms need a scorer")
     row_of = {id(f): i for i, f in enumerate(features)}
     if len(row_of) != len(features):
@@ -199,7 +206,7 @@ def score_by_reads(
             for arm in arms:
                 sized = layouts[arm.block_tokens]
                 if arm.order == "predicted":
-                    ranking = scorer(source.leaves[0][0], sized)
+                    ranking = scorers[arm.scorer](source.leaves[0][0], sized)
                 else:
                     order = "all" if arm.order == "random" else arm.order
                     ranking = block_ranking(reads, sized, order)
@@ -299,7 +306,8 @@ def fit(
     seed: int = 0,
 ) -> list[float]:
     """Train ``scorer`` in place to rank blocks by their reads, one pack a step
-    with a linearly falling learning rate; returns each epoch's mean loss."""
+    with a short warmup and a linearly falling learning rate; returns each
+    epoch's mean loss."""
     device = scorer.readout.device
     # Scores are normalized; the softmax needs its own sharpness.
     sharpness = torch.zeros((), device=device, requires_grad=True)
@@ -308,7 +316,10 @@ def fit(
     )
     used = [e for e in examples if e.layout.blocks]
     steps = epochs * len(used)
-    schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda i: 1 - i / steps)
+    warmup = max(1, steps // 20)
+    schedule = torch.optim.lr_scheduler.LambdaLR(
+        optimizer, lambda i: min((i + 1) / warmup, 1 - i / steps)
+    )
     generator = torch.Generator().manual_seed(seed)
     scorer.train()
     history = []

@@ -144,8 +144,10 @@ projections shift the scores.
   kept on 1,024 ID rows, against 0.722 for random blocks and 0.885 for full
   context (`read_check.py`), level with the best trained gate. A scorer at layer 3 trained to
   predict those reads then scored 0.795, passing its rule with 57% of the lead
-  over random blocks (`predict_check.py`). Proposed next, not approved: start the
-  gate from that scorer, against the zero start in the short tests.
+  over random blocks (`predict_check.py`). Built at the user's request and
+  waiting for their go-ahead to run: a wider scorer, one that sees its whole
+  segment, and each at layer 7. The gate would then start from the best one,
+  against the zero start in the short tests.
   Short gate-only tests proved too noisy to choose a schedule or an
   optimizer.
 - **Fixed:** Gleipnir 1 data, Kimi soft targets, batch 32, adapter shape,

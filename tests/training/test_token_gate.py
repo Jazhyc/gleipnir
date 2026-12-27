@@ -345,3 +345,52 @@ def test_state_match_gives_large_dimensions_no_extra_weight():
         moved[:, column] += rows[:, column].std()
         parts.append(match.loss(moved, rows))
     assert parts[0] == pytest.approx(parts[1].item(), rel=0.2)
+
+
+def _trained(kind):
+    from gleipnir.training.token_gate import BlockScorer, SegmentScorer
+
+    torch.manual_seed(0)
+    scorer = BlockScorer(16, 8)
+    torch.nn.init.normal_(scorer.readout)
+    if kind == "wide":
+        scorer = BlockScorer.widened(scorer, 24)
+    if kind == "segment":
+        scorer = SegmentScorer.around(scorer, 4, width=16, heads=2)
+    return scorer
+
+
+@pytest.mark.parametrize("kind", ["wide", "segment"])
+def test_stronger_scorers_start_from_the_scorer_they_extend(kind):
+    layout = GatedLayout((40,), ((3, 37),), segment_tokens=16)
+    hidden = torch.randn(40, 16)
+    want = _trained("token").eval()(hidden, layout)
+    # An untrained scale multiplies scores, and rounding, by a thousand.
+    got = _trained(kind).eval()(hidden, layout)
+    torch.testing.assert_close(got, want, atol=1e-4, rtol=1e-4)
+
+
+def test_segment_scorer_ignores_other_segments_rows_and_later_text():
+    scorer = _trained("segment").eval()
+    torch.nn.init.normal_(scorer.context_readout)
+    torch.nn.init.normal_(scorer.place)
+    hidden = torch.randn(41, 16)
+    alone = GatedLayout((41,), ((0, 40),), segment_tokens=16)  # 4, 4 and 2 blocks
+    scores = scorer(hidden, alone)
+    assert not torch.allclose(scores, _trained("token").eval()(hidden, alone))
+    # The row grows: finished segments keep their scores.
+    longer = GatedLayout((61,), ((0, 60),), segment_tokens=16)
+    grown = scorer(torch.cat((hidden[:40], torch.randn(21, 16))), longer)
+    torch.testing.assert_close(grown[:8], scores[:8])
+    assert not torch.allclose(grown[8:10], scores[8:])
+    # Packing behind another row, one without anything to prune included.
+    packed = GatedLayout((9, 5, 41), ((0, 8), (2, 2), (0, 40)), segment_tokens=16)
+    together = scorer(torch.cat((torch.randn(14, 16), hidden)), packed)
+    torch.testing.assert_close(together[2:], scores)
+    # Inside a segment a block's score depends on the others.
+    changed = hidden.clone()
+    changed[12:16] += 3
+    moved = (scorer(changed, alone) - scores).abs() > 1e-6
+    assert moved[:4].all() and not moved[4:].any()
+    empty = GatedLayout((9,), ((4, 4),), segment_tokens=16)
+    assert scorer(torch.randn(9, 16), empty).shape == (0,)

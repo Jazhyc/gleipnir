@@ -129,11 +129,13 @@ def build_stage(
     expected = contract["reference"]["initial_master_sha256"]
     receipt["initial_adapter_is_the_reference"] = receipt["master_sha256"] == expected
     model.config.use_cache = False
-    gate = Qwen4TokenGate(model, GATE_LAYER) if gated else None
+    gate_layer = contract.get("gate", {}).get("layer", GATE_LAYER)
+    gate = Qwen4TokenGate(model, gate_layer) if gated else None
     receipt["gate"] = "fresh" if gate is not None else None
     if gate is not None:
         gate.scorer.centred = contract.get("gate", {}).get("centred", True)
         receipt["gate_centred"] = gate.scorer.centred
+        receipt["gate_layer"] = gate_layer
     if gate is not None and adapter is not None:
         saved = Path(adapter) / "token_gate.safetensors"
         if saved.is_file():

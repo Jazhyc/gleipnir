@@ -310,15 +310,35 @@ class BlockScorer(nn.Module):
             scorer.up_proj.weight.copy_(up)
         return scorer
 
+    @classmethod
+    def widened(cls, scorer: BlockScorer, intermediate: int) -> BlockScorer:
+        """A scorer with more features: ``scorer``'s, then random ones whose
+        weights have the same spread."""
+        old, hidden = scorer.gate_proj.weight.shape
+        if intermediate <= old:
+            raise ValueError("a widened scorer needs more features")
+        wide = cls(hidden, intermediate).to(scorer.readout.device, torch.float32)
+        wide.centred = scorer.centred
+        with torch.no_grad():
+            for name in ("gate_proj", "up_proj"):
+                source = getattr(scorer, name).weight
+                weight = getattr(wide, name).weight
+                weight.normal_(std=float(source.std()))
+                weight[:old] = source
+            wide.readout[:old] = scorer.readout
+        return wide
+
+    def raw(self, rows: torch.Tensor, layout: GatedLayout) -> torch.Tensor:
+        """``[blocks, block tokens, D]`` -> one unscaled score per block."""
+        features = F.silu(self.gate_proj(rows)) * self.up_proj(rows)
+        return (features @ self.readout).mean(1)
+
     def forward(self, hidden: torch.Tensor, layout: GatedLayout) -> torch.Tensor:
         """``hidden [T, D]`` -> one bounded score per prunable block."""
         starts = layout.block_starts.to(hidden.device)
         offsets = torch.arange(layout.block_tokens, device=hidden.device)
         with torch.autocast(hidden.device.type, enabled=False):
-            rows = hidden[(starts[:, None] + offsets).flatten()].float()
-            features = F.silu(self.gate_proj(rows)) * self.up_proj(rows)
-            raw = (features @ self.readout).view(layout.blocks, layout.block_tokens)
-            raw = raw.mean(1)
+            raw = self.raw(hidden[starts[:, None] + offsets].float(), layout)
             if self.training and torch.is_grad_enabled():
                 seen = raw.detach()
                 count = seen.new_tensor(len(raw))
@@ -347,6 +367,72 @@ class BlockScorer(nn.Module):
                 self.mean.lerp_(total / count, 1 - memory)
             self.mean_square.lerp_(squares / count, 1 - memory)
             self.updates += 1
+
+
+class SegmentScorer(BlockScorer):
+    """A :class:`BlockScorer` that also lets the blocks of a segment see each
+    other: a small transformer over each segment's blocks adds to their scores.
+
+    It never looks past the segment, so a finished segment's choice still does
+    not change when the row grows.
+    """
+
+    def __init__(
+        self,
+        hidden: int,
+        intermediate: int,
+        *,
+        blocks: int,
+        width: int = 256,
+        heads: int = 4,
+        depth: int = 2,
+    ) -> None:
+        super().__init__(hidden, intermediate)
+        self.reduce = nn.Linear(hidden, width, bias=False)
+        self.place = nn.Parameter(torch.zeros(blocks, width))
+        layer = nn.TransformerEncoderLayer(
+            width,
+            heads,
+            4 * width,
+            dropout=0.0,
+            activation="gelu",
+            batch_first=True,
+            norm_first=True,
+        )
+        self.mix = nn.TransformerEncoder(
+            layer, depth, norm=nn.LayerNorm(width), enable_nested_tensor=False
+        )
+        self.context_readout = nn.Parameter(torch.zeros(width))
+
+    @classmethod
+    def around(cls, scorer: BlockScorer, blocks: int, **options: int) -> SegmentScorer:
+        """``scorer`` with context for segments of up to ``blocks`` blocks; it
+        gives ``scorer``'s scores until trained."""
+        intermediate, hidden = scorer.gate_proj.weight.shape
+        out = cls(hidden, intermediate, blocks=blocks, **options)
+        out = out.to(scorer.readout.device, torch.float32)
+        out.centred = scorer.centred
+        missing = out.load_state_dict(scorer.state_dict(), strict=False)
+        if missing.unexpected_keys:
+            raise ValueError(f"unexpected tensors: {missing.unexpected_keys}")
+        return out
+
+    def raw(self, rows: torch.Tensor, layout: GatedLayout) -> torch.Tensor:
+        alone = super().raw(rows, layout)
+        if not layout.blocks:
+            return alone
+        sizes = [n for row in layout.row_segments for n in row]
+        lengths = torch.tensor(sizes, device=rows.device)
+        there = torch.arange(max(sizes), device=rows.device) < lengths[:, None]
+        # Token states vary in size; attention should not follow that.
+        scale = torch.rsqrt(rows.square().mean(-1, keepdim=True) + SCORE_EPS)
+        seen = self.reduce(rows * scale).mean(1)
+        table = seen.new_zeros(*there.shape, seen.shape[-1])
+        table[there] = seen
+        mixed = self.mix(
+            table + self.place[: there.shape[1]], src_key_padding_mask=~there
+        )
+        return alone + mixed[there] @ self.context_readout
 
 
 class StateMatch:

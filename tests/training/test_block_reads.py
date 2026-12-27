@@ -174,7 +174,7 @@ def test_predicted_arms_use_the_scorer_only_to_choose():
 
     pipeline, features = _pipeline(_stage()), tiny.features()
     arm = ReadArm("all", 4, 0.5, min_tokens=0)
-    predicted = changed(arm, order="predicted")
+    predicted = changed(arm, order="predicted", scorer="x")
     with tiny.runtime():
         examples = block_reads.collect(pipeline, features)
         assert [e.layout for e in examples] == [
@@ -187,9 +187,65 @@ def test_predicted_arms_use_the_scorer_only_to_choose():
             return known[layout].reads
 
         scored = block_reads.score_by_reads(
-            pipeline, features, [arm, predicted], scorer=scorer
+            pipeline, features, [arm, predicted], scorers={"x": scorer}
         )
         with pytest.raises(ValueError, match="scorer"):
             block_reads.score_by_reads(pipeline, features, [predicted])
     for a, b in zip(scored[arm.name], scored[predicted.name], strict=True):
         assert torch.equal(a["logits"], b["logits"])
+
+
+def _pairs(seed):
+    """Reads that depend on another block of the segment: a block is read when
+    its value agrees with the mean of its segment's, which it cannot see."""
+    generator = torch.Generator().manual_seed(seed)
+    layout = GatedLayout((97,), ((0, 96),), segment_tokens=32)
+    hidden = torch.randn(97, 16, generator=generator)
+    side = (torch.rand(3, generator=generator) > 0.5).float() * 4 - 2
+    hidden[:96, 5] = side.repeat_interleave(32)
+    hidden[:96, 5] *= torch.arange(96) % 32 < 4  # only its first block says so
+    signal = hidden[:96, 3].view(-1, 4).mean(1) * side.repeat_interleave(8)
+    return block_reads.ReadExample(layout, hidden, (3 * signal).exp())
+
+
+def test_only_the_segment_scorer_learns_what_other_blocks_decide():
+    from gleipnir.training.token_gate import BlockScorer, SegmentScorer
+
+    torch.manual_seed(0)
+    base = BlockScorer(16, 32)
+    context = SegmentScorer.around(base, 8, width=32, heads=2, depth=1)
+    policy = KeepPolicy(rate=0.25)
+    examples, unseen = (
+        [_pairs(s) for s in range(200)],
+        [_pairs(s) for s in range(300, 330)],
+    )
+    found = []
+    for scorer in (base, context):
+        block_reads.fit(scorer, examples, target="share", lr=1e-2, epochs=5)
+        scorer.eval()
+        found.append(
+            block_reads.captured(
+                lambda e, model=scorer: model(e.hidden, e.layout), unseen, policy
+            )
+        )
+    best = block_reads.captured(lambda e: e.reads, unseen, policy)
+    assert found[1] > found[0] + 0.3 * (best - found[0])
+
+
+def test_a_later_gate_layer_reads_only_the_layers_above_it():
+    model, features = tiny.adapted_model(), tiny.features()
+    arms = [ReadArm("all", 4, 0.5, min_tokens=0)]
+    scored, states = [], []
+    for layer in (tiny.LAYER, 5):
+        stage = gated.GatedStage(model, gated.Qwen4TokenGate(model, layer))
+        with tiny.runtime():
+            states.append(block_reads.collect(_pipeline(stage), features))
+            scored.append(block_reads.score_by_reads(_pipeline(stage), features, arms))
+    for a, b in zip(scored[0]["full"], scored[1]["full"], strict=True):
+        torch.testing.assert_close(a["logits"], b["logits"], atol=1e-6, rtol=1e-5)
+    for a, b in zip(*states, strict=True):
+        # Layer 7 holds the only attention above either gate.
+        torch.testing.assert_close(a.reads, b.reads, atol=1e-6, rtol=1e-4)
+        assert not torch.allclose(a.hidden, b.hidden)
+    pairs = zip(scored[0][arms[0].name], scored[1][arms[0].name], strict=True)
+    assert any(not torch.allclose(a["logits"], b["logits"]) for a, b in pairs)

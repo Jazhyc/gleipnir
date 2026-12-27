@@ -256,43 +256,72 @@ def _examples(count):
     return out
 
 
-def test_predict_check_keeps_the_best_setting_and_beats_position(monkeypatch):
+def test_predict_check_keeps_each_kinds_best_setting(monkeypatch):
     from gleipnir.training.token_gate import BlockScorer
 
     monkeypatch.setattr(predict_check, "RATES", (1e-6, 1e-2))
+    monkeypatch.setattr(predict_check, "WIDE", 24)
     torch.manual_seed(0)
     scorer = BlockScorer(8, 16).requires_grad_(False)
-    examples = _examples(28)
+    examples = _examples(20)
     best, report = predict_check.predictors(
-        scorer, examples[:24], examples[24:], epochs=4
+        scorer, examples[:16], examples[16:], epochs=3, kinds=("token", "wide")
     )
     captured = {k: v["captured"] for k, v in report["settings"].items()}
-    assert len(captured) == 4 and report["chosen"].endswith("lr0.01")
-    assert max(captured.values()) == captured[report["chosen"]]
-    assert report["random"] < report["position"] < captured[report["chosen"]]
-    assert captured[report["chosen"]] < report["best_possible"]
-    assert best.readout.any() and not scorer.readout.any(), "the gate stays fresh"
+    assert len(captured) == 4
+    for kind in ("token", "wide"):
+        chosen = report["chosen"][kind]
+        assert chosen == f"{kind}-lr0.01"
+        assert report["random"] < report["position"] < captured[chosen]
+        assert captured[chosen] < report["best_possible"]
+        assert best[kind].readout.any()
+    assert not scorer.readout.any(), "the gate stays fresh"
+    shapes = [len(best[k].readout) for k in ("token", "wide")]
+    assert shapes == [16, 24]
 
 
-def test_predict_check_judges_the_recovered_lead():
+def test_predict_check_keeps_the_first_tests_held_out_rows():
+    order = list(range(3000))
+    training, held_out = predict_check.split_rows(order, 1536, 128)
+    assert held_out == list(range(768, 896))
+    assert len(training) == 1536 and not set(training) & set(held_out)
+    assert predict_check.split_rows(order, 768, 128)[0] == list(range(768))
+
+
+def test_predict_check_judges_scorers_against_random_and_the_token_scorer():
     rng = np.random.default_rng(0)
     labels = np.tile([0, 1], 200)
     noise = rng.normal(size=400)
-    gains = {"full": 4.0}
-    for rate in read_check.RATES:
-        gains |= {f"all-b4-r{rate}": 3.0, f"random-b4-r{rate}": 1.0}
-        gains[f"predicted-b4-r{rate}"] = 2.5
-    result = {
-        "labels": labels.tolist(),
-        "sources": ["a"] * 200 + ["b"] * 200,
-        "prompt_tokens": [100] * 400,
-        "policies": {
-            k: {"margins": (g * labels + noise).tolist(), "kept_tokens": [25] * 400}
-            for k, g in gains.items()
-        },
-    }
-    judged = predict_check.judge(result)
-    assert judged["predictable"] and 0.5 < judged["recovered"]["r0.25"] < 1
-    result["policies"]["predicted-b4-r0.25"] = result["policies"]["random-b4-r0.25"]
-    assert not predict_check.judge(result)["predictable"]
-    assert {a.name for a in predict_check.arms()} == set(gains) - {"full"}
+
+    def result(**gains):
+        gains = {"full": 4.0, "all": 3.0, "random": 1.0} | gains
+        return {
+            "ids": list(range(400)),
+            "labels": labels.tolist(),
+            "sources": ["a"] * 200 + ["b"] * 200,
+            "prompt_tokens": [100] * 400,
+            "policies": {
+                k if k == "full" else f"{k}-b4-r0.25": {
+                    "margins": (g * labels + noise).tolist(),
+                    "kept_tokens": [25] * 400,
+                }
+                for k, g in gains.items()
+            },
+        }
+
+    first = result(predicted_token=1.5, predicted_wide=1.5, predicted_segment=2.5)
+    judged = predict_check.judge(first)["scorers"]
+    assert not judged["predicted_wide-b4-r0.25"]["stronger"]
+    segment = judged["predicted_segment-b4-r0.25"]
+    assert segment["stronger"] and segment["predictable"]
+    assert 0.5 < segment["recovered"] < 1
+    # Another layer's run is held against the first run's token scorer.
+    later = result(predicted_token=2.5)
+    name = "predicted_token-b4-r0.25"
+    assert not predict_check.judge(later)["scorers"][name]["stronger"]
+    assert predict_check.judge(later, first)["scorers"][name]["stronger"]
+    later["ids"][0] = "other"
+    with pytest.raises(ValueError, match="other rows"):
+        predict_check.judge(later, first)
+    names = {a.name for a in predict_check.arms()}
+    assert names == set(first["policies"]) - {"full"}

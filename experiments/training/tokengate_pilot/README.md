@@ -458,3 +458,45 @@ full context 0.885:
   same kind are unlikely to help this scorer.
 - **Saved start:** `predict-check/scorer.pt`, the gate's scorer with its running
   scale (centred). An uncentred gate would need it fitted again.
+
+## Next: stronger scorers (built 2026-12-27, not run)
+
+The user's choice before the short tests. The gate's scorer sees one token at a
+time and had stopped improving, so `predict_check.py` now compares, with the model
+still frozen:
+
+- **`token`:** the gate's own scorer, 512 features (the first test's, refitted).
+- **`wide`:** the same with 2,048 features.
+- **`segment`:** the gate's scorer plus a two-layer transformer (width 256) over
+  the blocks of each 2,048-token segment
+  (`SegmentScorer` in [`token_gate.py`](../../../src/gleipnir/training/token_gate.py)).
+  It never looks past the segment, so finished segments keep their blocks when a
+  row grows.
+- **Layer 7** (`--layer 7`): each of the three on the states of layer 7, where the
+  model has read more of the text. At 26% kept this lowers the ceiling on the
+  speedup from about 3.0x to 2.4x. Reads then come from the layers above 7.
+
+1,024 training rows, four epochs, the `share` target, learning rates 3e-4 and
+1e-3 chosen on the first test's 128 held-out rows; the same 1,024 ID rows, 25%
+kept only.
+
+**Rule:** a scorer counts as stronger if it leads layer 3's `token` scorer by at
+least 0.02 ID macro pAUROC@20 and the paired bootstrap interval excludes zero. The
+best stronger scorer becomes the gate's start; at layer 7 its lead must be worth
+the lower speedup, which is the user's call. If none is stronger, the gate starts
+from the `token` scorer. Five comparisons, so a bare pass is weak evidence.
+
+```bash
+go() { torchrun --standalone --nproc_per_node=2 -m \
+  experiments.training.tokengate_pilot.predict_check run --snapshot "$SNAPSHOT" \
+  --adapter results/tokengate_pilot/ungated-epoch/adapter \
+  --overrides experiments/training/tokengate_pilot/tuned.json "$@"; }
+go --output results/tokengate_pilot/scorers-l3
+go --output results/tokengate_pilot/scorers-l7 --layer 7
+python -m experiments.training.tokengate_pilot.predict_check judge \
+  --output results/tokengate_pilot/scorers-l7 \
+  --baseline results/tokengate_pilot/scorers-l3
+```
+
+The first test's command and settings (`top` target, 768 rows, 12.5% kept) are at
+commit `c60cb965`; its saved results still judge with the current script.

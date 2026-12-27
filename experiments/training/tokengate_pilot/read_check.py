@@ -62,6 +62,36 @@ def pauroc(labels: np.ndarray, scores: np.ndarray, groups: list[np.ndarray]) -> 
     )
 
 
+def lead(
+    result: dict[str, Any], margins: list[float], other: list[float], draws: int = 400
+) -> dict[str, float]:
+    """How far ``margins`` lead ``other`` in macro pAUROC on ``result``'s rows,
+    with a paired bootstrap interval (rows drawn within source and label)."""
+    labels, sources = np.array(result["labels"]), np.array(result["sources"])
+    names = sorted(set(sources))
+    a, b = np.array(margins), np.array(other)
+
+    def gap(rows: np.ndarray) -> float:
+        groups = [np.flatnonzero(sources[rows] == s) for s in names]
+        y = labels[rows]
+        return pauroc(y, a[rows], groups) - pauroc(y, b[rows], groups)
+
+    cells = [
+        np.flatnonzero((sources == s) & (labels == y)) for s in names for y in (0, 1)
+    ]
+    pick = np.random.default_rng(0)
+    found = [
+        gap(np.concatenate([c[pick.integers(0, len(c), len(c))] for c in cells]))
+        for _ in range(draws)
+    ]
+    low, high = np.quantile(found, (0.025, 0.975))
+    return {
+        "lead": gap(np.arange(len(labels))),
+        "low": float(low),
+        "high": float(high),
+    }
+
+
 def judge(result: dict[str, Any], *, draws: int = 200) -> dict[str, Any]:
     """Every arm's quality on the sampled rows, and each read order's lead over
     random blocks of the same size and rate with a paired bootstrap interval
@@ -100,7 +130,7 @@ def judge(result: dict[str, Any], *, draws: int = 200) -> dict[str, Any]:
     passed = []
     for name, row in table.items():
         order, _, rest = name.partition("-")
-        if order not in ("all", "decision", "predicted"):
+        if order == "full" or order == "random":
             continue
         other = f"random-{rest}"
         lead = sampled[name] - sampled[other]
