@@ -1,6 +1,6 @@
 # TokenGate pilot for Gleipnir 2 35B on two H100s
 
-Status: stages 0 and 1 done, stage 2 started
+Status: paused (user, 2026-12-27) after stage 2 and an OOD check
 ([record](../../experiments/training/tokengate_pilot/README.md)): no gated
 epoch reaches the bar at 25% kept, and results vary widely with the seed.
 Further runs wait for the user. User direction, 2026-12-25: prototype on Lambda H100s, then train the
