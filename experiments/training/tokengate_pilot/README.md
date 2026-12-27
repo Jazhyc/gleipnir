@@ -459,7 +459,7 @@ full context 0.885:
 - **Saved start:** `predict-check/scorer.pt`, the gate's scorer with its running
   scale (centred). An uncentred gate would need it fitted again.
 
-## Next: stronger scorers (built 2026-12-27, not run)
+## Stronger scorers and a later layer: no gain (2026-12-27)
 
 The user's choice before the short tests. The gate's scorer sees one token at a
 time and had stopped improving, so `predict_check.py` now compares, with the model
@@ -491,12 +491,39 @@ go() { torchrun --standalone --nproc_per_node=2 -m \
   experiments.training.tokengate_pilot.predict_check run --snapshot "$SNAPSHOT" \
   --adapter results/tokengate_pilot/ungated-epoch/adapter \
   --overrides experiments/training/tokengate_pilot/tuned.json "$@"; }
-go --output results/tokengate_pilot/scorers-l3
-go --output results/tokengate_pilot/scorers-l7 --layer 7
+go --output results/tokengate_pilot/scorers/l3
+go --output results/tokengate_pilot/scorers/l7 --layer 7
 python -m experiments.training.tokengate_pilot.predict_check judge \
-  --output results/tokengate_pilot/scorers-l7 \
-  --baseline results/tokengate_pilot/scorers-l3
+  --output results/tokengate_pilot/scorers/l7 \
+  --baseline results/tokengate_pilot/scorers/l3
 ```
 
 The first test's command and settings (`top` target, 768 rows, 12.5% kept) are at
 commit `c60cb965`; its saved results still judge with the current script.
+
+### Result: none is stronger
+
+ID macro pAUROC@20 on the 1,024 rows at 26% kept (25% nominal), with the mean label
+loss in brackets (`results/tokengate_pilot/scorers/{l3,l7}`):
+
+| Blocks kept | Gate at layer 3 | Gate at layer 7 |
+| --- | --- | --- |
+| Full context | 0.885 (0.242) | 0.887 (0.238) |
+| Real reads | 0.849 (0.311) | 0.838 (0.340) |
+| `token` | 0.797 (0.328) | 0.804 (0.338) |
+| `wide` | 0.802 (0.320) | 0.794 (0.344) |
+| `segment` | 0.794 (0.331) | 0.797 (0.343) |
+| Random | 0.722 (0.360) | 0.769 (0.337) |
+
+- **Against layer 3's `token`,** the five others range from -0.003 to +0.006 and
+  every interval includes zero (the best, `token` at layer 7: +0.006
+  [-0.013, +0.022]). The rule asked for +0.02.
+- **Reads captured** on the held-out rows: 44.0-44.1% at layer 3 (best possible
+  48.7%) and 44.2-44.3% at layer 7 (49.3%). No scorer does better on its training
+  rows, so size is not what limits them. More data of a different scale was not
+  tried; 768 to 1,024 rows moved `token` from 43.7% to 44.0%.
+- **At layer 7 choosing matters less:** random blocks do better there
+  (+0.048 [+0.016, +0.076] against layer 3), the real reads do no better, and no
+  scorer's lead over random excludes zero.
+- **Decision by the rule:** the gate stays at layer 3 and starts from
+  `scorers/l3/scorer-token.pt`.

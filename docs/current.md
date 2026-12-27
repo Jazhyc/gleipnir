@@ -225,8 +225,9 @@ them.
   0.750), and centring, keep rates of 10-50% and matching the full pass gave no
   clear gain. The blocks the full model reads most do work without any training
   (0.849 against 0.722 for random blocks and 0.885 at full context on 1,024 ID
-  rows), and a scorer at layer 3 that predicts them reaches 0.795, so starting the
-  gate from that scorer is proposed. The next run and the OOD
+  rows), and a scorer at layer 3 that predicts them reaches 0.795. Larger
+  scorers and layer 7 did no better, so starting the gate from that scorer is
+  proposed. The next run and the OOD
   check wait for the user.
 - **Left from the 2026-12-16 queue** (paused). Evaluation speed was worked
   on 2026-12-17 on a B300. The nightly re-profile found no reason to move the
