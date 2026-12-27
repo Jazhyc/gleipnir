@@ -396,7 +396,7 @@ About 17% kept (12.5% nominal):
   was switched off and the stages exchanged tensors through host memory. Full
   context reproduced the saved scores on the small test (correlation 0.999).
 
-## Next: can layer 3 predict those reads? (built 2026-12-27, not run)
+## Can layer 3 predict those reads? Partly, enough to start from (2026-12-27)
 
 The user's choice before starting the gate from the reads. `predict_check.py`
 keeps the model frozen and trains only copies of the gate's scorer.
@@ -429,3 +429,32 @@ torchrun --standalone --nproc_per_node=2 -m \
 python -m experiments.training.tokengate_pilot.predict_check judge \
   --output results/tokengate_pilot/predict-check
 ```
+
+### Result: passed
+
+ID macro pAUROC@20 on the 1,024 rows (`results/tokengate_pilot/predict-check`),
+full context 0.885:
+
+| Blocks kept | 26% kept (25% nominal) | 17% kept (12.5% nominal) |
+| --- | --- | --- |
+| Real reads | 0.849 | 0.806 |
+| **Predicted reads** | **0.795** | **0.732** |
+| Random | 0.722 | 0.619 |
+| Predicted lead over random | +0.073 [+0.026, +0.123] | +0.112 [+0.055, +0.157] |
+| Share of the real reads' lead recovered | 57% | 60% |
+
+- **Passed, not by much:** the rule asked for half of the lead.
+- **Level with three of the four trained gates** on the same rows and share kept
+  (0.783, 0.783, 0.800), without a trained adapter; below the best (0.862) by
+  0.068 [0.036, 0.095], and 0.090 [0.063, 0.118] below full context.
+- **Reads captured at 25% kept,** on 128 training rows held out of the fit: real
+  reads 48.7%, predicted 43.7%, place in the segment alone 33.9%, random 26.6%.
+  The scorer uses the text, not only the place.
+- **Capture overstates quality:** the scorer closes 77% of the gap in reads and
+  57% in pAUROC, so the reads it misses matter more than their share.
+- **Settings:** `share` at 1e-3 was chosen. `share` captured 43.5-43.7% at any
+  learning rate, `top` 42.1-42.6%. Loss barely fell after the first epoch and
+  held-out rows did no worse than training rows, so more epochs or rows of the
+  same kind are unlikely to help this scorer.
+- **Saved start:** `predict-check/scorer.pt`, the gate's scorer with its running
+  scale (centred). An uncentred gate would need it fitted again.
