@@ -656,3 +656,35 @@ go() { torchrun --standalone --nproc_per_node=2 -m \
 go train --adapter $A/ungated-epoch/adapter
 go score --adapter $A/gated-informed/adapter
 ```
+
+### Result: best run so far, but misses the bar at 25%
+
+ID macro pAUROC@20, all 3,012 rows (`results/tokengate_pilot/gated-informed`);
+seeds 0 and 1 are the earlier 1-50% epochs:
+
+| Kept (nominal) | Gate | Random blocks | Against own full context | Seed 0 | Seed 1 |
+| --- | --- | --- | --- | --- | --- |
+| 100% | **0.9403** | | | 0.9132 | 0.9114 |
+| 51% (50%) | **0.9299** | 0.8969 | -0.010 [-0.016, -0.004] | 0.9147 | 0.8902 |
+| 26% (25%) | **0.8886** | 0.7756 | -0.052 [-0.064, -0.040] | 0.8727 | 0.7954 |
+| 14% (10%) | 0.8412 | 0.6553 | -0.099 | 0.8119 | 0.7155 |
+| 10% (5%) | 0.7925 | 0.5981 | -0.148 | 0.7664 | 0.6684 |
+| 8% (2%) | 0.7413 | not run | -0.199 | 0.7007 | 0.6266 |
+
+- **Fails the rule:** it beats random blocks by 0.113 [0.087, 0.134] at 26% kept but
+  loses 0.052, where 0.02 is allowed.
+- **Best gated epoch at every rate:** at 26% kept +0.016 [0.001, 0.032] over seed 0
+  and +0.093 [0.074, 0.114] over seed 1.
+- **Full context improved more than pruning did:** +0.030 [0.022, 0.039] over the
+  ungated epoch it started from. So half the tokens now beat that monitor at full
+  context by 0.019 [0.010, 0.028], and a quarter is 0.022 [0.008, 0.036] below it.
+- **What raised it is not known.** The adapter had a second epoch, with a pruned
+  pass beside each full one. No ungated second epoch exists to tell these apart.
+- **Where the loss is:** at 26% kept Gloom Exfiltration falls from 0.925 to 0.833,
+  Test Stride from 0.956 to 0.944.
+- **Thresholds** at the same nominal share do worse than fixed shares here, but
+  keep less (19% against 26% at 25%), so they are not matched.
+- **Training loss:** over updates 161-240 full 0.140 and pruned 0.174, against
+  0.140 and 0.193 for seed 0. It did not show the full-context gain.
+- One seed; OOD not scored. 245 updates in 2 h 4 min; the rental took 3.5 h and
+  about $33.

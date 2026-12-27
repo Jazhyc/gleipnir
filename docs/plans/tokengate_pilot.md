@@ -151,6 +151,8 @@ projections shift the scores.
   with agreeing seeds, and reach 0.853 and 0.835 on ID at 26% kept (one seed each;
   `start_tests.py`). Approved 2026-12-27: one full epoch from the scorer and the
   ungated epoch's adapter, at training keep rates of 1-50% (`informed.json`).
+  It is the best gated run at every rate, 0.930 at 51% kept and 0.889 at 26%, but
+  its full context rose to 0.940, so it loses 0.052 at 26% and misses the bar.
   Longer term the user prefers a simpler recipe that works from a fresh start: fit
   the scorer on the unadapted model's reads, then train one gated epoch with a fresh
   adapter from it. Untested: whether that model's reads are as good a guide.
