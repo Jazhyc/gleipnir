@@ -229,7 +229,9 @@ them.
   scorers and layer 7 did no better, and short tests that start the gate from that
   scorer reach 0.853 (0.896 at full context, one seed), and a full epoch from it is
   the best gated run (0.940 at full context, 0.930 at 51% kept, 0.889 at 26%) but
-  still loses 0.052 at 26%. The next run and the OOD check wait for the user.
+  still loses 0.052 at 26%. On OOD it falls to 0.882 at full context (candidate
+  0.899) and 0.848 at 51% kept, so the ID gain does not carry over. The next step
+  waits for the user.
 - **Left from the 2026-12-16 queue** (paused). Evaluation speed was worked
   on 2026-12-17 on a B300. The nightly re-profile found no reason to move the
   pin ([result](../experiments/evaluation/qwen4_ood/README.md#result-96-trajectories-pin-against-nightly-2026-12-17-b300)).

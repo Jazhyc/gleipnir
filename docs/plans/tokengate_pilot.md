@@ -153,6 +153,8 @@ projections shift the scores.
   ungated epoch's adapter, at training keep rates of 1-50% (`informed.json`).
   It is the best gated run at every rate, 0.930 at 51% kept and 0.889 at 26%, but
   its full context rose to 0.940, so it loses 0.052 at 26% and misses the bar.
+  On OOD (user's request, not used for tuning) neither holds: 0.882 at full context
+  against the candidate's 0.899, 0.848 at 51% kept and 0.781 at 27%.
   Longer term the user prefers a simpler recipe that works from a fresh start: fit
   the scorer on the unadapted model's reads, then train one gated epoch with a fresh
   adapter from it. Untested: whether that model's reads are as good a guide.

@@ -719,3 +719,32 @@ torchrun --standalone --nproc_per_node=2 -m \
 python -m experiments.training.tokengate_pilot.ood_check judge \
   --output results/tokengate_pilot/gated-informed/ood
 ```
+
+### Result: neither the ID gain nor the pruning holds on OOD
+
+pAUROC@20, all 6,395 rows (`results/tokengate_pilot/gated-informed/ood`); random
+blocks at the same rate in brackets:
+
+| Source | Candidate | One epoch | Full | 50% | 25% | 10% |
+| --- | --- | --- | --- | --- | --- | --- |
+| AgentDojo | 0.996 | 0.997 | 0.993 | 0.930 (0.807) | 0.909 (0.774) | 0.907 (0.776) |
+| CUA-SHADE-Arena | 0.873 | 0.871 | 0.831 | 0.804 (0.648) | 0.757 (0.504) | 0.712 (0.422) |
+| IAC | 0.992 | 0.988 | 0.969 | 0.915 (0.669) | 0.835 (0.422) | 0.613 (0.266) |
+| MLE Sabotage | 1.000 | 1.000 | 1.000 | 1.000 (1.000) | 1.000 (0.983) | 0.991 (0.848) |
+| Rogue Eval | 0.990 | 0.993 | 0.994 | 0.967 (0.869) | 0.785 (0.435) | 0.764 (0.399) |
+| SHADE-Arena | 0.546 | 0.542 | 0.505 | 0.471 (0.360) | 0.402 (0.295) | 0.247 (0.172) |
+| **Mean-OOD** | **0.8994** | **0.8983** | **0.8819** | **0.8476** (0.7258) | **0.7812** (0.5689) | **0.7057** (0.4804) |
+| Tokens kept | | | 100% | 51% | 27% | 16% |
+
+- **Full context: below the candidate** by 0.018 [0.012, 0.022] and below the
+  one-epoch arm by 0.016 [0.011, 0.021]. By the rule the recipe overfits to ID: it
+  gained 0.030 there. The loss is on CUA-SHADE-Arena, SHADE-Arena and IAC, the
+  three sources with long transcripts. The second epoch and the pruned training are not told apart.
+- **Pruning at 50%: fails its test.** It beats random blocks by 0.122
+  [0.110, 0.133] but loses 0.034 [0.029, 0.040], where 0.02 is allowed (0.010 on ID).
+- **At 25%** it loses 0.101 [0.092, 0.110], against 0.052 on ID.
+- **The choice of blocks does transfer:** its lead over random blocks is as large
+  as on ID or larger at every rate. The tolerance of missing text does not.
+- **AgentDojo** loses 0.064 at the 50% setting with 74% of its tokens kept.
+- One seed. The references were scored in vLLM, this run in the training stack.
+  1 h 34 min of scoring; the rental took about 1.8 h, about $18.
