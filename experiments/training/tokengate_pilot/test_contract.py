@@ -11,6 +11,7 @@ from experiments.training.tokengate_pilot import (
     compare,
     data,
     gate_tests,
+    ood_check,
     predict_check,
     read_check,
     run,
@@ -496,3 +497,48 @@ def test_short_tests_score_id_rows_as_the_block_check_does():
     }
     assert table["gate-b4-r0.25"]["macro_pauroc_at_20"] == pytest.approx(1)
     assert table["gate-b4-r0.25"]["over_random"] > 0.2
+
+
+def test_ood_check_merges_sources_and_compares_paired_rows():
+    suite = json.loads(ood_check.CONTRACT.read_text())
+    chosen = ood_check.policies(suite)
+    assert chosen["full"] is None and len(chosen) == 7
+    assert all(p.min_tokens == 512 for p in chosen.values() if p is not None)
+    assert chosen["random-0.5"].order == "random" and chosen["gate-0.1"].rate == 0.1
+    assert len(set(suite["sources"])) == 6
+
+    noise = np.random.default_rng(0)
+    parts, reference = [], {}
+    for source in ("a", "b"):
+        labels = np.array([0, 1] * 60)
+        ids = [f"{source}{i}" for i in range(120)]
+
+        def margins(signal, labels=labels):
+            return (labels * signal + noise.normal(0, 1, 120)).tolist()
+
+        reference |= dict(zip(ids, margins(1.0), strict=True))
+        signals = {"full": 4.0, "gate-0.25": 3.0, "random-0.25": 0.5}
+        parts.append(
+            {
+                "ids": ids,
+                "sources": [source] * 120,
+                "labels": labels.tolist(),
+                "prompt_tokens": [100] * 120,
+                "policies": {
+                    k: {
+                        "margins": margins(v),
+                        "kept_tokens": [100 if k == "full" else 30] * 120,
+                    }
+                    for k, v in signals.items()
+                },
+            }
+        )
+    found = ood_check.judge(ood_check.merge(parts), {"old": reference}, draws=50)
+    gate = found["policies"]["gate-0.25"]
+    assert found["rows"] == 240 and gate["kept"] == pytest.approx(0.3)
+    assert gate["mean"] == pytest.approx(np.mean(list(gate["sources"].values())))
+    assert gate["over_random"]["low"] > 0 > gate["over_full"]["lead"]
+    assert found["policies"]["full"]["over"]["old"]["low"] > 0
+    assert "over" not in found["policies"]["random-0.25"]
+    # Partial results are judged on the sources that are done.
+    assert ood_check.judge(parts[0], {"old": reference}, draws=5)["sources"] == ["a"]

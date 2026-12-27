@@ -688,3 +688,34 @@ seeds 0 and 1 are the earlier 1-50% epochs:
   0.140 and 0.193 for seed 0. It did not show the full-context gain.
 - One seed; OOD not scored. 245 updates in 2 h 4 min; the rental took 3.5 h and
   about $33.
+
+## OOD at several keep rates (frozen 2026-12-27, before scoring)
+
+Does `gated-informed`'s ID gain, and its pruning, hold on the strict OOD suite? The
+user asked for this to decide whether the direction deserves more compute.
+
+- **What:** the same adapter and gate, all 6,395 student-prompt rows
+  (`ood_check.py`, [`ood.json`](ood.json)): full context, the gate at 50%, 25% and
+  10%, and random blocks at the same rates. Mean-OOD pAUROC@20 over the six
+  sources, per source, with paired intervals.
+- **References, same rows:** the Gleipnir 2 candidate (0.8994) and `fast-lr5e-5`
+  (0.8983), the one-epoch arm that the ungated epoch reproduces. Both were scored
+  in vLLM; on ID the training stack agrees with it (correlation 0.996-0.999).
+- **Reading, full context:** three seeds spanned 0.005 on OOD. Within 0.01 of the
+  candidate, the ID gain costs nothing on OOD but does not carry over; 0.01 or more
+  above, it carries over; 0.01 or more below, the recipe overfits to ID.
+- **Reading, pruning:** worth more compute if at 50% kept the gate loses at most
+  0.02 against its own full context and beats random blocks with an interval that
+  excludes zero. At 25% the same test is the pilot's bar.
+- **Not for tuning:** no setting, rate or arm is chosen on these rows.
+- **Threshold policies are left out:** on ID they did no better than fixed shares.
+
+```bash
+torchrun --standalone --nproc_per_node=2 -m \
+  experiments.training.tokengate_pilot.ood_check run \
+  --output results/tokengate_pilot/gated-informed/ood --snapshot "$SNAPSHOT" \
+  --adapter results/tokengate_pilot/gated-informed/adapter \
+  --overrides experiments/training/tokengate_pilot/informed.json
+python -m experiments.training.tokengate_pilot.ood_check judge \
+  --output results/tokengate_pilot/gated-informed/ood
+```
