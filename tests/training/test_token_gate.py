@@ -243,6 +243,7 @@ def test_random_order_ignores_scores_and_keeps_the_same_amount():
 
 
 def test_scores_are_scaled_by_a_running_size_that_stays_fixed_afterwards():
+    torch.manual_seed(0)  # a small draw is damped by SCORE_EPS
     layout = GatedLayout((41,), ((0, 40),), 16, 4)
     scorer = BlockScorer(6, 10)
     torch.nn.init.normal_(scorer.readout, std=1e-2)
