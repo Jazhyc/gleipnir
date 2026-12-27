@@ -191,6 +191,22 @@ Nothing below has been tested.
   scores would need a calibration check. An alternative is to measure each block's
   effect on the monitor's score by hiding random sets of blocks; that costs many
   passes per transcript and undervalues repeated evidence.
+- **Gate pretraining** (user's idea, 2026-12-27). Train only the gate, with
+  the model frozen, on a few billion tokens of relevant unlabelled text by
+  next-token prediction, then tune the whole model on the task. This gives a
+  loss at every predicted token and far more varied text than the training set.
+  To match monitoring, prune the earlier context and predict a later window that
+  is never pruned. The window should sit far from the context, or the recent
+  blocks should always be kept, or the gate learns mostly to keep the latest
+  blocks; the block check found the reads of all later tokens a good guide, but the
+  decision token's own reads weak. In the final step, freeze the gate or give it a
+  very low learning rate, so that the task loss cannot pull it back toward the
+  training set; the frozen-scorer short tests point that way. Keep the text clear
+  of the OOD sources' tasks and generators. Rough cost, unmeasured: 20-40 H100
+  hours for two billion tokens. Cheap first test: train the gate on about 100M
+  tokens and score the ungated adapter, unchanged, on ID at 25% kept, against the
+  scorer that predicts reads (0.795), random blocks (0.722) and the real reads
+  (0.849). Scale up only if it clearly beats 0.795 and holds on OOD.
 - **Why it could help OOD.** Neither teacher needs labels, so the scorer could
   learn from a wider range of transcripts than the training set, separately from
   the monitor's adapter. Calibrated scores would also allow pruning by threshold
