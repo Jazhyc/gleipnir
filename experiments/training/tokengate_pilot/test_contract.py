@@ -427,5 +427,12 @@ def test_start_tests_change_only_the_start_and_judge_by_the_rule():
     assert judged["informed"]["lead_over_zero"] == pytest.approx(0.0633, abs=1e-3)
     assert not judged["frozen"]["passed"], "one seed loses to random blocks"
     assert judged["zero"]["gap_to_full"] == pytest.approx(0.1133, abs=1e-3)
+    # After two seeds: one loss to random blocks, or a high mean, ends an arm.
+    assert not start_tests.stopped(losses([0.24, 0.25, 0.9]))
+    assert start_tests.stopped(losses([0.20, 0.27, 0.1]))
+    assert start_tests.stopped(losses([0.29, 0.30, 0.1], random=0.35))
+    short = {k: v[:2] for k, v in losses([0.2, 0.2, 0.2]).items()}
+    found = start_tests.judge(losses([0.24, 0.35, 0.23]), {"x": short})["x"]
+    assert found["seeds"] == 2 and not found["passed"], "a pass needs three seeds"
     with pytest.raises(ValueError, match="different rows"):
         start_tests.judge(losses([0.2] * 3), {"x": {"full": noise[:, :9]}})

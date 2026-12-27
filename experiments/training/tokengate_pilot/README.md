@@ -562,6 +562,12 @@ The seeds' spread and the start's own loss before training (one extra check) are
 reported too. The starting adapter was trained on these rows, so the losses are
 lower than on new text.
 
+**Stopping rule** (the user, 2026-12-27, before any result): after two seeds of
+each arm, an arm gets no third seed if it lost to random blocks at 25% kept in
+either seed or its mean loss there is above 0.29, from where the third seed would
+need about 0.18 to pass (full context: 0.164). A pass still needs three seeds, so
+stopping can only end failures early.
+
 About 2 h 40 min and $26 on two H100s, by the matching tests' 23 minutes a test.
 
 ```bash
@@ -571,6 +577,7 @@ torchrun --standalone --nproc_per_node=2 -m \
   --adapter results/tokengate_pilot/ungated-epoch/adapter --snapshot "$SNAPSHOT" \
   --overrides experiments/training/tokengate_pilot/keep_10_50.json \
   --final-only --held-out 576 --output results/tokengate_pilot/start-tests
+# In practice: the first four variants, then those `start_tests third` writes.
 python -m experiments.training.tokengate_pilot.start_tests judge \
   results/tokengate_pilot/start-tests
 ```
