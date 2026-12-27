@@ -621,3 +621,38 @@ at step 80, kept in `cancelled/`). ID macro pAUROC@20, one seed each:
   at 26% kept and 0.021 [0.003, 0.043] at full context, with one seed. The
   training rows flatter pruning, as the starting adapter had seen them.
 - **Kept:** `start-tests/{informed,frozen}-s3-adapter`.
+
+## Full epoch from the informed start (frozen 2026-12-27, before launch)
+
+Does more training close the informed start's remaining gap of 0.04? One epoch,
+`gated-informed` ([`informed.json`](informed.json)), at the user's request.
+
+- **Recipe:** the short tests' `informed` arm on all rows. It starts from the
+  ungated epoch's adapter and `scorers/l3/scorer-token.pt`; centred scores, their
+  effect faded in over 60 updates, scorer at 1e-5, gains and temperatures at 1e-4,
+  adapter at 5e-5. 245 updates of 32 rows, against the tests' 240 steps of 4, so
+  the step counts carry over.
+- **Keep rates:** 1-50% while training (log-uniform, median 7%), where the short
+  tests used 10-50%. The user's choice, for better pruning at low rates; the start
+  has not been tested with them.
+- **Arm choice:** the short tests' rule named `frozen` for its training-row loss.
+  `informed` runs instead because ID decides and it led there (one seed).
+- **Rule** (stage 2's): at 25% nominal the gate loses at most 0.02 ID macro
+  pAUROC@20 against the same run's full context and beats random blocks. All 3,012
+  rows, `compare.py gated`. OOD is not scored.
+- **Comparisons:** the two earlier 1-50% epochs (0.873 and 0.795 at 25%), then the
+  centred and 10-50% ones (0.789, 0.820) and the ungated epoch (0.9106).
+- **Confound:** this adapter gets two epochs in all, the earlier gated ones one from
+  scratch. A gain over them is the whole recipe's, and training losses are lower
+  because the adapter has seen the rows. One seed.
+- **Stop:** nonfinite values, out of memory, or projected spend above $60. About
+  3.7 h and $36 on two H100s, by the earlier epochs' times.
+
+```bash
+A=results/tokengate_pilot; P=experiments/training/tokengate_pilot
+go() { torchrun --standalone --nproc_per_node=2 -m \
+  experiments.training.tokengate_pilot.run "$@" --gated --name gated-informed \
+  --snapshot "$SNAPSHOT" --overrides $P/informed.json; }
+go train --adapter $A/ungated-epoch/adapter
+go score --adapter $A/gated-informed/adapter
+```

@@ -558,16 +558,27 @@ class GatedPipeline:
 
 
 def optimizer_groups(
-    stage: GatedStage, *, lr: float, gate_lr: float, weight_decay: float
+    stage: GatedStage,
+    *,
+    lr: float,
+    gate_lr: float,
+    weight_decay: float,
+    scorer_lr: float | None = None,
 ) -> list[dict[str, Any]]:
-    """AdamW groups: the adapter, the gate's matrices, and its readout, gains
-    and temperatures, which take no weight decay."""
+    """AdamW groups: the adapter, the scorer's matrices and readout, and the
+    gate's gains and temperatures. Only matrices take weight decay. The scorer
+    trains at ``scorer_lr``, by default the gate's rate."""
     named = stage.parameters()
-    gate = [p for n, p in named if n.startswith("token_gate.")]
+    gate = [(n, p) for n, p in named if n.startswith("token_gate.")]
+    scorer = [p for n, p in gate if n.startswith("token_gate.scorer.")]
+    rest = [p for n, p in gate if not n.startswith("token_gate.scorer.")]
+    scorer_lr = gate_lr if scorer_lr is None else scorer_lr
     groups = [
         ([p for n, p in named if not n.startswith("token_gate.")], lr, weight_decay),
-        ([p for p in gate if p.ndim > 1], gate_lr, weight_decay),
-        ([p for p in gate if p.ndim <= 1], gate_lr, 0.0),
+        ([p for p in scorer if p.ndim > 1], scorer_lr, weight_decay),
+        ([p for p in scorer if p.ndim <= 1], scorer_lr, 0.0),
+        ([p for p in rest if p.ndim > 1], gate_lr, weight_decay),
+        ([p for p in rest if p.ndim <= 1], gate_lr, 0.0),
     ]
     return [
         {"params": params, "lr": rate, "weight_decay": decay}

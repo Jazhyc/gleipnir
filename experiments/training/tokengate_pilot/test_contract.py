@@ -15,6 +15,7 @@ from experiments.training.tokengate_pilot import (
     read_check,
     run,
 )
+from gleipnir.training.gated_pipeline import optimizer_groups
 
 
 def test_the_contract_fits_the_trainers_validators():
@@ -358,7 +359,7 @@ def test_informed_start_loads_the_scorer_and_fades_it_in(tmp_path, monkeypatch):
     assert torch.equal(scorer.readout, saved["readout"]) and scorer.centred
     strengths = []
     for step in range(6):
-        gate_tests.fade_in(stage, variant, step)
+        run.fade_in(stage, variant["fade_in"], step)
         strengths.append(float(scorer.strength))
     assert strengths == [0.25, 0.5, 0.75, 1, 1, 1]
     rates = {"matrices": "adamw", "matrix_lr": 1e-5, "readout_lr": 1e-5, "lr": 1e-4}
@@ -370,12 +371,41 @@ def test_informed_start_loads_the_scorer_and_fades_it_in(tmp_path, monkeypatch):
     assert len(found) == len(named)
     for name, parameter in named.items():
         assert found[id(parameter)] == (1e-5 if name.startswith("scorer.") else 1e-4)
+    # The full run steps the same parameters at the same rates.
+    recipe = run.config(run.CONFIG.parent / "informed.json")["gate"]
+    for g in optimizer_groups(
+        stage,
+        lr=5e-5,
+        gate_lr=1e-4,
+        weight_decay=0.0,
+        scorer_lr=recipe["scorer_learning_rate"],
+    ):
+        for p in g["params"]:
+            assert found.pop(id(p), 5e-5) == g["lr"]
+    assert not found
     # The next variant's zero start keeps nothing of it.
     gate_tests.prepare(stage, {}, start, centred=False)
     assert not scorer.readout.any() and not scorer.centred and scorer.strength == 1
     for bad in ({"frozen": True}, {"fade_in": 4}):
         with pytest.raises(ValueError, match="only a trained scorer"):
             gate_tests.prepare(stage, bad, start, centred=False)
+
+
+def test_the_full_informed_run_changes_only_the_short_tests_keep_rates():
+    from experiments.training.tokengate_pilot import start_tests
+
+    folder = run.CONFIG.parent
+    full, narrow = (
+        run.config(folder / f"{n}.json") for n in ("informed", "keep_10_50")
+    )
+    assert {k for k in full if full[k] != narrow[k]} == {"gate"}
+    assert run.gate_settings(full) == {"low_rate": 0.01, "high_rate": 0.5}
+    short = start_tests.variants()[0]
+    assert full["gate"]["start"] == short["start"]
+    assert full["gate"]["fade_in"] == short["fade_in"]
+    assert full["gate"]["scorer_learning_rate"] == short["matrix_lr"]
+    assert full["gate"]["centred"]
+    assert full["optimization"]["learning_rate"] == short["adapter_lr"]
 
 
 def test_frozen_scorer_leaves_only_the_adapter_to_train(tmp_path, monkeypatch):

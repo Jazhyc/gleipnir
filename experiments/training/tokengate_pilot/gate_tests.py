@@ -80,22 +80,9 @@ def prepare(
         return
     gate.scorer.centred = centred
     if variant.get("start"):
-        saved = torch.load(
-            run.ROOT / variant["start"], map_location="cpu", weights_only=True
-        )
-        if not saved["readout"].any():
-            raise ValueError("the start is an untrained scorer")
-        gate.scorer.load_state_dict(saved)
-        gate.scorer.centred = True
+        run.load_start(gate, variant["start"])
     if frozen:
         gate.scorer.strength.zero_()
-
-
-def fade_in(stage: Any, variant: dict[str, Any], step: int) -> None:
-    """Set the scores' effect on attention for a zero-based step."""
-    steps = variant.get("fade_in", 0)
-    if steps and stage.gate.scorer is not None:
-        stage.gate.scorer.strength.fill_(min(1.0, (step + 1) / steps))
 
 
 def optimizers(
@@ -372,7 +359,7 @@ def main() -> None:
                 for step, rows in enumerate(batches, 1):
                     for _, parameter in stage.parameters():
                         parameter.grad = None
-                    fade_in(stage, variant, step - 1)
+                    run.fade_in(stage, variant.get("fade_in", 0), step - 1)
                     metrics = pipeline.accumulate(rows, step - 1)
                     metrics["grad_norm"] = pipeline.clip()
                     for optimizer, schedule in stepped:

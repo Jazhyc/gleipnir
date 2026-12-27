@@ -191,7 +191,7 @@ def test_optimizer_step_moves_the_adapter_and_the_gate(tmp_path):
     optimizer = torch.optim.AdamW(
         optimizer_groups(stage, lr=1e-3, gate_lr=1e-3, weight_decay=0.1)
     )
-    assert [g["weight_decay"] for g in optimizer.param_groups] == [0.1, 0.1, 0.0]
+    assert [g["weight_decay"] for g in optimizer.param_groups] == [0.1, 0.1, 0.0, 0.0]
     before = {n: p.detach().clone() for n, p in stage.parameters()}
     with tiny.runtime():
         first = _pipeline(stage).update(tiny.features(), 0, optimizer)

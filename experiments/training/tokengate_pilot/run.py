@@ -174,6 +174,25 @@ def gate_settings(contract: dict[str, Any]) -> dict[str, float]:
     return out
 
 
+def load_start(gate: Any, path: str) -> None:
+    """Give the gate the scorer that ``predict_check.py`` trained (a path from the
+    repository root), centred as it was trained. Only one stage holds a scorer."""
+    if gate.scorer is None:
+        return
+    saved = torch.load(ROOT / path, map_location="cpu", weights_only=True)
+    if not saved["readout"].any():
+        raise ValueError("the start is an untrained scorer")
+    gate.scorer.load_state_dict(saved)
+    gate.scorer.centred = True
+
+
+def fade_in(stage: Any, steps: int, step: int) -> None:
+    """Raise the scores' effect on attention from nothing to full over ``steps``
+    steps; ``step`` is zero-based and zero ``steps`` leaves it alone."""
+    if steps and stage.gate.scorer is not None:
+        stage.gate.scorer.strength.fill_(min(1.0, (step + 1) / steps))
+
+
 def attention_context(gated: bool) -> Any:
     """Route gated layers to the GPU kernel with the bias built in."""
     if not gated:
@@ -264,10 +283,21 @@ def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
     stage, receipt = build_stage(
         contract, args.snapshot, link, gated=gated, adapter=args.adapter
     )
+    recipe = contract.get("gate", {}) if gated else {}
+    if start := recipe.get("start"):
+        if args.adapter is None or receipt["gate"] != "fresh":
+            raise ValueError("the trained scorer starts from its own adapter")
+        if not recipe.get("centred", True):
+            raise ValueError("the trained scorer is centred")
+        load_start(stage.gate, start)
+        receipt["gate"] = start
+    elif recipe.get("fade_in"):
+        raise ValueError("only a trained scorer can be faded in")
     groups = optimizer_groups(
         stage,
         lr=settings["learning_rate"],
         gate_lr=args.gate_lr,
+        scorer_lr=recipe.get("scorer_learning_rate"),
         weight_decay=settings["weight_decay"],
     )
     optimizer = torch.optim.AdamW(groups)
@@ -280,6 +310,8 @@ def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
     updates = total if args.updates is None else args.updates
     receipt.update(training=contract["training"], split=contract["split"])
     receipt["gate_settings"] = chosen
+    receipt["gate_recipe"] = recipe
+    receipt["adapter"] = args.adapter
     receipt.update(gated=gated, gate_learning_rate=args.gate_lr if gated else None)
     receipt.update(updates=updates, torch=torch.__version__, stage=link.rank)
     receipt["gpu"] = torch.cuda.get_device_name()
@@ -293,6 +325,7 @@ def train(args: argparse.Namespace, contract: dict[str, Any], link: Any) -> None
             begin = time.time()
             rate = scheduler.get_last_lr()[0]
             batch = [features[i] for i in batches[index]]
+            fade_in(stage, recipe.get("fade_in", 0), index)
             metrics = run.update(batch, index, optimizer, scheduler)
             torch.cuda.synchronize()
             row = {

@@ -1,0 +1,12 @@
+{
+  "status": "frozen 2026-12-27 before launch: one full epoch (seed 0) with the short tests' informed start: the ungated epoch's adapter, the scorer trained to predict the reads, training keep rates of 1-50% (the short tests used 10-50%)",
+  "training": {"qsa_attention_backend": "flex_qblock"},
+  "split": {"first_stage_layers": 19, "max_in_flight": 4, "max_in_flight_tokens": 60000},
+  "gate": {
+    "centred": true,
+    "keep_rates": [0.01, 0.5],
+    "start": "results/tokengate_pilot/scorers/l3/scorer-token.pt",
+    "scorer_learning_rate": 1e-5,
+    "fade_in": 60
+  }
+}
