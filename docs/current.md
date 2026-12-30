@@ -14,9 +14,11 @@ inventory: check the provider before assuming a machine or volume exists.
   million, ID 0.9185 and OOD 0.8973 against the BF16 merge's 0.9207 and 0.8994
   ([finding](findings/serving/gleipnir2_h100_serving.md)). The
   [version 2 image](../experiments/release_serving/gleipnir2/README.md), which
-  serves Gleipnir 2 alone, is a release candidate. Neither the image nor the
-  weights are published. Quality at contexts above 32K is not measured and out
-  of scope for now.
+  serves Gleipnir 2 alone, is a release candidate; it keeps the n-gram table in
+  host memory and serves 32 agent sessions with a mean wait of 2.0 s, or 0.31 s
+  with a host cache tier ([finding](findings/serving/gleipnir2_tracelab.md)). Neither the image nor the
+  weights are published. Prompts may fill the 1M-token window; quality above
+  32K is not measured and out of scope for now.
 - **Dropped for lack of funding (user, 2026-12-30):** the 1% and 0.1% FPR
   thresholds and the 4M-token context target. The release covers the native
   1M-token window.

@@ -75,6 +75,24 @@ random words, so this measures speed, not detection.
   lowers mean latency by at least 25% and completes more requests.
 - **Stop.** A trial pass that fails, or never hits the prefix cache, stops the
   runs until it is explained.
+- **Results**: [finding](../../../docs/findings/serving/gleipnir2_tracelab.md);
+  both rules were met.
+
+### 64 and 128 sessions (user, 2026-12-31; frozen before its runs)
+
+Question: where does the stack stop keeping up, and does an SSD tier behind the
+host tier move that point? A simulation of the trace puts the live contexts at
+10-14M tokens for 64 sessions and 23-25M for 128, against about 22M in 150 GiB,
+and new tokens at 14-32K and 23-49K a second against the GPU's 63K.
+
+- **Arms.** `protect` with the 150 GiB host tier (image `2.0-rc5`); the same with
+  vLLM's file tier on the local SSD behind it. Seed 0 only, 600 s a pass.
+- **Hypothesis.** 64 sessions fit the host tier, so the SSD changes little; at 128
+  it saves recomputation, unless reading a session back is slower than computing
+  it or the new tokens alone fill the GPU.
+- **Rule.** The SSD tier becomes an option of the image if at 128 sessions it
+  lowers mean latency by at least 25% and completes more requests, without
+  raising mean latency at 64 by more than 10%.
 
 ```bash
 python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs --image gleipnir-serve:2.0-rc4

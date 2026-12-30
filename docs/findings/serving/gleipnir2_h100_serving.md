@@ -98,3 +98,12 @@ repeats exactly. Differences are against the first row's scores.
   hyper-connections 20%, sparse attention 20%. Prompts under about 4K tokens
   take at least 75 ms, because launching some 1,450 kernels one by one takes
   longer than running them.
+
+## Version 2 image
+
+The [image](../../../experiments/release_serving/gleipnir2/README.md) keeps the
+n-gram table in host memory (user, 2026-12-30), unlike the runs above: scores are
+equal to rounding, the 96 trajectories run at 62.9K prompt tokens/s instead of 64.1K,
+and the prefix cache holds three times the tokens. A 1M-token prompt takes 26.8 s. A container is ready in 67 s,
+from about 265 s, mostly because DeepGEMM's compiled kernels ship in the image.
+Many sessions: [TraceLab replay](gleipnir2_tracelab.md).
