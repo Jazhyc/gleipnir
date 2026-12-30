@@ -25,6 +25,32 @@ def test_only_the_protect_arm_changes_the_image():
     assert tier[tier.index("--shm-size") + 1] == "166g"
 
 
+def test_main_passes_every_option_to_docker(monkeypatch, tmp_path):
+    seen = []
+    replay = tracelab_replay
+    monkeypatch.setattr(replay, "OUT", tmp_path)
+    monkeypatch.setattr(replay, "LOGS", tmp_path)
+    monkeypatch.setattr(replay, "load_reference_tokenizer", lambda path: None)
+    monkeypatch.setattr(replay.tracelab, "fetch", lambda path: path)
+    monkeypatch.setattr(replay.tracelab, "load", lambda path: [])
+    monkeypatch.setattr(replay.tracelab, "vocabulary", lambda tokenizer: [])
+    monkeypatch.setattr(replay.tracelab, "overhead", lambda tokenizer, words: 19)
+    monkeypatch.setattr(replay, "wait_ready", lambda: None)
+    monkeypatch.setattr(replay, "remove_container", lambda: None)
+    monkeypatch.setattr(replay.subprocess, "run", lambda c, **kw: seen.append(c))
+
+    async def passes(out, trace, args):
+        assert out.name == "protect_offload150g"
+
+    monkeypatch.setattr(replay, "passes", passes)
+    argv = "x --policy protect --image img --offload-gib 150 --source".split()
+    monkeypatch.setattr("sys.argv", argv)
+    replay.main()
+    started = " ".join(seen[0])
+    assert "prefill_scheduler.py:ro" in started
+    assert "--kv-offloading-size 150" in started
+
+
 def test_score_checks_the_token_count():
     def handler(request):
         body = json.loads(request.content)

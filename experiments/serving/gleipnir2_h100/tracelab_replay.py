@@ -168,7 +168,9 @@ def main() -> None:
     sessions = tracelab.load(tracelab.fetch(replay.TRACE_DIR))
     words = tracelab.vocabulary(tokenizer)
     trace = (sessions, words, tracelab.overhead(tokenizer, words))
-    command = docker_command(args.image, args.model, out, args.policy, args.offload_gib)
+    command = docker_command(
+        args.image, args.model, out, args.policy, args.offload_gib, args.source
+    )
     write_json(out / "command.json", {"command": command, "template": trace[2]})
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
     try:
