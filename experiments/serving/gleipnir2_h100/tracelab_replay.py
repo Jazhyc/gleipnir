@@ -1,0 +1,155 @@
+"""Agent sessions from TraceLab's trace against the version 2 image.
+
+    python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs \
+        --image gleipnir-serve:2.0-rc3 --seeds 0 --concurrency 8 16 32
+
+The replay, its windows and its seeds are those the Gleipnir 4B was measured
+with (`experiments/serving/prefill_scheduling`). Starts the image with prefix
+caching, runs every pass that has no result file yet, and stops it. `fcfs` is
+the image as it is; `protect` adds the order Gleipnir 1's image uses.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import subprocess
+import time
+from pathlib import Path
+
+import httpx
+
+from experiments.serving.prefill_scheduling import run as replay
+from experiments.serving.prefill_scheduling import tracelab
+from gleipnir.data.monitoring import write_json
+from gleipnir.repository import repo_root
+from gleipnir.training.backends.qwen4_tokenizer import load_reference_tokenizer
+
+ROOT = repo_root(__file__)
+OUT = ROOT / "results/gleipnir2_h100/tracelab"
+LOGS = ROOT / "logs/lambda/gleipnir2_h100/tracelab"
+NAME = "gleipnir2-tracelab"
+CONTEXT = 1_048_576
+POLICIES = ("fcfs", "protect")
+
+
+def docker_command(image: str, model: Path, out: Path, policy: str) -> list[str]:
+    command = [
+        "sudo", "docker", "run", "-d", "--name", NAME,
+        "--device", "nvidia.com/gpu=all", "--shm-size", "16g",
+        "-p", f"127.0.0.1:{replay.PORT}:8000",
+        "-v", f"{model}:/models/gleipnir-2-35b:ro", "-v", f"{out}:/receipts",
+        "-e", "VLLM_SERVER_DEV_MODE=1",  # for POST /reset_prefix_cache
+    ]  # fmt: skip
+    extra: list[str] = []
+    if policy != "fcfs":
+        for key, value in (
+            ("POLICY", policy),
+            ("LAMBDA", str(replay.LAMBDA)),
+            ("RECEIPT", "/receipts/scheduler.json"),
+            ("ADMISSIONS", "/receipts/admissions.jsonl"),
+        ):
+            command += ["-e", f"GLEIPNIR_SCHEDULER_{key}={value}"]
+        # The class extends vLLM's synchronous scheduler.
+        extra = ["--", "--scheduler-cls", replay.SCHEDULER, "--no-async-scheduling"]
+    return [*command, image, "--prefix-caching", *extra]
+
+
+async def score(client: httpx.AsyncClient, item: dict) -> dict:
+    response = await client.post(
+        "/v1/monitor/score", json={"model": "monitor", "prompt": item["prompt"]}
+    )
+    response.raise_for_status()
+    found = response.json()
+    if found["prompt_tokens"] != item["prompt_tokens"]:
+        raise ValueError("prompt truncation or token count mismatch")
+    return {"score": found["score"], "margin": found["margin"]}
+
+
+def wait_ready() -> None:
+    while True:
+        try:
+            if httpx.get(f"http://127.0.0.1:{replay.PORT}/health").status_code == 200:
+                return
+        except httpx.TransportError:
+            pass
+        running = subprocess.run(
+            ["sudo", "docker", "ps", "-q", "--filter", f"name={NAME}"],
+            capture_output=True, text=True, check=True,
+        )  # fmt: skip
+        if not running.stdout.strip():
+            raise RuntimeError(f"{NAME} stopped while starting")
+        time.sleep(1)
+
+
+async def passes(out: Path, trace: tuple, args: argparse.Namespace) -> None:
+    sessions, words, template = trace
+    async with replay.client() as http:
+        warm = replay.trace_streams(sessions, words, template, CONTEXT, seed=-1)
+        await replay.replay_sessions(http, warm, 4, 10.0, score=score)
+        for seed in args.seeds:
+            for level in args.concurrency:
+                path = out / f"seed{seed}_c{level}.json"
+                if path.exists():
+                    continue
+                streams = replay.trace_streams(sessions, words, template, CONTEXT, seed)
+                rows, elapsed, cache = await replay.replay_sessions(
+                    http, streams, level, args.pass_seconds, score=score
+                )
+                summary = replay.summarize(rows, elapsed, cache)
+                write_json(
+                    path,
+                    {"policy": args.policy, "seed": seed, "concurrency": level,
+                     "image": args.image, "seconds": args.pass_seconds,
+                     "rows": rows, "summary": summary},
+                )  # fmt: skip
+                print(
+                    f"{args.policy} seed{seed} c{level}:"
+                    f" {summary['requests']} requests,"
+                    f" mean {summary['mean_latency_seconds']:.3f} s,"
+                    f" p50 {summary['p50_latency_seconds']:.3f},"
+                    f" p99 {summary['p99_latency_seconds']:.3f},"
+                    f" max {summary['max_latency_seconds']:.1f},"
+                    f" hit {summary['prefix_cache']['hit_rate']:.3f}",
+                    flush=True,
+                )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--policy", required=True, choices=POLICIES)
+    parser.add_argument("--image", required=True)
+    parser.add_argument(
+        "--model", type=Path, default=Path.home() / "merged/s2-fp8-proj"
+    )
+    parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
+    parser.add_argument("--concurrency", type=int, nargs="+", default=[8, 16, 32])
+    parser.add_argument("--pass-seconds", type=float, default=replay.PASS_SECONDS)
+    parser.add_argument("--name", default="", help="subfolder, for trial runs")
+    args = parser.parse_args()
+    out = OUT / args.name / args.policy
+    out.mkdir(parents=True, exist_ok=True)
+    tokenizer = load_reference_tokenizer(args.model)
+    sessions = tracelab.load(tracelab.fetch(replay.TRACE_DIR))
+    words = tracelab.vocabulary(tokenizer)
+    trace = (sessions, words, tracelab.overhead(tokenizer, words))
+    command = docker_command(args.image, args.model, out, args.policy)
+    write_json(out / "command.json", {"command": command, "template": trace[2]})
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+    try:
+        wait_ready()
+        asyncio.run(passes(out, trace, args))
+    finally:
+        stamp = time.strftime("%H%M%S", time.gmtime())
+        log = LOGS / args.name / f"{args.policy}_{stamp}.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("w") as handle:
+            subprocess.run(
+                ["sudo", "docker", "logs", NAME], stdout=handle, stderr=handle
+            )
+        subprocess.run(["sudo", "docker", "rm", "-f", NAME], stdout=subprocess.DEVNULL)
+    print("TRACELAB_DONE", args.policy, flush=True)
+
+
+if __name__ == "__main__":
+    main()

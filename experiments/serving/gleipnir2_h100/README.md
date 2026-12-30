@@ -20,6 +20,7 @@ frozen quality rule: [plan](../../../docs/plans/gleipnir2_h100_serving.md).
 | `shared_fold.py` | Shared expert folded into the routed kernel; no speedup, unused |
 | `check_prefix.py` | Scores of turns continued from a cached prefix, with and without CUDA graphs |
 | `quality.sh` | ID, then OOD, against the BF16 merge's predictions |
+| `tracelab_replay.py` | TraceLab agent sessions against the version 2 image |
 | `tune_experts.py` | Sweep of vLLM's Triton expert kernel settings (no gain) |
 | `check_topk.py` | Fast block selection against the full sort, on the GPU |
 
@@ -47,3 +48,26 @@ Campaign `g2-h100` (Lambda, us-southeast-1), first rental 14:42 to 16:03 UTC, ab
 terminated after 228 files were checksum-verified in `results/gleipnir2_h100/`
 (compiler caches in `caches/`, export receipts in `receipts/`) and
 `logs/lambda/gleipnir2_h100/`.
+
+## TraceLab replay contract (frozen 2026-12-30, before its runs)
+
+Question: how does the version 2 image serve many agent sessions at once, with
+prefix caching on? The trace, windows, pacing and seeds are the
+[4B's](../prefill_scheduling/README.md#tracelab-replay-contract-frozen-2026-12-09-before-its-runs):
+8, 16 and 32 active sessions, 600 s a pass, seeds 0-2, 1,048,576-token limit.
+4 sessions are left out, since the 4B never queued there. The prompts are
+random words, so this measures speed, not detection.
+
+- **Arms.** `fcfs`, the image with `--prefix-caching`; `protect`, the same with
+  the order Gleipnir 1's image uses.
+- **Hypothesis.** The NVFP4 KV cache holds about 1.6M tokens (4B: 2.1M), so
+  `fcfs` collapses once live contexts outgrow it and `protect` softens that.
+- **Rule.** Make `protect` the image's order under `--prefix-caching` if, on
+  seed means, it lowers mean latency by at least 10% at some level, never
+  raises P99 by more than 10% and never completes more than 5% fewer requests.
+- **Stop.** A trial pass that fails, or never hits the prefix cache, stops the
+  runs until it is explained.
+
+```bash
+python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs --image gleipnir-serve:2.0-rc3
+```

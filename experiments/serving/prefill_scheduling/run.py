@@ -23,6 +23,7 @@ import statistics
 import subprocess
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
@@ -245,12 +246,20 @@ async def reset_cache(
         await asyncio.sleep(1.0)
 
 
+async def classify(client: httpx.AsyncClient, item: dict) -> dict:
+    """One request to Gleipnir 1's server; returns its score fields."""
+    response = await client.post("/classify", json=classify_body(item))
+    response.raise_for_status()
+    return classify_score(response.json(), item["prompt_tokens"])
+
+
 async def replay_sessions(
     client: httpx.AsyncClient,
     streams: list[tracelab.Stream],
     concurrency: int,
     seconds: float,
     external: bool = False,
+    score: Callable[[httpx.AsyncClient, dict], Awaitable[dict]] = classify,
 ) -> tuple[list[dict], float, dict]:
     """Keep `concurrency` sessions active for `seconds`, closed loop.
 
@@ -267,9 +276,7 @@ async def replay_sessions(
     opening = [next(queue) for _ in range(concurrency)]
     for _, stream in opening:
         item = await asyncio.to_thread(stream.request, 0)
-        response = await client.post("/classify", json=classify_body(item))
-        response.raise_for_status()
-        classify_score(response.json(), item["prompt_tokens"])
+        await score(client, item)
     before = cache_counters((await client.get("/metrics")).text)
     start = time.perf_counter()
     deadline = start + seconds
@@ -278,8 +285,7 @@ async def replay_sessions(
     async def send(number: int, stream: tracelab.Stream, k: int, index: int) -> None:
         item = await asyncio.to_thread(stream.request, k)
         arrived = time.perf_counter()
-        response = await client.post("/classify", json=classify_body(item))
-        response.raise_for_status()
+        fields = await score(client, item)
         done = time.perf_counter()
         found.append(
             {
@@ -293,7 +299,7 @@ async def replay_sessions(
                 "arrival_seconds": arrived - start,
                 "done_seconds": done - start,
                 "latency_seconds": done - arrived,
-                **classify_score(response.json(), item["prompt_tokens"]),
+                **fields,
             }
         )
 
