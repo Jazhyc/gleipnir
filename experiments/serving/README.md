@@ -26,6 +26,7 @@ directly under `experiments/`; see
 | [`b200_swiglu_output`](b200_swiglu_output/) | Disable direct FP4 SwiGLU output |
 | [`classifier_throughput`](classifier_throughput/) | Direct-classifier inference throughput |
 | [`fp4_inference`](fp4_inference/) | Blackwell vLLM inference search |
+| [`gleipnir2_h100`](gleipnir2_h100/) | Gleipnir 2 35B on one H100 with stable vLLM |
 | [`gleipnir4b_serving_ladder`](gleipnir4b_serving_ladder/) | Serving ladder for Gleipnir 4B |
 | [`h100_serving`](h100_serving/) | Released monitors on one H100, from stock BF16 up |
 | [`local_inference`](local_inference/) | Local merged Gleipnir 4B baseline |

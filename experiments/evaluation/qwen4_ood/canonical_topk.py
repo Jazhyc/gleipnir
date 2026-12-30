@@ -79,13 +79,24 @@ def canonical_topk(
 def stock_prefill_topk(
     logits: Any, visible_blocks: Any, block_topk: int, block_indices: Any
 ) -> bool:
-    """Run the pinned vLLM's gvr_2 prefill top-k into ``block_indices`` if it
-    applies (as ``_topk`` would choose it); False otherwise."""
+    """Run vLLM's own prefill top-k into ``block_indices``: gvr_2 where it
+    applies (as ``_topk`` would choose it), ``persistent_topk`` on an H100
+    (SM90), which gvr_2 does not support; False otherwise."""
     try:
         from vllm.models.qwen4_exp.nvidia.ops import qsa_indexer as stock
     except ImportError:
         return False
     rows, width = logits.shape
+    if width >= block_topk and stock.current_platform.is_device_capability(90):
+        import torch
+
+        workspace = torch.empty(
+            stock._TOPK_WORKSPACE_BYTES, dtype=torch.uint8, device=logits.device
+        )
+        torch.ops._C.persistent_topk(
+            logits, visible_blocks, block_indices, workspace, block_topk, width
+        )
+        return True
     starts = getattr(stock, "_gvr2_prefill_zero_starts", None)
     if (
         width < block_topk
