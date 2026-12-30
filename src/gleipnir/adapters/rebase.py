@@ -59,8 +59,7 @@ def rebase_adapter(source_dir: Path, destination_dir: Path) -> dict[str, Any]:
         manifest = json.loads(manifest_path.read_text())
         if (
             manifest.get("source_sha256") == source_sha256
-            and manifest.get("destination_sha256")
-            == sha256_file(destination_weights)
+            and manifest.get("destination_sha256") == sha256_file(destination_weights)
             and manifest.get("source_prefix") == SOURCE_PREFIX
             and manifest.get("destination_prefix") == DESTINATION_PREFIX
         ):

@@ -94,20 +94,20 @@ def test_stage_model_builds_checksum_complete_release(tmp_path: Path) -> None:
     output = tmp_path / "output"
     output.mkdir()
 
-    destination = prepare.stage_model(
-        spec, output, instruction, contract, license_path
-    )
+    destination = prepare.stage_model(spec, output, instruction, contract, license_path)
     manifest = upload.load_manifest(destination)
 
     assert destination.name == "Gleipnir-Test"
     assert "LICENSE" in manifest["files"]
     assert manifest["base_revision"] == "abc123"
-    assert manifest["files"]["adapter_model.safetensors"]["sha256"] == spec[
-        "source"
-    ]["sha256"]
-    assert manifest["files"]["vllm/adapter_model.safetensors"]["sha256"] == spec[
-        "serving"
-    ]["sha256"]
+    assert (
+        manifest["files"]["adapter_model.safetensors"]["sha256"]
+        == spec["source"]["sha256"]
+    )
+    assert (
+        manifest["files"]["vllm/adapter_model.safetensors"]["sha256"]
+        == spec["serving"]["sha256"]
+    )
     summary = json.loads((destination / "training_summary.json").read_text())
     assert summary["training"]["runtime_seconds"] == 12.5
 
@@ -126,9 +126,7 @@ def test_upload_validation_rejects_changed_staged_file(tmp_path: Path) -> None:
     spec, instruction, contract, license_path = release_spec(tmp_path)
     output = tmp_path / "output"
     output.mkdir()
-    destination = prepare.stage_model(
-        spec, output, instruction, contract, license_path
-    )
+    destination = prepare.stage_model(spec, output, instruction, contract, license_path)
     (destination / "student_prompt.txt").write_text("changed\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="size drifted|checksum drifted"):

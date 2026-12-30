@@ -12,7 +12,7 @@ import time
 
 def main() -> None:
     import torch
-    import vllm._C  # noqa: F401 (registers persistent_topk)
+    import vllm.platforms.cuda  # noqa: F401 (registers persistent_topk)
 
     from experiments.evaluation.qwen4_ood.canonical_topk import canonical_topk
 
