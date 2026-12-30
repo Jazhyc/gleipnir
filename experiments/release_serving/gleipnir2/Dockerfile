@@ -23,7 +23,7 @@ COPY requirements.txt /tmp/requirements.txt
 # FlashInfer's own index ships prebuilt kernels: keep the H100's (sm90a). The
 # prebuilt cubins are all for SM100 and later; their headers stay.
 RUN uv venv -q --python /usr/bin/python3.12 /opt/gleipnir/venv \
-    && export VIRTUAL_ENV=/opt/gleipnir/venv \
+    && export VIRTUAL_ENV=/opt/gleipnir/venv UV_COMPILE_BYTECODE=1 \
     && grep -vE '^flashinfer-(jit-cache|cubin)' /tmp/requirements.txt > /tmp/pypi.txt \
     && grep -E '^flashinfer-jit-cache(-sm90a)?==' /tmp/requirements.txt > /tmp/jit.txt \
     && uv pip install -q --no-cache --no-deps --torch-backend=cu132 -r /tmp/pypi.txt \
@@ -37,7 +37,8 @@ RUN cd /opt/gleipnir/repo && P=/opt/gleipnir/venv/bin/python \
     && $P -m experiments.evaluation.qwen4_ood.canonical_topk \
     && $P -m experiments.serving.qwen4_latency.patches apply gated_norm_strided_gate \
         qsa_grouped_hopper trim_last_layer_defer_residual hc_hopper \
-        qsa_threshold_select qwen4_fast_tokenize
+        qsa_threshold_select qwen4_fast_tokenize \
+    && $P -m compileall -q /opt/gleipnir/repo /opt/gleipnir/venv/lib/python3.12/site-packages/vllm
 
 FROM base
 COPY --from=runtime /opt/gleipnir /opt/gleipnir

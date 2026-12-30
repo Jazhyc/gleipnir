@@ -3,6 +3,8 @@
 import hashlib
 import json
 import math
+import signal
+import subprocess
 
 import pytest
 from pydantic import ValidationError
@@ -51,14 +53,32 @@ def test_launcher_flags():
 
 
 def test_checkpoint_verification(tmp_path):
-    (tmp_path / "a").write_bytes(b"a")
+    (tmp_path / "a.py").write_bytes(b"a")
+    (tmp_path / "w.safetensors").write_bytes(b"w")
     good = hashlib.sha256(b"a").hexdigest()
-    release = {"repo": None, "files_sha256": {"a": good}}
-    serve.ensure_model(tmp_path, release)
-    with pytest.raises(SystemExit, match="differ"):
-        serve.ensure_model(tmp_path, {"files_sha256": {"a": good, "b": good}})
+    release = {"repo": None, "files_sha256": {"a.py": good, "w.safetensors": good}}
+    # The weights' difference is left to verify_weights.
+    assert serve.ensure_model(tmp_path, release) == {"w.safetensors": good}
+    for extra in ({"b.py": good}, {"x.safetensors": good}, {"a.py": "0" * 64}):
+        changed = {"files_sha256": {**release["files_sha256"], **extra}}
+        with pytest.raises(SystemExit, match="differ"):
+            serve.ensure_model(tmp_path, changed)
     with pytest.raises(SystemExit, match="mount"):
         serve.ensure_model(tmp_path / "none", release)
+
+
+def test_changed_weights_stop_the_server(tmp_path):
+    (tmp_path / "w.safetensors").write_bytes(b"w")
+    good = hashlib.sha256(b"w").hexdigest()
+    for digest, stopped in ((good, False), ("0" * 64, True)):
+        server = subprocess.Popen(["sleep", "60"])
+        serve.verify_weights(tmp_path, {"w.safetensors": digest}, server.pid)
+        if stopped:
+            assert server.wait(5) == -signal.SIGKILL
+        else:
+            assert server.poll() is None
+            server.kill()
+            server.wait()
 
 
 def test_gpu_check():

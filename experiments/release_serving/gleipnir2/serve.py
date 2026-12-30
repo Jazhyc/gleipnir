@@ -4,8 +4,9 @@
         [--port 8000] [--prefix-caching] [-- <more vllm serve flags>]
 
 The checkpoint comes from ``--model-dir`` (``GLEIPNIR_MODEL_DIR``) or, if that
-directory is empty, from the repository named in ``release.json``. Every file is
-checked against ``release.json`` before the server starts. The kernel patches
+directory is empty, from the repository named in ``release.json``. Code and
+settings are checked against ``release.json`` before the server starts, the
+weights while it loads; a difference stops it. The kernel patches
 are applied when the image is built (``Dockerfile``), not here.
 """
 
@@ -15,6 +16,7 @@ import argparse
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -24,10 +26,10 @@ RELEASE = Path(__file__).resolve().parent / "release.json"
 MODEL_DIR = "/models/gleipnir-2-35b"
 SERVED_NAME = "monitor"
 # CUDA graphs save up to a third of the time of prompts under about 8K tokens;
-# longer ones gain nothing. A prompt is padded up to the next size.
+# longer ones gain nothing. A prompt is padded up to the next size; none is below
+# 256, which every evaluated prompt reaches and each size adds to the startup.
 GRAPH_TOKENS = [
-    1, 2, 4, *range(8, 65, 8), *range(80, 129, 16), *range(160, 257, 32),
-    *range(320, 513, 64), *range(640, 1025, 128), *range(1280, 8193, 256),
+    256, *range(320, 513, 64), *range(640, 1025, 128), *range(1280, 8193, 256)
 ]  # fmt: skip
 GRAPHS = {
     "prefill_cudagraph_capture_token_sizes": GRAPH_TOKENS,
@@ -45,6 +47,11 @@ SERVE_ARGS = [
     "--engram-config", '{"cpu_offload": false}',
     "--moe-backend", "deep_gemm",
     "--compilation-config", json.dumps(GRAPHS),
+    # vLLM would first compile kernels for batches of 1 to 48 tokens (21 s), for
+    # decoding; the few a prompt's last token needs are compiled in the warmup.
+    "--kernel-config", '{"enable_cutedsl_warmup": false}',
+    "--model-loader-extra-config",
+    '{"enable_multithread_load": true, "num_threads": 8}',
     "--max-num-seqs", "1",
     "--gpu-memory-utilization", "0.9",
     "--seed", "20260830",
@@ -83,7 +90,10 @@ def mismatched(folder: Path, expected: dict[str, str]) -> list[str]:
     return [name for name, flag in zip(expected, flags, strict=True) if flag]
 
 
-def ensure_model(folder: Path, release: dict) -> None:
+def ensure_model(folder: Path, release: dict) -> dict[str, str]:
+    """Download the checkpoint into an empty ``folder`` and check every file but
+    the weights, whose code and settings vLLM is about to run. Returns the
+    weights' hashes for ``verify_weights``."""
     expected = release["files_sha256"]
     if not any((folder / name).is_file() for name in expected):
         if not release.get("repo"):
@@ -96,8 +106,25 @@ def ensure_model(folder: Path, release: dict) -> None:
             local_dir=folder,
             allow_patterns=sorted(expected),
         )
-    if bad := mismatched(folder, expected):
+    weights = {k: v for k, v in expected.items() if k.endswith(".safetensors")}
+    bad = [name for name in weights if not (folder / name).is_file()]
+    bad += mismatched(folder, {k: expected[k] for k in expected.keys() - weights})
+    if bad:
         raise SystemExit(f"files in {folder} differ from the release: {bad[:5]}")
+    return weights
+
+
+def verify_weights(folder: Path, weights: dict[str, str], server: int) -> None:
+    """Hash the weights while the server loads them; kill it if they differ."""
+    try:
+        bad = mismatched(folder, weights)
+    except OSError as error:
+        bad = [str(error)]
+    if bad:
+        print(f"gleipnir: weights differ from the release: {bad[:5]}", flush=True)
+        os.kill(server, signal.SIGKILL)
+    else:
+        print("gleipnir: checkpoint verified", flush=True)
 
 
 def check_gpu(query: str, allow_other: bool) -> list[str]:
@@ -168,8 +195,11 @@ def main() -> None:
     for warning in check_gpu(query.stdout, args.any_gpu):
         print(f"gleipnir warning: {warning}", flush=True)
     if not args.skip_verify:
-        ensure_model(args.model_dir, json.loads(RELEASE.read_text()))
-        print("gleipnir: checkpoint verified", flush=True)
+        weights = ensure_model(args.model_dir, json.loads(RELEASE.read_text()))
+        server = os.getpid()  # stays the same through execve
+        if os.fork() == 0:
+            verify_weights(args.model_dir, weights, server)
+            os._exit(0)
     command = [sys.executable, "-m", "gleipnir.serving.gleipnir2_server"]
     command += serve_args(args)
     print("gleipnir:", " ".join(command), flush=True)
