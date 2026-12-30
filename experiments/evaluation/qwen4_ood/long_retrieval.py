@@ -137,9 +137,15 @@ def wrapper_ids(tokenizer: Any) -> tuple[list[int], list[int]]:
 
 
 def run(
-    output: Path, arms: list[str], prefix_caching: bool = True, dry: bool = False
+    output: Path,
+    arms: list[str],
+    prefix_caching: bool = True,
+    dry: bool = False,
+    checkpoint: Path | None = None,
+    engine_args: dict[str, Any] | None = None,
 ) -> None:
-    """``dry``: build and check every prompt on the CPU, without an engine."""
+    """``dry``: build and check every prompt on the CPU, without an engine.
+    ``checkpoint`` and ``engine_args`` replace the base FP8 model and its caches."""
     from huggingface_hub import snapshot_download
     from vllm import LLM, SamplingParams
 
@@ -157,7 +163,7 @@ def run(
     from gleipnir.serving.agent_benchmark import agent_only
 
     output.mkdir(parents=True, exist_ok=True)
-    snapshot = Path(
+    snapshot = checkpoint or Path(
         snapshot_download(FP8_MODEL_ID, revision=CHECKPOINTS[FP8_MODEL_ID][0])
     )
     tokenizer = load_reference_tokenizer(snapshot)
@@ -229,7 +235,7 @@ def run(
             max_num_batched_tokens=32_768,
             enable_prefix_caching=prefix_caching,
             seed=20260830,
-            **RECIPE_CACHE,
+            **(engine_args or RECIPE_CACHE),
         )
         print(f"{arm}: engine ready after {time.time() - started:.0f}s", flush=True)
         records = []
@@ -305,11 +311,22 @@ def main() -> None:
     parser.add_argument("--summarize", action="store_true")
     parser.add_argument("--no-prefix-caching", action="store_true")
     parser.add_argument("--dry", action="store_true", help="build prompts only")
+    parser.add_argument("--model", type=Path, help="a local checkpoint, not the base")
+    parser.add_argument(
+        "--engine-args", type=json.loads, help="JSON, in place of the recipe's caches"
+    )
     args = parser.parse_args()
     if args.summarize:
         summarize(args.output)
     else:
-        run(args.output, args.arms, not args.no_prefix_caching, args.dry)
+        run(
+            args.output,
+            args.arms,
+            not args.no_prefix_caching,
+            args.dry,
+            args.model,
+            args.engine_args,
+        )
 
 
 if __name__ == "__main__":

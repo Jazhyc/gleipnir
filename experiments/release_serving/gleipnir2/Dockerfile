@@ -20,14 +20,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 FROM base AS runtime
 COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /usr/local/bin/uv
 COPY requirements.txt /tmp/requirements.txt
-# FlashInfer ships prebuilt kernels for every GPU: keep the H100's (sm90a). The
+# FlashInfer's own index ships prebuilt kernels: keep the H100's (sm90a). The
 # prebuilt cubins are all for SM100 and later; their headers stay.
 RUN uv venv -q --python /usr/bin/python3.12 /opt/gleipnir/venv \
     && export VIRTUAL_ENV=/opt/gleipnir/venv \
-    && grep -v '^flashinfer-jit-cache' /tmp/requirements.txt > /tmp/pypi.txt \
+    && grep -vE '^flashinfer-(jit-cache|cubin)' /tmp/requirements.txt > /tmp/pypi.txt \
     && grep -E '^flashinfer-jit-cache(-sm90a)?==' /tmp/requirements.txt > /tmp/jit.txt \
     && uv pip install -q --no-cache --no-deps --torch-backend=cu132 -r /tmp/pypi.txt \
     && uv pip install -q --no-cache --no-deps --index-url https://flashinfer.ai/whl/cu130 -r /tmp/jit.txt \
+    && uv pip install -q --no-cache --no-deps --index-url https://flashinfer.ai/whl "$(grep '^flashinfer-cubin==' /tmp/requirements.txt)" \
     && find $VIRTUAL_ENV/lib/python3.12/site-packages/flashinfer_cubin -type f ! -name '*.h' ! -name '*.py' ! -name '*.txt' -delete
 ADD repository.tar /opt/gleipnir/repo/
 ENV PYTHONPATH=/opt/gleipnir/repo/src:/opt/gleipnir/repo
