@@ -1,7 +1,7 @@
 # Current state
 
 Status: current; update this page whenever a selection, release or open item
-changes. Date: 2026-12-25.
+changes. Date: 2026-12-30.
 
 What is in force now. Each line links to the document that owns the detail;
 read that before acting on it. Historical notes are not a live compute
@@ -9,9 +9,13 @@ inventory: check the provider before assuming a machine or volume exists.
 
 ## Project status
 
-- **Paused (user, 2026-12-17).** Work will likely stop here. Gleipnir 2 35B is not released. No Runpod
-  Pod, Lambda instance or Lambda filesystem remains (both filesystems deleted
-  2026-12-17; caches archived on the Storage Box).
+- **Preparing the Gleipnir 2 35B release (user, 2026-12-30).** First comes H100
+  support on stable vLLM 0.36.0 ([plan](plans/gleipnir2_h100_serving.md)).
+  Not released yet. No Lambda instance runs and no Lambda filesystem remains;
+  compiler caches are on the Storage Box.
+- **Dropped for lack of funding (user, 2026-12-30):** the 1% and 0.1% FPR
+  thresholds and the 4M-token context target. The release covers the native
+  1M-token window.
 - **Gleipnir 2 35B as it stands:**
   - **Candidate:** seed 2 of the NVFP4-expert recipe, 0.921 ID and 0.899
     Mean-OOD against Gleipnir 27B's 0.922 and 0.909 (see Next work).
@@ -31,12 +35,12 @@ inventory: check the provider before assuming a machine or volume exists.
   1. the NVFP4 export rebuilt from the adapter, and one OOD run on that
      deployed stack (the 0.899 predates the NVFP4 projections);
   2. the adapter and export on Hugging Face with a card;
-  3. a serving recipe for the pinned vLLM nightly and our patches, or a stable
-     vLLM with Qwen 4 support;
+  3. a serving recipe: stable vLLM 0.36.0 has Qwen 4 support, and the H100
+     recipe targets it; the B300 stack is still bound to the pinned nightly;
   4. a short write-up.
 
-  About one GPU-hour and one to two days of work. The FPR thresholds and the
-  4M-context target stay open.
+  About one GPU-hour on a B300 and one to two days of work, besides the H100
+  recipe.
 - **Latest base screen:** NemoChonk Nano (Mistral 5) scores 0.889 Mean-OOD
   unadapted, ahead of Qwen 4's 0.860
   ([finding](findings/evaluation/nemochonk_nano_ood.md)). It is parked (user):
@@ -153,9 +157,7 @@ them.
   2026-12-12 ([decision](decisions/evaluation/qwen4_35b_gleipnir2_base.md)),
   replacing Inkling 2 Mini for its upgrade path and long contexts. The monitor
   trained from it is **Gleipnir 2 35B** (user, 2026-12-16), so far the only
-  Gleipnir 2 model; it is not released until improvements are tried. Its
-  release targets 4M-token sessions, with 10M aspirational (user, 2026-12-16);
-  both need YaRN past the native 1M, unvalidated for this model. Unadapted it
+  Gleipnir 2 model. Unadapted it
   scores 0.860 in its FP8 recipe with a 4-bit KV cache (Inkling 0.884) and
   serves about 1.6 times as fast
   ([experiment](../experiments/evaluation/qwen4_ood/README.md)). The trainer
@@ -240,8 +242,7 @@ them.
   threshold form. The serving work is in the
   [serving record](../experiments/serving/qwen4_latency/README.md). Not run:
   the nightly's long prompts and retrieval, the per-arm overheads, and:
-  2. the 1M–4M YaRN retrieval check;
-  3. the [token-slack diagnostic](../experiments/serving/qwen4_token_slack/README.md)
+  1. the [token-slack diagnostic](../experiments/serving/qwen4_token_slack/README.md)
      on the Gleipnir 2 35B candidate (training-free lower bound, ahead of a
      possible TokenGate-style trained gate).
 - The 27B on H100 drifted run to run when it started with warm compile
@@ -267,8 +268,6 @@ them.
 - Build a new `gleipnir-serve` image from the promoted stack.
 - Released adapters never adapted the Gated DeltaNet projections. Include them,
   or ablate them, in future training.
-- SWE-chat deployment thresholds (1% and 0.1% FPR on 16,625 sessions) are
-  deferred for budget.
 - Long findings may later be condensed.
 - Runpod: no network volumes remain (both deleted 2026-11-27 after their
   unique masters were copied to the Storage Box;

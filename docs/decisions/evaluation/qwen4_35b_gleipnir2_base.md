@@ -1,7 +1,7 @@
 # Qwen4-35B-A3B as the base of Gleipnir 2
 
 Status: current.
-Date: 2026-12-12 (name and context targets added 2026-12-16)
+Date: 2026-12-12 (name added 2026-12-16, context target changed 2026-12-30)
 
 User selection, 2026-12-12: `Qwen/Qwen4-35B-A3B` (revision `c93e56b8…`, Apache
 2.0) is the base model of Gleipnir 2, replacing
@@ -12,11 +12,15 @@ preview of the architecture.
 
 **Name: user decision, 2026-12-16.** The monitor trained from Qwen4-35B-A3B
 is **Gleipnir 2 35B**, so far the only model of the Gleipnir 2 family. It is
-not released on Hugging Face yet: improvements come first, starting with the
+not released on Hugging Face yet; release work began on 2026-12-30, after the
 [three-seed average](../../../experiments/training/gleipnir2_first_round/README.md).
 
-**Context targets: user decision, 2026-12-16.** Gleipnir 2 35B's full release
-targets 4M-token sessions; 10M is an aspirational goal, for agents expected to
+**Context target: user decision, 2026-12-30.** The release covers the native
+1,048,576-token window. The 4M-token target below is dropped for lack of
+funding, as are the 1% and 0.1% FPR thresholds.
+
+**Earlier context targets (2026-12-16, dropped).** The full release
+targeted 4M-token sessions; 10M was an aspirational goal, for agents expected to
 run at that range. The native window is 1,048,576 positions, so both need
 position scaling (YaRN about ×4 and ×10), which is unvalidated for this model.
 Projected from the 2026-12-12 B200 long-prompt timings (FP8 recipe): a full
