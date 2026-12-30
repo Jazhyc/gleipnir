@@ -9,6 +9,7 @@ Held-out, OOD and external-benchmark evaluation, audits and base-model screens. 
 | [`control_leaderboard`](control_leaderboard/) | Gleipnir on the control leaderboard, trajectory mode |
 | [`control_leaderboard_overlap`](control_leaderboard_overlap/) | Control leaderboard BashArena overlap with training data |
 | [`decision_models_ood`](decision_models_ood/) | Decision models on the strict-OOD suite |
+| [`deepseek_v41_flash_ood`](deepseek_v41_flash_ood/) | DeepSeek V4.1 Flash 1214 on the strict OOD suite |
 | [`flint_ood`](flint_ood/) | Flint on the strict OOD suite |
 | [`gleipnir4b_full_specification`](gleipnir4b_full_specification/) | Gleipnir 4B scored with the full specification |
 | [`id_action_only_evaluation`](id_action_only_evaluation/) | Gleipnir 4B cleaned-ID evaluation |
