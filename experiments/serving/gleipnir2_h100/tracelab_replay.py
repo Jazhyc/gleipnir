@@ -61,6 +61,20 @@ def docker_command(
     return [*command, image, "--prefix-caching", *(["--", *extra] if extra else [])]
 
 
+def remove_container() -> None:
+    """Docker gives up while the kernel still frees a large pinned tier: retry."""
+    for _ in range(30):
+        subprocess.run(["sudo", "docker", "rm", "-f", NAME], capture_output=True)
+        left = subprocess.run(
+            ["sudo", "docker", "ps", "-aq", "--filter", f"name={NAME}"],
+            capture_output=True, text=True, check=True,
+        )  # fmt: skip
+        if not left.stdout.strip():
+            return
+        time.sleep(2)
+    raise RuntimeError(f"could not remove {NAME}")
+
+
 async def score(client: httpx.AsyncClient, item: dict) -> dict:
     response = await client.post(
         "/v1/monitor/score", json={"model": "monitor", "prompt": item["prompt"]}
@@ -157,7 +171,7 @@ def main() -> None:
             subprocess.run(
                 ["sudo", "docker", "logs", NAME], stdout=handle, stderr=handle
             )
-        subprocess.run(["sudo", "docker", "rm", "-f", NAME], stdout=subprocess.DEVNULL)
+        remove_container()
     print("TRACELAB_DONE", arm, flush=True)
 
 
