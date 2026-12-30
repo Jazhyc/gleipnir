@@ -53,7 +53,8 @@ ENV PATH=/opt/gleipnir/venv/bin:/usr/local/cuda-13.0/bin:/usr/local/sbin:/usr/lo
     VLLM_CACHE_ROOT=/opt/gleipnir/cache/vllm \
     TORCHINDUCTOR_CACHE_DIR=/opt/gleipnir/cache/inductor \
     TRITON_CACHE_DIR=/opt/gleipnir/cache/triton \
-    FLASHINFER_WORKSPACE_BASE=/opt/gleipnir/cache/flashinfer
+    FLASHINFER_WORKSPACE_BASE=/opt/gleipnir/cache/flashinfer \
+    DJ_JIT_CACHE_DIR=/opt/gleipnir/cache/deep_gemm
 WORKDIR /opt/gleipnir/repo
 EXPOSE 8000
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/gleipnir/venv/bin/python", "-m", "experiments.release_serving.gleipnir2.serve"]

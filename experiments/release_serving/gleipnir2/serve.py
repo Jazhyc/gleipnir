@@ -50,8 +50,6 @@ SERVE_ARGS = [
     # vLLM would first compile kernels for batches of 1 to 48 tokens (21 s), for
     # decoding; the few a prompt's last token needs are compiled in the warmup.
     "--kernel-config", '{"enable_cutedsl_warmup": false}',
-    "--model-loader-extra-config",
-    '{"enable_multithread_load": true, "num_threads": 8}',
     "--max-num-seqs", "1",
     "--gpu-memory-utilization", "0.9",
     "--seed", "20260830",
@@ -60,7 +58,9 @@ ENVIRONMENT = {
     "GLEIPNIR_CANONICAL_TOPK": "stock",
     "GLEIPNIR_CANONICAL_SETTLE": "split",
     "GLEIPNIR_HC": "fp8up",
-    "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
+    # Copying the loaded server process saves a second import of vLLM (8 s); vLLM
+    # starts a fresh one by itself where that is unsafe.
+    "VLLM_WORKER_MULTIPROC_METHOD": "fork",
     "VLLM_ENGINE_READY_TIMEOUT_S": "3600",
     "VLLM_NO_USAGE_STATS": "1",
     "TOKENIZERS_PARALLELISM": "false",
