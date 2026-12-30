@@ -1,4 +1,4 @@
-"""Shortest-job-first admission for one-token prefill serving on vLLM 0.31.
+"""Shortest-job-first admission for one-token prefill serving on vLLM 0.31 or 0.36.
 
 Pass `--scheduler-cls gleipnir.serving.prefill_scheduler.PrefillScheduler`
 with `--max-num-seqs 1`, so requests run one at a time and admission order is
@@ -152,8 +152,8 @@ class HostTier:
 
     Calling it gives a request's host hits past its GPU hits. The eviction
     order and `touch` reach into the CPU manager's LRU policy; where that is
-    not vLLM 0.31's `LRUCachePolicy`, `evictable` returns None and the arms
-    leave the host tier alone.
+    not vLLM's `LRUCachePolicy`, `evictable` returns None and the arms leave the
+    host tier alone.
     """
 
     def __init__(self, scheduler: Any, manager: Any, group: Any, groups: int) -> None:
@@ -173,7 +173,8 @@ class HostTier:
 
     def holds(self, request: Any) -> Callable[[Any], bool]:
         status = self.scheduler._req_status.get(request.request_id)
-        context = status.req_context if status is not None else None
+        # The CPU tier's lookup ignores it; vLLM 0.36 no longer keeps it here.
+        context = getattr(status, "req_context", None)
         return lambda key: self.manager.lookup(key, context) in self._found
 
     def __call__(self, request: Any, local: int) -> int:
@@ -202,8 +203,12 @@ class HostTier:
         return sorted(keys, key=ranks.__getitem__)
 
     def touch(self, keys: list[Any]) -> None:
-        if keys:
+        if not keys:
+            return
+        if hasattr(self.manager, "touch"):
             self.manager.touch(keys, None)
+        else:  # vLLM 0.36
+            self.manager._policy._update_recency(keys)
 
 
 def host_lookup(connector: Any) -> HostTier | None:
@@ -212,7 +217,11 @@ def host_lookup(connector: Any) -> HostTier | None:
     manager = getattr(scheduler, "manager", None)
     if manager is None:
         return None
-    groups = [g for g in scheduler.config.kv_group_configs if not g.is_eagle_group]
+    groups = [
+        g
+        for g in scheduler.config.kv_group_configs
+        if not getattr(g, "is_eagle_group", False)  # absent in vLLM 0.36
+    ]
     attention = [g for g in groups if g.sliding_window_size_in_chunks is None]
     if not attention:
         return None

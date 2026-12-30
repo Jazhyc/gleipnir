@@ -35,7 +35,12 @@ POLICIES = ("fcfs", "protect")
 
 
 def docker_command(
-    image: str, model: Path, out: Path, policy: str, offload_gib: int = 0
+    image: str,
+    model: Path,
+    out: Path,
+    policy: str,
+    offload_gib: int = 0,
+    source: bool = False,
 ) -> list[str]:
     command = [
         "sudo", "docker", "run", "-d", "--name", NAME,
@@ -55,6 +60,9 @@ def docker_command(
             command += ["-e", f"GLEIPNIR_SCHEDULER_{key}={value}"]
         # The class extends vLLM's synchronous scheduler.
         extra += ["--scheduler-cls", replay.SCHEDULER, "--no-async-scheduling"]
+    if source:  # this checkout's scheduler instead of the image's
+        name = "src/gleipnir/serving/prefill_scheduler.py"
+        command += ["-v", f"{ROOT / name}:/opt/gleipnir/repo/{name}:ro"]
     if offload_gib:
         command += ["-e", f"GLEIPNIR_SCHEDULER_HOST_COST={replay.HOST_COST}"]
         extra += ["--kv-offloading-size", str(offload_gib)]
@@ -147,6 +155,9 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     parser.add_argument("--concurrency", type=int, nargs="+", default=[8, 16, 32])
     parser.add_argument("--pass-seconds", type=float, default=replay.PASS_SECONDS)
+    parser.add_argument(
+        "--source", action="store_true", help="mount this checkout's scheduler"
+    )
     parser.add_argument("--offload-gib", type=int, default=0)
     parser.add_argument("--name", default="", help="subfolder, for trial runs")
     args = parser.parse_args()
