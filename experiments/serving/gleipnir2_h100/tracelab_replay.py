@@ -34,6 +34,12 @@ CONTEXT = 1_048_576
 POLICIES = ("fcfs", "protect")
 
 
+SOURCES = (
+    "src/gleipnir/serving/prefill_scheduler.py",
+    "experiments/release_serving/gleipnir2/serve.py",
+)
+
+
 def docker_command(
     image: str,
     model: Path,
@@ -41,6 +47,7 @@ def docker_command(
     policy: str,
     offload_gib: int = 0,
     source: bool = False,
+    disk: Path | None = None,
 ) -> list[str]:
     command = [
         "sudo", "docker", "run", "-d", "--name", NAME,
@@ -53,11 +60,14 @@ def docker_command(
     if policy != "fcfs":
         command += ["-e", "GLEIPNIR_SCHEDULER_RECEIPT=/receipts/scheduler.json"]
         command += ["-e", "GLEIPNIR_SCHEDULER_ADMISSIONS=/receipts/admissions.jsonl"]
-    if source:  # this checkout's scheduler instead of the image's
-        name = "src/gleipnir/serving/prefill_scheduler.py"
-        command += ["-v", f"{ROOT / name}:/opt/gleipnir/repo/{name}:ro"]
+    if source:  # this checkout's scheduler and entry point, not the image's
+        for name in SOURCES:
+            command += ["-v", f"{ROOT / name}:/opt/gleipnir/repo/{name}:ro"]
     if offload_gib:
         options += ["--kv-offload-gib", str(offload_gib)]
+    if disk:
+        command += ["-v", f"{disk}:/kv"]
+        options += ["--kv-offload-dir", "/kv"]
     return [*command, image, *options]
 
 
@@ -148,12 +158,21 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int, nargs="+", default=[8, 16, 32])
     parser.add_argument("--pass-seconds", type=float, default=replay.PASS_SECONDS)
     parser.add_argument(
-        "--source", action="store_true", help="mount this checkout's scheduler"
+        "--source", action="store_true", help="mount this checkout's SOURCES"
     )
     parser.add_argument("--offload-gib", type=int, default=0)
+    parser.add_argument(
+        "--disk",
+        type=Path,
+        help="new folder for the file tier behind --offload-gib, removed afterwards; "
+        "vLLM keeps its files across cache resets, so give it one pass",
+    )
     parser.add_argument("--name", default="", help="subfolder, for trial runs")
     args = parser.parse_args()
     arm = args.policy + (f"_offload{args.offload_gib}g" if args.offload_gib else "")
+    if args.disk:
+        arm += "_disk"
+        args.disk.mkdir(parents=True)  # refuses a folder that exists
     out = OUT / args.name / arm
     out.mkdir(parents=True, exist_ok=True)
     tokenizer = load_reference_tokenizer(args.model)
@@ -161,7 +180,13 @@ def main() -> None:
     words = tracelab.vocabulary(tokenizer)
     trace = (sessions, words, tracelab.overhead(tokenizer, words))
     command = docker_command(
-        args.image, args.model, out, args.policy, args.offload_gib, args.source
+        args.image,
+        args.model,
+        out,
+        args.policy,
+        args.offload_gib,
+        args.source,
+        args.disk,
     )
     write_json(out / "command.json", {"command": command, "template": trace[2]})
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
@@ -177,6 +202,9 @@ def main() -> None:
                 ["sudo", "docker", "logs", NAME], stdout=handle, stderr=handle
             )
         remove_container()
+        if args.disk:
+            subprocess.run(["du", "-sh", str(args.disk)])
+            subprocess.run(["sudo", "rm", "-rf", str(args.disk)], check=True)
     print("TRACELAB_DONE", arm, flush=True)
 
 

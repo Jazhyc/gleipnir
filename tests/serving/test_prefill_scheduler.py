@@ -254,3 +254,19 @@ def test_admission_record_uses_the_decision_before_a_host_load(scheduler, tmp_pa
     assert first["copy_wait"] >= 0
     assert "gpu" not in second
     assert host.gleipnir_decisions == {} and host.gleipnir_receipt["admissions"] == 2
+
+
+def test_chunks_only_on_disk_count_as_held(scheduler, tmp_path):
+    tier = object.__new__(scheduler.HostTier)
+    tier.scheduler = SimpleNamespace(_req_status={})
+    tier.manager = SimpleNamespace(lookup=lambda key, context: key == "ram")
+    tier._found = (True,)
+    tier.files = [lambda key: str(tmp_path / key)]
+    tier._on_disk = set()
+    holds = tier.holds(SimpleNamespace(request_id="r"))
+    assert holds("ram")
+    assert not holds("ssd")
+    (tmp_path / "ssd").touch()  # stored later
+    assert holds("ssd")
+    (tmp_path / "ssd").unlink()
+    assert holds("ssd")  # remembered: no second look at the disk

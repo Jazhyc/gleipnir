@@ -61,6 +61,14 @@ def test_launcher_flags():
     assert "--kv-offloading-size" not in cached
     with pytest.raises(SystemExit):
         serve.parse(["--kv-offload-gib", "150"])
+    argv = "--prefix-caching --kv-offload-gib 150 --kv-offload-dir /kv".split()
+    disk = serve.serve_args(serve.parse(argv))
+    config = json.loads(disk[disk.index("--kv-transfer-config") + 1])
+    extra = config["kv_connector_extra_config"]
+    assert extra["secondary_tiers"][0]["root_dir"] == "/kv"
+    assert "--kv-transfer-config" not in tier
+    with pytest.raises(SystemExit):
+        serve.parse(["--prefix-caching", "--kv-offload-dir", "/kv"])
     serve.check_shm(0, 1 << 26)
     with pytest.raises(SystemExit, match="shm-size 166g"):
         serve.check_shm(150, 1 << 26)

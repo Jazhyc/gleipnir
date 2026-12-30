@@ -153,14 +153,22 @@ class HostTier:
     Calling it gives a request's host hits past its GPU hits. The eviction
     order and `touch` reach into the CPU manager's LRU policy; where that is
     not vLLM's `LRUCachePolicy`, `evictable` returns None and the arms leave the
-    host tier alone.
+    host tier alone. With vLLM's file tier behind it (0.36), chunks that are only
+    on disk count as held too: a request loads them instead of computing them.
     """
 
     def __init__(self, scheduler: Any, manager: Any, group: Any, groups: int) -> None:
         from vllm.v1.kv_offload.base import LookupResult, make_offload_key
 
         self.scheduler = scheduler
-        self.manager = manager
+        # A tiered manager wraps the CPU one; its own lookup starts transfers.
+        self.manager = getattr(manager, "primary_tier", manager)
+        self.files = [
+            tier.file_mapper.get_file_name
+            for tier in getattr(manager, "secondary_tiers", [])
+            if hasattr(tier, "file_mapper")
+        ]
+        self._on_disk: set[Any] = set()  # vLLM never deletes these files
         self.group_idx = group.group_idx
         self.tokens_per_chunk = group.tokens_per_chunk
         self.hashes_per_chunk = group.hashes_per_chunk
@@ -175,7 +183,17 @@ class HostTier:
         status = self.scheduler._req_status.get(request.request_id)
         # The CPU tier's lookup ignores it; vLLM 0.36 no longer keeps it here.
         context = getattr(status, "req_context", None)
-        return lambda key: self.manager.lookup(key, context) in self._found
+        return lambda key: (
+            self.manager.lookup(key, context) in self._found or self.on_disk(key)
+        )
+
+    def on_disk(self, key: Any) -> bool:
+        if key in self._on_disk:
+            return True
+        if any(os.path.exists(name(key)) for name in self.files):
+            self._on_disk.add(key)
+            return True
+        return False
 
     def __call__(self, request: Any, local: int) -> int:
         return host_hit_tokens(

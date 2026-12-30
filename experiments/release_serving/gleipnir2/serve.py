@@ -73,6 +73,7 @@ ENVIRONMENT = {
 }
 VALIDATED_DRIVER = 580
 CONTEXT = 1_048_576  # the model's own window
+DISK_THREADS = 32  # each way, for --kv-offload-dir
 STEP_TOKENS = 32768  # longest piece of a prompt computed at once
 
 
@@ -162,6 +163,20 @@ def check_shm(offload_gib: int, free_bytes: int) -> None:
         )
 
 
+def disk_tier(args: argparse.Namespace) -> dict:
+    """vLLM's file tier: the host tier's blocks are also written to a folder."""
+    tier = {"type": "fs", "root_dir": str(args.kv_offload_dir)}
+    tier |= {"n_read_threads": DISK_THREADS, "n_write_threads": DISK_THREADS}
+    return {
+        "kv_connector": "OffloadingConnector",
+        "kv_role": "kv_both",
+        "kv_connector_extra_config": {
+            "spec_name": "TieringOffloadingSpec",
+            "secondary_tiers": [tier],
+        },
+    }
+
+
 def serve_args(args: argparse.Namespace) -> list[str]:
     tokens = str(args.max_model_len)
     caching = ["--no-enable-prefix-caching"]
@@ -170,6 +185,8 @@ def serve_args(args: argparse.Namespace) -> list[str]:
         caching += SCHEDULER_ARGS if args.order == "protect" else []
         if args.kv_offload_gib:
             caching += ["--kv-offloading-size", str(args.kv_offload_gib)]
+        if args.kv_offload_dir:
+            caching += ["--kv-transfer-config", json.dumps(disk_tier(args))]
     return [
         str(args.model_dir),
         *SERVE_ARGS,
@@ -216,11 +233,19 @@ def parse(argv: list[str]) -> argparse.Namespace:
         default=0,
         help="with --prefix-caching: host memory for sessions evicted from the GPU",
     )
+    parser.add_argument(
+        "--kv-offload-dir",
+        type=Path,
+        help="with --kv-offload-gib: folder on a fast SSD that keeps sessions "
+        "evicted from host memory; its files are never deleted",
+    )
     parser.add_argument("--any-gpu", action="store_true")
     parser.add_argument("--skip-verify", action="store_true")
     args = parser.parse_args(argv)
     if args.kv_offload_gib and not args.prefix_caching:
         parser.error("--kv-offload-gib needs --prefix-caching")
+    if args.kv_offload_dir and not args.kv_offload_gib:
+        parser.error("--kv-offload-dir needs --kv-offload-gib")
     args.extra = extra
     return args
 
