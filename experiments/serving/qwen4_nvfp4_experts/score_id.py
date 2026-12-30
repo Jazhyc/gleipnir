@@ -14,6 +14,9 @@ serving recipe's NVFP4 KV cache: '{"kv_cache_dtype": "nvfp4",
 "attention_config": {"indexer_kv_dtype": "fp8"}}'. With
 '{"enable_prefix_caching": true}' every prompt gets its own cache salt: caching
 runs as deployed, but no prompt reuses another's prefix.
+
+``--split ood`` scores the first round's OOD suite (student prompt) instead;
+pass the merge's ``predictions-ood.jsonl`` as the reference.
 """
 
 from __future__ import annotations
@@ -59,6 +62,7 @@ def run(
     reference: Path,
     output: Path,
     engine_args: dict[str, Any] | None = None,
+    split: str = "id",
 ) -> None:
     import vllm
     from vllm import LLM, SamplingParams
@@ -74,10 +78,13 @@ def run(
     )
     from gleipnir.binary_evaluation import binary_token_ids
 
-    engine = json.loads(CONTRACT.read_text())["evaluation"]
+    contract = json.loads(CONTRACT.read_text())
+    engine = contract["evaluation"]
+    if split == "ood":
+        engine = {**engine, **contract["ood_after_selection"]}
     set_path = ROOT / engine["set"]
     if hashlib.sha256(set_path.read_bytes()).hexdigest() != engine["set_sha256"]:
-        raise ValueError("ID set differs from the first round's contract")
+        raise ValueError(f"{split} set differs from the first round's contract")
     records = [json.loads(x) for x in set_path.read_text().splitlines() if x]
     output.mkdir(parents=True, exist_ok=False)
     tokenizer = load_reference_tokenizer(model)
@@ -151,6 +158,7 @@ def run(
     reference_rows = [json.loads(x) for x in reference.read_text().splitlines() if x]
     report = {
         "model": str(model),
+        "split": split,
         "vllm_version": vllm.__version__,
         "block_selection": os.environ.get("GLEIPNIR_CANONICAL_TOPK", "sort"),
         "engine_args": engine_args or {},
@@ -178,8 +186,9 @@ def main() -> None:
         type=json.loads,
         help="JSON of extra LLM arguments, e.g. the serving recipe's NVFP4 KV cache",
     )
+    parser.add_argument("--split", choices=("id", "ood"), default="id")
     args = parser.parse_args()
-    run(args.model, args.reference, args.output, args.engine_args)
+    run(args.model, args.reference, args.output, args.engine_args, args.split)
 
 
 if __name__ == "__main__":
