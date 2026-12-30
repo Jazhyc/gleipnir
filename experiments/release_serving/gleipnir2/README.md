@@ -20,7 +20,8 @@ curl -s localhost:8000/v1/monitor/score -H 'content-type: application/json' -d '
 
 The answer holds `score`, `margin`, the two `logprobs` and `prompt_tokens`.
 `prompt` is text or token ids. Options go after the image name:
-`--prefix-caching`, `--max-model-len` to lower the limit, and any `vllm serve`
+`--prefix-caching` (with `--order fcfs` for arrival order; by default
+requests with the fewest uncached tokens go first), `--max-model-len` to lower the limit, and any `vllm serve`
 flag after `--`. Prompts may fill the model's window of 1,048,576 tokens; detection
 quality is measured up to 32K.
 

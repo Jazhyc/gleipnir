@@ -61,6 +61,7 @@ ENVIRONMENT = {
     "GLEIPNIR_CANONICAL_TOPK": "stock",
     "GLEIPNIR_CANONICAL_SETTLE": "split",
     "GLEIPNIR_HC": "fp8up",
+    "GLEIPNIR_SCHEDULER_POLICY": "protect",  # read only by SCHEDULER_ARGS' class
     # Copying the loaded server process saves a second import of vLLM (8 s); vLLM
     # starts a fresh one by itself where that is unsafe.
     "VLLM_WORKER_MULTIPROC_METHOD": "fork",
@@ -72,6 +73,15 @@ ENVIRONMENT = {
 VALIDATED_DRIVER = 580
 CONTEXT = 1_048_576  # the model's own window
 STEP_TOKENS = 32768  # longest piece of a prompt computed at once
+
+
+# With prefix caching: serve waiting requests with the fewest uncached tokens first,
+# and keep their cached blocks from being evicted. The class extends vLLM's
+# synchronous scheduler.
+SCHEDULER_ARGS = [
+    "--scheduler-cls", "gleipnir.serving.prefill_scheduler.PrefillScheduler",
+    "--no-async-scheduling",
+]  # fmt: skip
 
 
 def file_sha256(path: Path) -> str:
@@ -144,11 +154,10 @@ def check_gpu(query: str, allow_other: bool) -> list[str]:
 
 def serve_args(args: argparse.Namespace) -> list[str]:
     tokens = str(args.max_model_len)
-    caching = (
-        "--enable-prefix-caching"
-        if args.prefix_caching
-        else "--no-enable-prefix-caching"
-    )
+    caching = ["--no-enable-prefix-caching"]
+    if args.prefix_caching:
+        caching = ["--enable-prefix-caching"]
+        caching += SCHEDULER_ARGS if args.order == "protect" else []
     return [
         str(args.model_dir),
         *SERVE_ARGS,
@@ -157,7 +166,7 @@ def serve_args(args: argparse.Namespace) -> list[str]:
         "--port", str(args.port),
         "--max-model-len", tokens,
         "--max-num-batched-tokens", str(args.max_batched_tokens),
-        caching,
+        *caching,
         *args.extra,
     ]  # fmt: skip
 
@@ -183,6 +192,12 @@ def parse(argv: list[str]) -> argparse.Namespace:
         help="longest piece of a prompt computed in one step",
     )
     parser.add_argument("--prefix-caching", action="store_true")
+    parser.add_argument(
+        "--order",
+        choices=("protect", "fcfs"),
+        default="protect",
+        help="with --prefix-caching: cached requests first, or arrival order",
+    )
     parser.add_argument("--any-gpu", action="store_true")
     parser.add_argument("--skip-verify", action="store_true")
     args = parser.parse_args(argv)

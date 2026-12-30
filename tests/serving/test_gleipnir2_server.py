@@ -51,6 +51,9 @@ def test_launcher_flags():
     assert json.loads(args[args.index("--engram-config") + 1]) == {"cpu_offload": True}
     cached = serve.serve_args(serve.parse(["--prefix-caching"]))
     assert "--enable-prefix-caching" in cached
+    assert "--scheduler-cls" in cached and "--no-async-scheduling" in cached
+    plain = serve.serve_args(serve.parse(["--prefix-caching", "--order", "fcfs"]))
+    assert "--scheduler-cls" not in plain and "--scheduler-cls" not in args
 
 
 def test_checkpoint_verification(tmp_path):
