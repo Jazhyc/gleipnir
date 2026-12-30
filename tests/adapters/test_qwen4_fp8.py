@@ -156,3 +156,30 @@ def test_export_rejects_a_mismatched_base(folders):
     save_file(tensors, str(path))
     with pytest.raises(ValueError, match="differ"):
         fp8.export(root / "base", root / "fp8", root / "adapter", root / "out", "cpu")
+
+
+def test_export_quantizes_the_projections_from_fp32(folders):
+    root, _, _, dense, factors = folders
+    name = DENSE.removesuffix(".weight")
+    config = {"quantization_config": {"modules_to_not_convert": ["lm_head", name]}}
+    (root / "fp8" / "config.json").write_text(json.dumps(config))
+    receipt = fp8.export(
+        root / "base",
+        root / "fp8",
+        root / "adapter",
+        root / "out",
+        "cpu",
+        projections=True,
+    )
+    out = load_file(str(root / "out" / "x.safetensors"))
+    a = factors[f"{SOURCE}self_attn.q_proj.lora_A.weight"]
+    b = factors[f"{SOURCE}self_attn.q_proj.lora_B.weight"]
+    values, scale = fp8.quantize_blocks(dense.float() + 2 * (b @ a))
+    assert torch.equal(out[DENSE].float(), values.float())
+    assert torch.equal(out[f"{name}.weight_scale_inv"], scale)
+    index = json.loads((root / "out" / fp8.INDEX).read_text())["weight_map"]
+    assert index[f"{name}.weight_scale_inv"] == index[DENSE] == "x.safetensors"
+    written = json.loads((root / "out" / "config.json").read_text())
+    assert written["quantization_config"]["modules_to_not_convert"] == ["lm_head"]
+    assert list(receipt["projections"]) == [name]
+    assert receipt["projections"][name]["relative_error"] < 0.05

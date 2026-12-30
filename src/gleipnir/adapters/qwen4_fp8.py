@@ -11,6 +11,10 @@ the adapted model in that layout, one shard at a time:
 * dense modules the adapter changes: merged as ``qwen4_merge`` merges them;
 * everything else, the draft (MTP) layer included: Qwen's FP8 tensors, unchanged.
 
+With ``projections=True`` the attention and Gated DeltaNet projections of the
+40 layers (``PROJECTION_KEY``), which Qwen keeps in BF16, get the experts'
+128x128 format too, quantized from the FP32 merged weights.
+
 The block scale is ``max |w| / 448``. On the unadapted BF16 experts that gives
 about 97% of Qwen's own bytes, with scales within 0.33%: what quantizing from
 weights more precise than the published BF16 ones would leave.
@@ -31,6 +35,12 @@ E4M3_MAX = 448.0
 EXPERT_KEY = re.compile(
     r"^(model\.language_model\.layers\.(\d+)\.mlp\.experts)\.(\d+)\."
     r"(gate|up|down)_proj\.(weight|weight_scale_inv)$"
+)
+# vLLM fuses q+k+v and qkv+z, so each fused group is quantized whole or not at all.
+PROJECTION_KEY = re.compile(
+    r"^(model\.language_model\.layers\.\d+\."
+    r"(?:self_attn\.[qkvo]_proj|linear_attn\.(?:in_proj_qkv|in_proj_z|out_proj)))"
+    r"\.weight$"
 )
 INDEX = "model.safetensors.index.json"
 
@@ -131,12 +141,36 @@ class _Experts:
         return tensor.clone().contiguous()
 
 
+def convert_projections(output: Path, names: set[str], shards: dict[str, str]) -> None:
+    """Declare ``names`` as block-FP8 in the config and index their scales."""
+    path = output / "config.json"
+    config = json.loads(path.read_text())
+    holders = [c for c in (config, config.get("text_config", {})) if c]
+    found = [c["quantization_config"] for c in holders if "quantization_config" in c]
+    if not found:
+        raise ValueError("the FP8 checkpoint has no quantization_config")
+    for quantization in found:
+        skipped = quantization["modules_to_not_convert"]
+        if missing := names - set(skipped):
+            raise ValueError(f"not listed as BF16: {sorted(missing)[:3]}")
+        quantization["modules_to_not_convert"] = [m for m in skipped if m not in names]
+    path.write_text(json.dumps(config, indent=2) + "\n")
+    index = json.loads((output / INDEX).read_text())
+    index["weight_map"] |= {f"{n}.weight_scale_inv": shards[n] for n in names}
+    (output / INDEX).write_text(json.dumps(index, indent=2) + "\n")
+
+
 def _shards(checkpoint: _Checkpoint) -> Iterator[str]:
     yield from sorted(set(checkpoint.weight_map.values()))
 
 
 def export(
-    base: Path, fp8: Path, adapter: Path, output: Path, device: str = "cuda"
+    base: Path,
+    fp8: Path,
+    adapter: Path,
+    output: Path,
+    device: str = "cuda",
+    projections: bool = False,
 ) -> dict[str, Any]:
     """Write the adapted checkpoint to ``output``; returns a receipt. ``base`` is
     the BF16 checkpoint the adapter was trained on and ``fp8`` Qwen's FP8 one."""
@@ -163,6 +197,8 @@ def export(
         if item.is_file() and item.suffix != ".safetensors":
             shutil.copy2(item, output / item.name)
     remaining, sha, written = set(dense), {}, 0
+    converted: dict[str, dict[str, Any]] = {}
+    homes: dict[str, str] = {}
     for shard in _shards(target):
         tensors: dict[str, Any] = {}
         with safe_open(str(fp8 / shard), framework="pt") as handle:
@@ -178,6 +214,7 @@ def export(
                     written += 1
                 else:
                     tensor = handle.get_tensor(key)
+                    exact = tensor
                     if key in dense:
                         weight = source.get(key)
                         if not torch.equal(weight, tensor):
@@ -186,9 +223,21 @@ def export(
                             x.to(device) if hasattr(x, "to") else x for x in dense[key]
                         )
                         update = (b.float() @ a.float()) * scale
-                        merged = weight.to(device).float() + update
-                        tensor = merged.to(weight.dtype).cpu()
+                        exact = weight.to(device).float() + update
+                        tensor = exact.to(weight.dtype).cpu()
                         remaining.discard(key)
+                    if projections and (match := PROJECTION_KEY.match(key)):
+                        name, exact = match.group(1), exact.to(device).float()
+                        values, scale = quantize_blocks(exact)
+                        stored = dequantize_blocks(values, scale)
+                        converted[name] = {
+                            "relative_error": float(
+                                (stored - exact).norm() / exact.norm()
+                            )
+                        }
+                        homes[name] = shard
+                        tensors[f"{name}.weight_scale_inv"] = scale.cpu().contiguous()
+                        tensor = values.cpu()
                 tensors[key] = tensor.contiguous()
         save_file(tensors, str(output / shard), metadata=metadata)
         sha[shard] = file_sha256(output / shard)
@@ -198,6 +247,10 @@ def export(
             f"unapplied updates: {sorted(remaining)[:3]}, {len(experts.unused)} expert "
             f"pairs; {len(experts.ready)} expert tensors written in part"
         )
+    if projections:
+        if not converted:
+            raise ValueError("no projection matched")
+        convert_projections(output, set(converted), homes)
     receipt = {
         "base": str(base),
         "fp8": str(fp8),
@@ -206,6 +259,7 @@ def export(
         "dense_updates": len(dense),
         "expert_tensors": written,
         "experts": experts.records,
+        "projections": converted,
         "shards_sha256": sha,
         "seconds": time.time() - started,
         "torch": torch.__version__,

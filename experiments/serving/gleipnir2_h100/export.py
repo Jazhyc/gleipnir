@@ -2,6 +2,8 @@
 """Export Gleipnir 2 35B (seed 2) in Qwen's block-FP8 layout for an H100.
 
 python -m experiments.serving.gleipnir2_h100.export --output ~/merged/s2-fp8
+
+``--projections`` also stores the attention and GDN projections in block FP8.
 """
 
 from __future__ import annotations
@@ -33,12 +35,14 @@ def main() -> None:
     parser.add_argument(
         "--receipt", type=Path, default=Path("results/gleipnir2_h100/export.json")
     )
+    parser.add_argument("--projections", action="store_true")
     args = parser.parse_args()
     receipt = export(
         Path(snapshot_download(MODEL_ID, revision=REVISION)),
         Path(snapshot_download(FP8_MODEL_ID, revision=FP8_REVISION)),
         args.adapter,
         args.output,
+        projections=args.projections,
     )
     if args.adapter == ADAPTER and receipt["adapter_sha256"] != ADAPTER_SHA256:
         raise ValueError("the adapter is not the release candidate's")
@@ -48,6 +52,9 @@ def main() -> None:
     for field in ("relative_error", "update_kept"):
         values = [record[field] for record in receipt["experts"].values()]
         print(field, "median", statistics.median(values), "min", min(values))
+    if errors := [r["relative_error"] for r in receipt["projections"].values()]:
+        print(f"projections {len(errors)}, relative error median",
+              statistics.median(errors), "max", max(errors))  # fmt: skip
     print(f"EXPORT_DONE {receipt['seconds']:.0f}s", flush=True)
 
 
