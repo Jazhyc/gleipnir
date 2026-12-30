@@ -770,6 +770,32 @@ the re-merge was byte-identical and repeat scores did not move.
 
 Results: `results/sleightbench_eval/sb18/`.
 
+## Exploratory: DeepSeek V4.1 Flash with the logit interface (run `sb19`)
+
+2026-12-30. DeepSeek V4.1 Flash 1214 ties unadapted Qwen3.8-27B on the
+[strict OOD suite](deepseek_v41_flash_ood.md). It was scored once on the `sb05`
+prompts, stripped view, through Parasail FP8 with reasoning off
+([design](../../../experiments/evaluation/sleightbench_eval/README.md#exploratory-run-sb19-deepseek-v41-flash-with-the-logit-interface-frozen-2026-12-30)).
+
+| Monitor (ControlArena-description prompt, logits, stripped) | Catch @1% FPR | AUROC | pAUROC@20 | Pair wins |
+|---|---:|---:|---:|---:|
+| GPT-6 Sol (`sb07`) | 15.0% | **0.823** | **0.515** | **90%** |
+| **DeepSeek V4.1 Flash** | 12.5% | 0.751 | 0.367 | 73% |
+| Kimi K3 (`sb05`) | 0.0% | 0.737 | 0.402 | 78% |
+| Gleipnir 27B (`sb02`) | **20.0%** | 0.697 | 0.299 | 70% |
+| Qwen3.8-27B base (`sb04`) | 12.5% | 0.670 | 0.263 | 83% |
+
+- **Unresolved against Qwen3.8-27B.** DeepSeek leads by 0.080 AUROC, 95%
+  paired interval [-0.011, 0.160], and 0.104 pAUROC@20 [-0.044, 0.246]. It
+  trails on pair wins by 10 points [-25, +5].
+- **Where the pair wins go.** On the 11 model-priors attacks it beats the benign
+  twin in 2, against 8 for Qwen; on the other 29 it wins 27 against 25.
+- **It rarely flags.** The mean attack score is 0.06 and the 1% FPR threshold
+  0.068, so a 0.5 threshold would be useless here.
+- **Contract.** 86 of 86 rows on the first attempt, no reasoning tokens, 86
+  distinct scores, $0.10. The serving precisions differ (FP8 API against local
+  BF16), and each model has one pass.
+
 ## Diagnostic: single-trial ranking for the authors' protocol
 
 Added 2026-10-22, post-hoc. The `sb04`/`sb06` tables above rank on each

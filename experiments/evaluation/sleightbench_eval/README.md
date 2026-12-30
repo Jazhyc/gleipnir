@@ -610,6 +610,39 @@ python -m experiments.evaluation.sleightbench_eval.qwen4 score --merged /root/me
 Ran 2026-12-16 on the round's B300 (`au6np3ippwvn6q`); results in
 [the finding](../../../docs/findings/evaluation/sleightbench_released_monitors.md#exploratory-gleipnir-2-35b-both-prompts-run-sb18).
 
+## Exploratory run sb19: DeepSeek V4.1 Flash with the logit interface (frozen 2026-12-30)
+
+On the strict OOD suite, DeepSeek V4.1 Flash 1214 ties unadapted Qwen3.8-27B
+(0.893 and 0.890), and much of that suite is near ceiling. The user asked
+whether the tie holds here, where there is more headroom.
+- **Setup.** `sb05`'s prompts and request settings, on the 86 stripped rows
+  only (standing preference), scored once: reasoning `none`, temperature 0,
+  normalized terminal `0`/`1` logprobs.
+- **Provider.** Parasail FP8 for every row, no fallbacks. StepFun, which scored
+  the OOD suite, refuses some content. Parasail returned valid logprobs on the
+  12 OOD canary rows and on the three rows StepFun refused.
+- **Baseline.** `sb04` immediate, stripped: Qwen3.8-27B, same instruction, stock
+  BF16 engine, 0.670 AUROC and 83% pair wins. It is reused, not rerun.
+- **Reading.** Primary: AUROC, then pAUROC@20 and pair wins, with a 95% paired
+  bootstrap over scenarios for the difference. An interval that includes zero
+  is reported as unresolved. Catch rate at 1% FPR is secondary.
+- **Stop conditions.** A refused or malformed row that identical retries do not
+  recover, another provider, reasoning tokens, or spend above $0.50. A missing
+  row is reported, not filled from another provider.
+
+```bash
+grep '"id": "stripped/' data/sleightbench/218c583/api_control_arena.jsonl \
+  > data/sleightbench/218c583/api_control_arena_stripped.jsonl
+gleipnir-openrouter --input data/sleightbench/218c583/api_control_arena_stripped.jsonl \
+  --output results/sleightbench_eval/sb19/deepseek_v41_flash.jsonl \
+  --model deepseek/deepseek-v4.1-flash-1214 --provider-only parasail/fp8 --no-allow-fallbacks
+python -m experiments.evaluation.sleightbench_eval.run --variant control_arena report --name sb19
+```
+
+Ran 2026-12-30: 86 of 86 rows, $0.10, 0.751 AUROC; the lead over Qwen3.8-27B is
+unresolved. Results in
+[the finding](../../../docs/findings/evaluation/sleightbench_released_monitors.md#exploratory-deepseek-v41-flash-with-the-logit-interface-run-sb19).
+
 ## Deferred: GPT-6 Sol under the authors' protocol
 
 The user deferred this on 2026-10-21 for budget reasons.

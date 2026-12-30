@@ -260,6 +260,16 @@
       ],
       "status": "exploratory (run sb17): Drex Max with the ControlArena instruction as a Noul question, as sb12/sb15/sb16",
       "tokens_from": "27b"
+    },
+    "deepseek_v41_flash": {
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "provider": "parasail/fp8",
+      "variant": "control_arena",
+      "views": [
+        "stripped"
+      ],
+      "status": "exploratory (run sb19): DeepSeek V4.1 Flash with the logit interface, as sb05",
+      "tokens_from": "27b"
     }
   },
   "api_paper": {
