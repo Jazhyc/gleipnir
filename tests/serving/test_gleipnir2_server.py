@@ -54,6 +54,16 @@ def test_launcher_flags():
     assert "--scheduler-cls" in cached and "--no-async-scheduling" in cached
     plain = serve.serve_args(serve.parse(["--prefix-caching", "--order", "fcfs"]))
     assert "--scheduler-cls" not in plain and "--scheduler-cls" not in args
+    tier = serve.serve_args(
+        serve.parse(["--prefix-caching", "--kv-offload-gib", "150"])
+    )
+    assert tier[tier.index("--kv-offloading-size") + 1] == "150"
+    assert "--kv-offloading-size" not in cached
+    with pytest.raises(SystemExit):
+        serve.parse(["--kv-offload-gib", "150"])
+    serve.check_shm(0, 1 << 26)
+    with pytest.raises(SystemExit, match="shm-size 166g"):
+        serve.check_shm(150, 1 << 26)
 
 
 def test_checkpoint_verification(tmp_path):

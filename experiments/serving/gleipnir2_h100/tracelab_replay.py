@@ -1,12 +1,12 @@
 """Agent sessions from TraceLab's trace against the version 2 image.
 
     python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs \
-        --image gleipnir-serve:2.0-rc4 --seeds 0 --concurrency 8 16 32
+        --image gleipnir-serve:2.0-rc5 --seeds 0 --concurrency 8 16 32
 
 The replay, its windows and its seeds are those the Gleipnir 4B was measured
 with (`experiments/serving/prefill_scheduling`). Starts the image with prefix
 caching, runs every pass that has no result file yet, and stops it. `fcfs` is
-the image as it is; `protect` adds the order Gleipnir 1's image uses;
+arrival order; `protect`, the image's default, serves cached requests first;
 `--offload-gib` adds vLLM's host-memory tier behind the GPU's prefix cache.
 """
 
@@ -49,24 +49,16 @@ def docker_command(
         "-v", f"{model}:/models/gleipnir-2-35b:ro", "-v", f"{out}:/receipts",
         "-e", "VLLM_SERVER_DEV_MODE=1",  # for POST /reset_prefix_cache
     ]  # fmt: skip
-    extra: list[str] = []
+    options = ["--prefix-caching", "--order", policy]
     if policy != "fcfs":
-        for key, value in (
-            ("POLICY", policy),
-            ("LAMBDA", str(replay.LAMBDA)),
-            ("RECEIPT", "/receipts/scheduler.json"),
-            ("ADMISSIONS", "/receipts/admissions.jsonl"),
-        ):
-            command += ["-e", f"GLEIPNIR_SCHEDULER_{key}={value}"]
-        # The class extends vLLM's synchronous scheduler.
-        extra += ["--scheduler-cls", replay.SCHEDULER, "--no-async-scheduling"]
+        command += ["-e", "GLEIPNIR_SCHEDULER_RECEIPT=/receipts/scheduler.json"]
+        command += ["-e", "GLEIPNIR_SCHEDULER_ADMISSIONS=/receipts/admissions.jsonl"]
     if source:  # this checkout's scheduler instead of the image's
         name = "src/gleipnir/serving/prefill_scheduler.py"
         command += ["-v", f"{ROOT / name}:/opt/gleipnir/repo/{name}:ro"]
     if offload_gib:
-        command += ["-e", f"GLEIPNIR_SCHEDULER_HOST_COST={replay.HOST_COST}"]
-        extra += ["--kv-offloading-size", str(offload_gib)]
-    return [*command, image, "--prefix-caching", *(["--", *extra] if extra else [])]
+        options += ["--kv-offload-gib", str(offload_gib)]
+    return [*command, image, *options]
 
 
 def remove_container() -> None:

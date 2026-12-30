@@ -11,7 +11,7 @@ which leaves the GPU room for more cached tokens
 FP8 checkpoint:
 
 ```bash
-docker run --gpus all --shm-size 16g -p 8000:8000 -v /path/to/checkpoint:/models/gleipnir-2-35b:ro gleipnir-serve:2.0-rc4
+docker run --gpus all --shm-size 16g -p 8000:8000 -v /path/to/checkpoint:/models/gleipnir-2-35b:ro gleipnir-serve:2.0-rc5
 ```
 
 ```bash
@@ -21,7 +21,9 @@ curl -s localhost:8000/v1/monitor/score -H 'content-type: application/json' -d '
 The answer holds `score`, `margin`, the two `logprobs` and `prompt_tokens`.
 `prompt` is text or token ids. Options go after the image name:
 `--prefix-caching` (with `--order fcfs` for arrival order; by default
-requests with the fewest uncached tokens go first), `--max-model-len` to lower the limit, and any `vllm serve`
+requests with the fewest uncached tokens go first), `--kv-offload-gib N` with it
+(sessions evicted from the GPU stay in N GiB of host memory; start the container
+with `--shm-size` of N + 16 GiB), `--max-model-len` to lower the limit, and any `vllm serve`
 flag after `--`. Prompts may fill the model's window of 1,048,576 tokens; detection
 quality is measured up to 32K.
 

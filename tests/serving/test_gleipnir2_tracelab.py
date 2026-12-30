@@ -8,19 +8,14 @@ import pytest
 from experiments.serving.gleipnir2_h100 import tracelab_replay
 
 
-def test_only_the_protect_arm_changes_the_image():
+def test_arms_are_the_image_options():
     paths = Path("/m"), Path("/o")
     plain = tracelab_replay.docker_command("img", *paths, "fcfs")
-    assert plain[plain.index("img") :] == ["img", "--prefix-caching"]
+    assert plain[plain.index("img") + 1 :] == ["--prefix-caching", "--order", "fcfs"]
     assert not any("GLEIPNIR_SCHEDULER" in x for x in plain)
-    protect = tracelab_replay.docker_command("img", *paths, "protect")
-    assert "GLEIPNIR_SCHEDULER_POLICY=protect" in protect
-    assert protect[protect.index("img") + 1 :][:3] == [
-        "--prefix-caching", "--", "--scheduler-cls",
-    ]  # fmt: skip
-    tier = tracelab_replay.docker_command("img", *paths, "fcfs", 150)
-    assert tier[tier.index("img") :] == [
-        "img", "--prefix-caching", "--", "--kv-offloading-size", "150",
+    tier = tracelab_replay.docker_command("img", *paths, "protect", 150)
+    assert tier[tier.index("img") + 1 :] == [
+        "--prefix-caching", "--order", "protect", "--kv-offload-gib", "150",
     ]  # fmt: skip
     assert tier[tier.index("--shm-size") + 1] == "166g"
 
@@ -48,7 +43,7 @@ def test_main_passes_every_option_to_docker(monkeypatch, tmp_path):
     replay.main()
     started = " ".join(seen[0])
     assert "prefill_scheduler.py:ro" in started
-    assert "--kv-offloading-size 150" in started
+    assert "--kv-offload-gib 150" in started
 
 
 def test_score_checks_the_token_count():

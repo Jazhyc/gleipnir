@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -152,12 +153,23 @@ def check_gpu(query: str, allow_other: bool) -> list[str]:
     return warnings
 
 
+def check_shm(offload_gib: int, free_bytes: int) -> None:
+    """vLLM keeps the offloaded cache in /dev/shm, 64 MB in Docker by default."""
+    if offload_gib * (1 << 30) > free_bytes:
+        raise SystemExit(
+            f"--kv-offload-gib {offload_gib} needs that much /dev/shm, which has "
+            f"{free_bytes >> 30} GiB: docker run --shm-size {offload_gib + 16}g"
+        )
+
+
 def serve_args(args: argparse.Namespace) -> list[str]:
     tokens = str(args.max_model_len)
     caching = ["--no-enable-prefix-caching"]
     if args.prefix_caching:
         caching = ["--enable-prefix-caching"]
         caching += SCHEDULER_ARGS if args.order == "protect" else []
+        if args.kv_offload_gib:
+            caching += ["--kv-offloading-size", str(args.kv_offload_gib)]
     return [
         str(args.model_dir),
         *SERVE_ARGS,
@@ -198,9 +210,17 @@ def parse(argv: list[str]) -> argparse.Namespace:
         default="protect",
         help="with --prefix-caching: cached requests first, or arrival order",
     )
+    parser.add_argument(
+        "--kv-offload-gib",
+        type=int,
+        default=0,
+        help="with --prefix-caching: host memory for sessions evicted from the GPU",
+    )
     parser.add_argument("--any-gpu", action="store_true")
     parser.add_argument("--skip-verify", action="store_true")
     args = parser.parse_args(argv)
+    if args.kv_offload_gib and not args.prefix_caching:
+        parser.error("--kv-offload-gib needs --prefix-caching")
     args.extra = extra
     return args
 
@@ -213,6 +233,7 @@ def main() -> None:
     )  # fmt: skip
     for warning in check_gpu(query.stdout, args.any_gpu):
         print(f"gleipnir warning: {warning}", flush=True)
+    check_shm(args.kv_offload_gib, shutil.disk_usage("/dev/shm").free)
     if not args.skip_verify:
         weights = ensure_model(args.model_dir, json.loads(RELEASE.read_text()))
         server = os.getpid()  # stays the same through execve
