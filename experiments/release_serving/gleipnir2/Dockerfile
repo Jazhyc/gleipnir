@@ -35,7 +35,8 @@ ENV PYTHONPATH=/opt/gleipnir/repo/src:/opt/gleipnir/repo
 RUN cd /opt/gleipnir/repo && P=/opt/gleipnir/venv/bin/python \
     && $P -m experiments.evaluation.qwen4_ood.canonical_topk \
     && $P -m experiments.serving.qwen4_latency.patches apply gated_norm_strided_gate \
-        qsa_grouped_hopper trim_last_layer qwen4_fast_tokenize
+        qsa_grouped_hopper trim_last_layer_defer_residual hc_hopper \
+        qsa_threshold_select qwen4_fast_tokenize
 
 FROM base
 COPY --from=runtime /opt/gleipnir /opt/gleipnir

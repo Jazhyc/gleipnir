@@ -23,6 +23,16 @@ from pathlib import Path
 RELEASE = Path(__file__).resolve().parent / "release.json"
 MODEL_DIR = "/models/gleipnir-2-35b"
 SERVED_NAME = "monitor"
+# CUDA graphs save up to a third of the time of prompts under about 8K tokens;
+# longer ones gain nothing. A prompt is padded up to the next size.
+GRAPH_TOKENS = [
+    1, 2, 4, *range(8, 65, 8), *range(80, 129, 16), *range(160, 257, 32),
+    *range(320, 513, 64), *range(640, 1025, 128), *range(1280, 8193, 256),
+]  # fmt: skip
+GRAPHS = {
+    "prefill_cudagraph_capture_token_sizes": GRAPH_TOKENS,
+    "max_prefill_cudagraph_capture_tokens": GRAPH_TOKENS[-1],
+}
 # The settings the monitor is evaluated with (docs/findings/serving/
 # gleipnir2_h100_serving.md); scoring runs one request at a time.
 SERVE_ARGS = [
@@ -33,6 +43,8 @@ SERVE_ARGS = [
     "--kv-cache-dtype", "nvfp4",
     "--attention-config.indexer_kv_dtype", "fp8",
     "--engram-config", '{"cpu_offload": false}',
+    "--moe-backend", "deep_gemm",
+    "--compilation-config", json.dumps(GRAPHS),
     "--max-num-seqs", "1",
     "--gpu-memory-utilization", "0.9",
     "--seed", "20260830",
@@ -40,6 +52,7 @@ SERVE_ARGS = [
 ENVIRONMENT = {
     "GLEIPNIR_CANONICAL_TOPK": "stock",
     "GLEIPNIR_CANONICAL_SETTLE": "split",
+    "GLEIPNIR_HC": "fp8up",
     "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
     "VLLM_ENGINE_READY_TIMEOUT_S": "3600",
     "VLLM_NO_USAGE_STATS": "1",
