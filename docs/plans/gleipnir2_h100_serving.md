@@ -1,6 +1,6 @@
 # Serving Gleipnir 2 35B on an H100 with stable vLLM
 
-Status: planned; nothing launched.
+Status: steps 1 and 3 done on 2026-12-30 up to 32K tokens ([finding](../findings/serving/gleipnir2_h100_serving.md)); the gates of step 2 and the quality runs of step 4 are open.
 Date: 2026-12-30.
 
 Goal (user, 2026-12-30): H100 support for Gleipnir 2 35B, on the stable vLLM

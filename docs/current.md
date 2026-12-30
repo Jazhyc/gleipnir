@@ -10,7 +10,9 @@ inventory: check the provider before assuming a machine or volume exists.
 ## Project status
 
 - **Preparing the Gleipnir 2 35B release (user, 2026-12-30).** First comes H100
-  support on stable vLLM 0.36.0 ([plan](plans/gleipnir2_h100_serving.md)).
+  support on stable vLLM 0.36.0 ([plan](plans/gleipnir2_h100_serving.md)): FP8
+  experts serve at 55.3K prompt tokens/s, about $0.025 per million; ID and OOD
+  are not run ([finding](findings/serving/gleipnir2_h100_serving.md)).
   Not released yet. No Lambda instance runs and no Lambda filesystem remains;
   compiler caches are on the Storage Box.
 - **Dropped for lack of funding (user, 2026-12-30):** the 1% and 0.1% FPR
