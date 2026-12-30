@@ -68,7 +68,8 @@ ENVIRONMENT = {
     "OMP_NUM_THREADS": "4",
 }
 VALIDATED_DRIVER = 580
-VALIDATED_CONTEXT = 32768
+CONTEXT = 1_048_576  # the model's own window
+STEP_TOKENS = 32768  # longest piece of a prompt computed at once
 
 
 def file_sha256(path: Path) -> str:
@@ -172,11 +173,11 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--model-dir", type=Path, default=Path(default))
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--max-model-len", type=int, default=VALIDATED_CONTEXT)
+    parser.add_argument("--max-model-len", type=int, default=CONTEXT)
     parser.add_argument(
         "--max-batched-tokens",
         type=int,
-        default=VALIDATED_CONTEXT,
+        default=STEP_TOKENS,
         help="longest piece of a prompt computed in one step",
     )
     parser.add_argument("--prefix-caching", action="store_true")

@@ -45,6 +45,7 @@ def test_launcher_flags():
     args = serve.serve_args(serve.parse(["--port", "9", "--", "--max-num-seqs", "2"]))
     assert args[0] == serve.MODEL_DIR
     assert args[args.index("--port") + 1] == "9"
+    assert args[args.index("--max-model-len") + 1] == "1048576"
     assert "--no-enable-prefix-caching" in args
     assert args[-2:] == ["--max-num-seqs", "2"]
     json.loads(args[args.index("--engram-config") + 1])
