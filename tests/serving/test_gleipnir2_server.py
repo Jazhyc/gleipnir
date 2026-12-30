@@ -48,7 +48,7 @@ def test_launcher_flags():
     assert args[args.index("--max-model-len") + 1] == "1048576"
     assert "--no-enable-prefix-caching" in args
     assert args[-2:] == ["--max-num-seqs", "2"]
-    json.loads(args[args.index("--engram-config") + 1])
+    assert json.loads(args[args.index("--engram-config") + 1]) == {"cpu_offload": True}
     cached = serve.serve_args(serve.parse(["--prefix-caching"]))
     assert "--enable-prefix-caching" in cached
 

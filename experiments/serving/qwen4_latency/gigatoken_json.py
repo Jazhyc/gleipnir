@@ -7,10 +7,13 @@ the Qwen 4 equivalent from it: the same BPE model and pre-tokenizer, checked
 token by token against the tiktoken ranks and split pattern; no normalizer
 (Qwen 3.5's applies NFC, which Qwen 4's tokenizer does not); and Qwen 4's full
 special-token table (276 slots, 243 of them reserved) in place of Qwen 3.5's
-26 added tokens. It then checks Gigatoken against Qwen 4's tiktoken encoding
+26 added tokens. ``ignore_merges`` is on: tiktoken takes a word that is in the
+vocabulary whole, and 201 such words (加拿大, " szexf") can't be reached by
+merges. It then checks Gigatoken against Qwen 4's tiktoken encoding
 (``allowed_special="all"``, as the tokenizer's own ``encode``) on the 96
-benchmark prompts, every special token, and varied text: random slices,
-decomposed (NFD) Unicode, inserted special and reserved-token literals.
+benchmark prompts, every special token, every vocabulary entry that is valid
+UTF-8, and varied text: random slices, decomposed (NFD) Unicode, joined
+vocabulary entries, inserted special and reserved-token literals.
 
     python -m experiments.serving.qwen4_latency.gigatoken_json \\
         --qwen35 <Qwen3.5-4B tokenizer.json> --model <Qwen 4 dir> --output <json>
@@ -64,6 +67,7 @@ def build(qwen35: Path, encoding) -> dict:
     if split != encoding._pat_str:
         raise ValueError("pre-tokenizer pattern differs from Qwen 4's")
     data["normalizer"] = None
+    data["model"]["ignore_merges"] = True
     data["added_tokens"] = [
         {
             "id": token_id,
@@ -79,6 +83,17 @@ def build(qwen35: Path, encoding) -> dict:
         )
     ]
     return data
+
+
+def vocabulary_texts(ranks: dict[bytes, int]) -> list[str]:
+    """Every BPE vocabulary entry that is text on its own."""
+    out = []
+    for token in ranks:
+        try:
+            out.append(token.decode())
+        except UnicodeDecodeError:
+            continue
+    return out
 
 
 def texts_to_check(prompts: list[str], specials: list[str], seed: int = 0) -> list[str]:
@@ -127,7 +142,10 @@ def main() -> None:
     specials = sorted(encoding._special_tokens)
     if any(encode(s) != [encoding._special_tokens[s]] for s in specials):
         raise ValueError("Gigatoken encodes a special token differently")
-    texts = texts_to_check([r["text"] for r in rows], specials)
+    words = vocabulary_texts(encoding._mergeable_ranks)
+    rng = random.Random(1)
+    texts = texts_to_check([r["text"] for r in rows], specials) + words
+    texts += ["".join(rng.choices(words, k=2000)) for _ in range(100)]
     bad = [t for t in texts if encode(t) != encoding.encode(t, allowed_special="all")]
     if bad:
         raise ValueError(f"Gigatoken differs from tiktoken on {len(bad)} texts")
@@ -137,7 +155,7 @@ def main() -> None:
         "qwen35_sha256": QWEN35_SHA256,
         "gigatoken": getattr(gigatoken, "__version__", None),
         "checked": {"prompts": len(rows), "specials": len(specials)}
-        | {"texts": len(texts)},
+        | {"vocabulary": len(words), "texts": len(texts)},
     }
     args.output.with_suffix(".manifest.json").write_text(
         json.dumps(manifest, indent=1) + "\n"

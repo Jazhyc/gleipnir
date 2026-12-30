@@ -5,10 +5,13 @@ published. Speed and quality of the stack:
 [finding](../../../docs/findings/serving/gleipnir2_h100_serving.md).
 
 Serves Gleipnir 2 alone, on stable vLLM 0.36.0. Needs one H100 (80 GB) and
-driver 580 or newer. Mount the FP8 checkpoint:
+driver 580 or newer, and about 19 GiB of free host memory for the n-gram table,
+which leaves the GPU room for more cached tokens
+(`-- --engram-config '{"cpu_offload": false}'` puts it on the GPU). Mount the
+FP8 checkpoint:
 
 ```bash
-docker run --gpus all --shm-size 16g -p 8000:8000 -v /path/to/checkpoint:/models/gleipnir-2-35b:ro gleipnir-serve:2.0-rc3
+docker run --gpus all --shm-size 16g -p 8000:8000 -v /path/to/checkpoint:/models/gleipnir-2-35b:ro gleipnir-serve:2.0-rc4
 ```
 
 ```bash

@@ -60,7 +60,9 @@ random words, so this measures speed, not detection.
 
 - **Arms.** `fcfs`, the image with `--prefix-caching`; `protect`, the same with
   the order Gleipnir 1's image uses.
-- **Hypothesis.** The NVFP4 KV cache holds about 1.6M tokens (4B: 2.1M), so
+- **Image.** `2.0-rc4`: the n-gram table in host memory (user, 2026-12-30, before
+  any pass), for a larger cache.
+- **Hypothesis.** The cache is finite (4B: 2.1M tokens), so
   `fcfs` collapses once live contexts outgrow it and `protect` softens that.
 - **Rule.** Make `protect` the image's order under `--prefix-caching` if, on
   seed means, it lowers mean latency by at least 10% at some level, never
@@ -69,5 +71,5 @@ random words, so this measures speed, not detection.
   runs until it is explained.
 
 ```bash
-python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs --image gleipnir-serve:2.0-rc3
+python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs --image gleipnir-serve:2.0-rc4
 ```

@@ -1,7 +1,7 @@
 """Agent sessions from TraceLab's trace against the version 2 image.
 
     python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs \
-        --image gleipnir-serve:2.0-rc3 --seeds 0 --concurrency 8 16 32
+        --image gleipnir-serve:2.0-rc4 --seeds 0 --concurrency 8 16 32
 
 The replay, its windows and its seeds are those the Gleipnir 4B was measured
 with (`experiments/serving/prefill_scheduling`). Starts the image with prefix

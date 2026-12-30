@@ -44,7 +44,9 @@ SERVE_ARGS = [
     "--generation-config", "vllm",
     "--kv-cache-dtype", "nvfp4",
     "--attention-config.indexer_kv_dtype", "fp8",
-    "--engram-config", '{"cpu_offload": false}',
+    # The n-gram table stays in host memory (19 GiB), which leaves the GPU room for
+    # about twice as many cached tokens.
+    "--engram-config", '{"cpu_offload": true}',
     "--moe-backend", "deep_gemm",
     "--compilation-config", json.dumps(GRAPHS),
     # vLLM would first compile kernels for batches of 1 to 48 tokens (21 s), for
