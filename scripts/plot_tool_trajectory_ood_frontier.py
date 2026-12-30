@@ -111,6 +111,7 @@ MAIN_FIGURE_OMISSIONS = {
     "Qwen3.5-27B base",
     "Qwen3.5-35B-A3B base (mixed providers)",
     "Kimi K2.6 binary logits",
+    "DeepSeek V4.1 Flash 1214 binary logprobs",
 }
 CATEGORY_PALETTE = {**ORIGIN_PALETTE, "Other": "#B279A2"}
 CATEGORY_MARKERS = {"Paper": "o", "Gleipnir": "D", "Other": "s"}
@@ -159,6 +160,13 @@ MANUAL_COMPARISON_LABELS = {
     "Jev 1.14 native probabilities": {
         "xytext": (0, -14),
         "ha": "center",
+        "va": "top",
+    },
+    # Full figure only: below-right, between Gemini Decision 1's point and
+    # Qwen3.8-27B's label.
+    "DeepSeek V4.1 Flash 1214 binary logprobs": {
+        "xytext": (-6, -29),
+        "ha": "left",
         "va": "top",
     },
     "GPT-6 Luna binary logprobs": {
@@ -475,6 +483,7 @@ def _display_label(monitor: str) -> str:
         "Kimi K2.6 binary logits": "Kimi K2.6",
         "Kimi K3 binary logits": "Kimi K3 (teacher)",
         "GPT-6 Luna binary logprobs": "GPT-6 Luna",
+        "DeepSeek V4.1 Flash 1214 binary logprobs": "DeepSeek V4.1 Flash",
         "Jev 1.13 native probabilities": "Jev 1.13",
         "Jev 1.14 native probabilities": "Jev 1.14",
         "Drex Max native probabilities": "Drex Max",

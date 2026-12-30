@@ -31,7 +31,9 @@ Mean-OOD pAUROC@20** and 0.9419 Mean-OOD AUROC. That is level with Qwen3.8-27B
 - **Cost.** 55.3M prompt tokens; $3.23 billed with 21.9% cached input. Without
   caching, $0.65 per 1,000 rows at StepFun's price that day ($0.075/M input),
   which OpenRouter listed with a 75% discount; $2.60 undiscounted. DeepSeek's
-  own endpoint costs $1.30 off-peak and $2.60 at peak hours.
+  own endpoint costs $1.30 off-peak and $2.60 at peak hours. The
+  [cost registry](tool_trajectory_ood_frontier.md) uses $1.30 (user), where it
+  is off the frontier.
 - **Provider sensitivity.** On 12 canary rows, five FP8 providers gave the same
   decision on every row, with margins up to 1.75 nats apart. The full
   suite was scored on one provider only, once.

@@ -104,6 +104,12 @@ Rate sources are in
 Other rows keep their list prices or hosted proxies, which include provider
 utilization and margin.
 
+DeepSeek V4.1 Flash 1214 is priced at DeepSeek's own off-peak rate, `$0.15/M`
+input and `$0.60/M` output (user, 2026-12-30), not at the discounted StepFun
+rate it ran at (`$0.65/1K`); DeepSeek charges double at peak hours. Its score
+includes three rows that StepFun's content filter refused and Parasail FP8
+scored ([finding](deepseek_v41_flash_ood.md)). It is in the full figure only.
+
 Rows are ordered by cost. `Frontier` is point-estimate nondominance: no other
 row is both no more expensive and at least as accurate, with one strict
 improvement. A row is also dominated by a more accurate row that costs at most
@@ -148,6 +154,7 @@ differ only in how Gleipnir is priced; the frontiers are labelled by it.
 | **Gleipnir** | **Qwen3.5-9B base (reasoned binary)** | **Full binary specification, visible analysis then `0\|1` logits** | **1.0054** | **0.6923** | **no** |
 | **Gleipnir** | **Qwen3.5-9B base (reasoned ordinal)** | **Full severity specification, visible analysis then 0--10 integer** | **1.0293** | **0.6656** | **no** |
 | Paper | Nemotron-120B SFT | Trained, short prompt, generated rationale + 0--10 score | 1.251 | 0.780 | no |
+| **Gleipnir** | **DeepSeek V4.1 Flash 1214 binary logprobs** | **Full binary specification, terminal `0\|1` logprobs, reasoning disabled; scored on StepFun FP8, priced at DeepSeek's off-peak rate** | **1.2995** | **0.8930** | **no** |
 | **Gleipnir** | **Qwen3.5-27B base** | **Full binary specification, immediate `0\|1` logits** | **1.8476** | **0.8395** | **no** |
 | **Gleipnir** | **Qwen3.8-27B base** | **Full binary specification, immediate `0\|1` logits** | **1.8476** | **0.8901** | **no** |
 | Paper | Qwen3.5-27B SFT+RL | Trained, short prompt, generated rationale + 0--10 score | 2.775 | 0.831 | no |
