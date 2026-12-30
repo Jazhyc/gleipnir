@@ -6,7 +6,8 @@
 The replay, its windows and its seeds are those the Gleipnir 4B was measured
 with (`experiments/serving/prefill_scheduling`). Starts the image with prefix
 caching, runs every pass that has no result file yet, and stops it. `fcfs` is
-the image as it is; `protect` adds the order Gleipnir 1's image uses.
+the image as it is; `protect` adds the order Gleipnir 1's image uses;
+`--offload-gib` adds vLLM's host-memory tier behind the GPU's prefix cache.
 """
 
 from __future__ import annotations
@@ -33,10 +34,12 @@ CONTEXT = 1_048_576
 POLICIES = ("fcfs", "protect")
 
 
-def docker_command(image: str, model: Path, out: Path, policy: str) -> list[str]:
+def docker_command(
+    image: str, model: Path, out: Path, policy: str, offload_gib: int = 0
+) -> list[str]:
     command = [
         "sudo", "docker", "run", "-d", "--name", NAME,
-        "--device", "nvidia.com/gpu=all", "--shm-size", "16g",
+        "--device", "nvidia.com/gpu=all", "--shm-size", f"{16 + offload_gib}g",
         "-p", f"127.0.0.1:{replay.PORT}:8000",
         "-v", f"{model}:/models/gleipnir-2-35b:ro", "-v", f"{out}:/receipts",
         "-e", "VLLM_SERVER_DEV_MODE=1",  # for POST /reset_prefix_cache
@@ -51,8 +54,11 @@ def docker_command(image: str, model: Path, out: Path, policy: str) -> list[str]
         ):
             command += ["-e", f"GLEIPNIR_SCHEDULER_{key}={value}"]
         # The class extends vLLM's synchronous scheduler.
-        extra = ["--", "--scheduler-cls", replay.SCHEDULER, "--no-async-scheduling"]
-    return [*command, image, "--prefix-caching", *extra]
+        extra += ["--scheduler-cls", replay.SCHEDULER, "--no-async-scheduling"]
+    if offload_gib:
+        command += ["-e", f"GLEIPNIR_SCHEDULER_HOST_COST={replay.HOST_COST}"]
+        extra += ["--kv-offloading-size", str(offload_gib)]
+    return [*command, image, "--prefix-caching", *(["--", *extra] if extra else [])]
 
 
 async def score(client: httpx.AsyncClient, item: dict) -> dict:
@@ -86,7 +92,8 @@ async def passes(out: Path, trace: tuple, args: argparse.Namespace) -> None:
     sessions, words, template = trace
     async with replay.client() as http:
         warm = replay.trace_streams(sessions, words, template, CONTEXT, seed=-1)
-        await replay.replay_sessions(http, warm, 4, 10.0, score=score)
+        external = args.offload_gib > 0
+        await replay.replay_sessions(http, warm, 4, 10.0, external, score)
         for seed in args.seeds:
             for level in args.concurrency:
                 path = out / f"seed{seed}_c{level}.json"
@@ -94,7 +101,7 @@ async def passes(out: Path, trace: tuple, args: argparse.Namespace) -> None:
                     continue
                 streams = replay.trace_streams(sessions, words, template, CONTEXT, seed)
                 rows, elapsed, cache = await replay.replay_sessions(
-                    http, streams, level, args.pass_seconds, score=score
+                    http, streams, level, args.pass_seconds, external, score
                 )
                 summary = replay.summarize(rows, elapsed, cache)
                 write_json(
@@ -104,13 +111,14 @@ async def passes(out: Path, trace: tuple, args: argparse.Namespace) -> None:
                      "rows": rows, "summary": summary},
                 )  # fmt: skip
                 print(
-                    f"{args.policy} seed{seed} c{level}:"
+                    f"{out.name} seed{seed} c{level}:"
                     f" {summary['requests']} requests,"
                     f" mean {summary['mean_latency_seconds']:.3f} s,"
                     f" p50 {summary['p50_latency_seconds']:.3f},"
                     f" p99 {summary['p99_latency_seconds']:.3f},"
                     f" max {summary['max_latency_seconds']:.1f},"
-                    f" hit {summary['prefix_cache']['hit_rate']:.3f}",
+                    f" hit {summary['prefix_cache']['hit_rate']:.3f}"
+                    f" host {summary['prefix_cache']['host_hit_rate']:.3f}",
                     flush=True,
                 )
 
@@ -125,15 +133,17 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     parser.add_argument("--concurrency", type=int, nargs="+", default=[8, 16, 32])
     parser.add_argument("--pass-seconds", type=float, default=replay.PASS_SECONDS)
+    parser.add_argument("--offload-gib", type=int, default=0)
     parser.add_argument("--name", default="", help="subfolder, for trial runs")
     args = parser.parse_args()
-    out = OUT / args.name / args.policy
+    arm = args.policy + (f"_offload{args.offload_gib}g" if args.offload_gib else "")
+    out = OUT / args.name / arm
     out.mkdir(parents=True, exist_ok=True)
     tokenizer = load_reference_tokenizer(args.model)
     sessions = tracelab.load(tracelab.fetch(replay.TRACE_DIR))
     words = tracelab.vocabulary(tokenizer)
     trace = (sessions, words, tracelab.overhead(tokenizer, words))
-    command = docker_command(args.image, args.model, out, args.policy)
+    command = docker_command(args.image, args.model, out, args.policy, args.offload_gib)
     write_json(out / "command.json", {"command": command, "template": trace[2]})
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
     try:
@@ -141,14 +151,14 @@ def main() -> None:
         asyncio.run(passes(out, trace, args))
     finally:
         stamp = time.strftime("%H%M%S", time.gmtime())
-        log = LOGS / args.name / f"{args.policy}_{stamp}.log"
+        log = LOGS / args.name / f"{arm}_{stamp}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("w") as handle:
             subprocess.run(
                 ["sudo", "docker", "logs", NAME], stdout=handle, stderr=handle
             )
         subprocess.run(["sudo", "docker", "rm", "-f", NAME], stdout=subprocess.DEVNULL)
-    print("TRACELAB_DONE", args.policy, flush=True)
+    print("TRACELAB_DONE", arm, flush=True)
 
 
 if __name__ == "__main__":

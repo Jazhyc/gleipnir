@@ -67,6 +67,12 @@ random words, so this measures speed, not detection.
 - **Rule.** Make `protect` the image's order under `--prefix-caching` if, on
   seed means, it lowers mean latency by at least 10% at some level, never
   raises P99 by more than 10% and never completes more than 5% fewer requests.
+- **Trimmed after seed 0** (user found 3.5 h long): at 8 and 16 sessions the
+  arms were within 0.02 s of each other in mean latency, so seeds 1 and 2 run only
+  32 sessions. The rule's seed means apply to 32 sessions.
+- **Host-memory tier** (`--offload-gib 150`, frozen before its runs): 32 sessions,
+  seeds 0-2, with the order the rule picks. It becomes an option of the image if it
+  lowers mean latency by at least 25% and completes more requests.
 - **Stop.** A trial pass that fails, or never hits the prefix cache, stops the
   runs until it is explained.
 

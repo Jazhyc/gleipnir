@@ -18,6 +18,11 @@ def test_only_the_protect_arm_changes_the_image():
     assert protect[protect.index("img") + 1 :][:3] == [
         "--prefix-caching", "--", "--scheduler-cls",
     ]  # fmt: skip
+    tier = tracelab_replay.docker_command("img", *paths, "fcfs", 150)
+    assert tier[tier.index("img") :] == [
+        "img", "--prefix-caching", "--", "--kv-offloading-size", "150",
+    ]  # fmt: skip
+    assert tier[tier.index("--shm-size") + 1] == "166g"
 
 
 def test_score_checks_the_token_count():
