@@ -1,7 +1,7 @@
 # Serving image 2: Gleipnir 2 35B on an H100, stable vLLM 0.36.0. Build with
 # build.sh, which puts beside this file:
 #   repository.tar        git archive of the commit (src/ and experiments/)
-#   requirements.txt      the measured runtime's `uv pip freeze`
+#   requirements.txt      the measured runtime's `uv pip freeze` (committed here)
 #   qwen4-tokenizer.json  Gigatoken's tokenizer (gigatoken_json.py)
 #   caches.tar            compile and kernel caches captured on an H100 from an
 #                         image built with an empty one
