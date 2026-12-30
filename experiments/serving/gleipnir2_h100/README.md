@@ -1,6 +1,6 @@
 # Gleipnir 2 35B on one H100
 
-Status: speed work done 2026-12-30 ([finding](../../../docs/findings/serving/gleipnir2_h100_serving.md)); quality not measured.
+Status: speed, ID and OOD done 2026-12-30 ([finding](../../../docs/findings/serving/gleipnir2_h100_serving.md)); packaged as the [version 2 image](../../release_serving/gleipnir2/README.md).
 
 Serve the release candidate (seed 2) on one H100 with stable vLLM 0.36.0, then
 cut overhead on the 96 agent trajectories, one request at a time. Plan and
@@ -15,18 +15,27 @@ frozen quality rule: [plan](../../../docs/plans/gleipnir2_h100_serving.md).
 | `kernels.py` | GPU time by kernel name over a trial's traces |
 | `qsa_grouped.py` | Grouped sparse attention for Hopper; vLLM hook `qsa_grouped_hopper` in [`patches.py`](../qwen4_latency/patches.py) |
 | `check_qsa.py` | That kernel against the stock one and FP32, with timings |
+| `hc_hopper.py`, `check_hc.py` | Hyper-connections, exact or FP8 (`GLEIPNIR_HC=fp8up`, from 4K tokens), and their check |
+| `threshold_select.py`, `check_select.py` | Block selection above 262K tokens, and its check against the stock selection |
+| `shared_fold.py` | Shared expert folded into the routed kernel; no speedup, unused |
+| `check_prefix.py` | Scores of turns continued from a cached prefix, with and without CUDA graphs |
+| `quality.sh` | ID, then OOD, against the BF16 merge's predictions |
 | `tune_experts.py` | Sweep of vLLM's Triton expert kernel settings (no gain) |
 | `check_topk.py` | Fast block selection against the full sort, on the GPU |
 
 A change is **exact** when all 96 scores equal the baseline's. One that is not
 exact is kept only if it repeats exactly and its scores stay close.
 
-The stack, offline and served:
+The final stack, offline and served (`GRAPHS`: the settings of the same name in
+the image's [`serve.py`](../../release_serving/gleipnir2/serve.py), as JSON
+without spaces; the measured runs also had its sizes below 256 tokens, which no
+trajectory uses):
 
 ```bash
-SERVE='--engram-config {"cpu_offload":false}' TEXT=1 HTTP=1 TRIAL=stack \
-  ENGINE='{"engram_config": {"cpu_offload": false}}' \
-  PATCHES="gated_norm_strided_gate qsa_grouped_hopper trim_last_layer qwen4_fast_tokenize" \
+GLEIPNIR_HC=fp8up MODEL=$HOME/merged/s2-fp8-proj TEXT=1 HTTP=1 TRIAL=final \
+  SERVE="--engram-config {\"cpu_offload\":false} --moe-backend deep_gemm --compilation-config $GRAPHS" \
+  ENGINE="{\"engram_config\":{\"cpu_offload\":false},\"moe_backend\":\"deep_gemm\",\"compilation_config\":$GRAPHS}" \
+  PATCHES="gated_norm_strided_gate qsa_grouped_hopper trim_last_layer_defer_residual hc_hopper qsa_threshold_select qwen4_fast_tokenize" \
   bash experiments/serving/gleipnir2_h100/trial.sh
 ```
 
@@ -34,7 +43,7 @@ The 4-bit n-gram table is a second export
 ([`qwen4_ngram_nvfp4`](../../../src/gleipnir/adapters/qwen4_ngram_nvfp4.py)):
 `python -m gleipnir.adapters.qwen4_ngram_nvfp4 FP8_EXPORT BF16_BASE OUTPUT`.
 
-Campaign `g2-h100` (Lambda, us-southeast-1), 14:42 to 16:03 UTC, about $7,
+Campaign `g2-h100` (Lambda, us-southeast-1), first rental 14:42 to 16:03 UTC, about $7,
 terminated after 228 files were checksum-verified in `results/gleipnir2_h100/`
 (compiler caches in `caches/`, export receipts in `receipts/`) and
 `logs/lambda/gleipnir2_h100/`.
