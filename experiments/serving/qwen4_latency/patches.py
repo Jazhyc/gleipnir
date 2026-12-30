@@ -318,6 +318,39 @@ PATCHES["trim_qsa_rows_fa4"] = {
     ],
 }
 
+# Hopper: one request's prefill on our grouped kernel (16 rows over the union of
+# their selected blocks) instead of FlashInfer's one-row generic kernel.
+PATCHES["qsa_grouped_hopper"] = {
+    "file": PATCHES["trim_qsa_rows"]["file"],
+    "stock_sha256": PATCHES["trim_qsa_rows"]["stock_sha256"],
+    "edits": [
+        (
+            _QSA_BUILDER,
+            "            seq_lens=cm.seq_lens[: cm.num_reqs],\n"
+            "        )\n"
+            "        metadata.gleipnir_kv_len = (\n"
+            "            cm.max_seq_len if cm.num_reqs == 1 else 0\n"
+            "        )\n"
+            "        if self.is_nvfp4 and cm.num_actual_tokens:",
+        ),
+        (
+            "            qsa_nvfp4_paged_attention(\n                query,\n",
+            '            kv_len = getattr(attn_metadata, "gleipnir_kv_len", 0)\n'
+            "            if kv_len and use_prefill_config:\n"
+            "                from experiments.serving.gleipnir2_h100 import qsa_grouped\n"  # noqa: E501
+            "\n"
+            "                if qsa_grouped.usable(num_tokens, kv_len):\n"
+            "                    qsa_grouped.attend(\n"
+            "                        query, key_cache, value_cache, block_indices,\n"
+            "                        attn_metadata.block_table[0], positions, kv_len,\n"  # noqa: E501
+            "                        out, output_gate,\n"
+            "                    )\n"
+            "                    return output\n"
+            "            qsa_nvfp4_paged_attention(\n                query,\n",
+        ),
+    ],
+}
+
 # FP8 queries (unit scale, as vLLM's FP8-cache path) on the NVFP4 cache:
 # FlashInfer's sparse kernel then converts the NVFP4 K/V to FP8 (instead of
 # exact BF16) and runs QK and PV on FP8 tensor cores.
