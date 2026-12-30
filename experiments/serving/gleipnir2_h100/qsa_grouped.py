@@ -28,6 +28,8 @@ from gleipnir.kernels import qsa_qblock
 QUERIES = 16
 RATIO = 4
 MIN_ROWS = 1024  # shorter batches may run inside CUDA graphs, with fixed lengths
+# 32,768 rows up to 512K tokens of context. Beyond, FlashInfer's kernel is faster
+# than this one in slices (28.0 against 28.5 s at 1M tokens).
 MAX_TABLE_BYTES = 512 << 20
 
 

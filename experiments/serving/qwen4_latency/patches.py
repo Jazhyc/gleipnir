@@ -1,4 +1,5 @@
-"""Apply or revert the latency patches to the pinned vLLM (0.35.0rc1.dev879).
+"""Apply or revert the latency patches to the pinned vLLM (0.35.0rc1.dev879)
+or, where the files allow it, to vLLM 0.36.0.
 
 Each patch edits one installed file whose stock SHA-256 is audited, keeps a
 ``.stock`` copy beside it, and inserts a call into
@@ -14,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import sys
+import textwrap
 from pathlib import Path
 
 PATCHES = {
@@ -900,6 +902,117 @@ PATCHES["triton_short_launch"] = {
 }
 
 
+# ---- Gleipnir 2 on an H100: stable vLLM 0.36.0 ----
+
+# The same edits fit these files of 0.36.0; their differences from the audited
+# build are elsewhere in each file.
+STOCK_0_36 = {
+    "model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py": "4ff04722b98889e08d8d54d74534e25257de1b33be26906579f3b979345328e4",  # noqa: E501
+    "model_executor/layers/mamba/ops/causal_conv1d.py": "20a07656627581e435db08b2409569f79d7dc29fd6e43baed5e8ff729cd4ecb1",  # noqa: E501
+    "renderers/base.py": "8386d54134eea50929929f56fc8ae31a5fef5196a76b90d5a8fc82769686b853",  # noqa: E501
+    "v1/attention/backends/gdn_attn.py": "a95cf55832363b99b746af84ef731366ed51d78213fd4375320fe8ccf178e195",  # noqa: E501
+    "v1/core/kv_cache_utils.py": "9b2b1974bb8bd8b34b522e5a29b20d10e1d49110c12e105c3d107980e2f02d38",  # noqa: E501
+    "v1/engine/core.py": "97a0f146fd8011002daccd4a12bf6d4f5395c72d9d9ec48d3c091420b9022e02",  # noqa: E501
+    "v1/worker/gpu/attn_utils.py": "e220fb93b58ce6910c5571620bc5992a104d4ab59baabe491dc170666bec7b8f",  # noqa: E501
+    "v1/worker/gpu/model_runner.py": "bcb66d547d0fa58497fc430c3df484de9ebff3e04f0b999d43ee5eb8571bbf51",  # noqa: E501
+    "v1/worker/gpu_worker.py": "b71ee2a6305f29c5fc38837c6fd8918a84f555f8193c711dc0f2d10e66a7103b",  # noqa: E501
+}
+
+# lazy_conv_tables, whose anchor 0.36.0 rewrote.
+_CONV_TABLES = (
+    "            nums_dict, batch_ptr, token_chunk_offset_ptr = (\n"
+    "                compute_causal_conv1d_metadata(\n"
+    "                    prefill_query_start_loc_cpu\n"
+    "                    if convolve_decodes_separately\n"
+    "                    else non_spec_query_start_loc_cpu,\n"
+    "                    device=query_start_loc.device,\n"
+    "                )\n"
+    "            )\n"
+)
+PATCHES["lazy_conv_tables_0_36"] = {
+    "file": PATCHES["lazy_conv_tables"]["file"],
+    "stock_sha256": STOCK_0_36[PATCHES["lazy_conv_tables"]["file"]],
+    "edits": [
+        (
+            _CONV_TABLES,
+            "            if (\n"
+            '                self.gdn_prefill_backend != "flashinfer"\n'
+            "                or spec_sequence_masks is not None\n"
+            "                or num_decodes > 0\n"
+            "            ):\n" + textwrap.indent(_CONV_TABLES, "    "),
+        )
+    ],
+}
+
+# The hyper-connection sublayers of long prefills on Hopper (hc_hopper.py), and
+# the deferred attention residual that needs them.
+PATCHES["hc_hopper"] = {
+    "file": PATCHES["hc_fp8"]["file"],
+    "stock_sha256": PATCHES["hc_fp8"]["stock_sha256"],
+    "anchor": PATCHES["hc_fp8"]["anchor"],
+    "insert_before": (
+        "        from experiments.serving.gleipnir2_h100 import hc_hopper\n"
+        "\n"
+        "        done = hc_hopper.combine_and_mix(\n"
+        "            self, hidden_states, prev_block_output, prev_injection\n"
+        "        )\n"
+        "        if done is not None:\n"
+        "            return done\n"
+    ),
+}
+PATCHES["trim_last_layer_defer_residual"] = {
+    "file": PATCHES["trim_last_layer"]["file"],
+    "stock_sha256": PATCHES["trim_last_layer"]["stock_sha256"],
+    "edits": [
+        *PATCHES["trim_last_layer"]["edits"],
+        PATCHES["defer_residual"]["edits"][-1],
+    ],
+}
+
+# The same with the shared expert folded into the FP8 routed kernel
+# (gleipnir2_h100/shared_fold.py).
+PATCHES["trim_last_layer_defer_residual_hopper_fold_shared"] = {
+    **PATCHES["trim_last_layer_defer_residual"],
+    "edits": [
+        *PATCHES["trim_last_layer_defer_residual"]["edits"],
+        (
+            _FOLD_CALL,
+            "            return super().forward(hidden_states, already_sequence_parallel)\n"  # noqa: E501
+            "\n"
+            "        from experiments.serving.gleipnir2_h100 import shared_fold\n"
+            "\n"
+            "        return shared_fold.folded_moe(self, hidden_states)\n"
+            "        stream = self._shared_stream\n",
+        ),
+    ],
+}
+
+# Long contexts: block selection from tile maxima (threshold_select.py).
+PATCHES["qsa_threshold_select"] = {
+    "file": PATCHES["qsa_fused_select"]["file"],
+    "stock_sha256": PATCHES["qsa_fused_select"]["stock_sha256"],
+    "anchor": PATCHES["qsa_fused_select"]["anchor"],
+    "insert_before": (
+        "            from experiments.serving.gleipnir2_h100 import threshold_select\n"
+        "\n"
+        "            if threshold_select.select_prefill(\n"
+        "                self,\n"
+        "                q,\n"
+        "                compressed_key_cache,\n"
+        "                compressed_metadata,\n"
+        "                visible_blocks,\n"
+        "                block_indices,\n"
+        "            ):\n"
+        "                return out, main_outputs\n"
+    ),
+}
+
+
+def audited(patch: dict, digest: str) -> bool:
+    """Whether a stock file is one the patch was checked against."""
+    return digest in (patch["stock_sha256"], STOCK_0_36.get(patch["file"]))
+
+
 def patched(source: str, patch: dict) -> str:
     """Apply a patch's edits: ``edits`` [(anchor, replacement)], or one
     ``anchor`` with ``replace`` or ``insert_before``."""
@@ -924,7 +1037,7 @@ def main() -> None:
         path = root / patch["file"]
         stock = path.with_name(path.name + ".stock")
         original = (stock if stock.is_file() else path).read_bytes()
-        if hashlib.sha256(original).hexdigest() != patch["stock_sha256"]:
+        if not audited(patch, hashlib.sha256(original).hexdigest()):
             raise ValueError(f"{patch['file']} is not the audited file")
         if mode == "revert":
             path.write_bytes(original)

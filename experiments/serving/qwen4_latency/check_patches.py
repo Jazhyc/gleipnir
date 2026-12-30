@@ -11,7 +11,7 @@ import hashlib
 import sys
 from pathlib import Path
 
-from experiments.serving.qwen4_latency.patches import PATCHES, patched
+from experiments.serving.qwen4_latency.patches import PATCHES, audited, patched
 
 
 def main() -> None:
@@ -21,7 +21,7 @@ def main() -> None:
         patch = PATCHES[name]
         source = (root / patch["file"]).read_bytes()
         try:
-            if hashlib.sha256(source).hexdigest() != patch["stock_sha256"]:
+            if not audited(patch, hashlib.sha256(source).hexdigest()):
                 raise ValueError("not the audited file")
             ast.parse(patched(source.decode(), patch))
             print(f"{name}: ok")

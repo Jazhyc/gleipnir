@@ -1,4 +1,9 @@
-from experiments.serving.qwen4_latency.patches import PATCHES, patched
+from experiments.serving.qwen4_latency.patches import (
+    PATCHES,
+    STOCK_0_36,
+    audited,
+    patched,
+)
 
 
 def anchors(patch: dict) -> list[str]:
@@ -22,3 +27,13 @@ def test_a_missing_anchor_is_refused() -> None:
         except ValueError:
             continue
         raise AssertionError(f"{name} patched a source without its anchor")
+
+
+def test_only_checked_stock_files_are_accepted() -> None:
+    patch = PATCHES["engine_direct_io"]
+    assert audited(patch, patch["stock_sha256"])
+    assert audited(patch, STOCK_0_36[patch["file"]])
+    assert not audited(patch, "0" * 64)
+    # A file whose anchors 0.36.0 left alone, but whose hash is not listed.
+    assert not audited(PATCHES["nvfp4_from_mix"], STOCK_0_36[patch["file"]])
+    assert set(STOCK_0_36) <= {patch["file"] for patch in PATCHES.values()}
