@@ -1,0 +1,41 @@
+# Version 2 image: Gleipnir 2 35B on one H100
+
+Status: `2.0` release candidate built and checked on a Lambda H100, not
+published. Speed and quality of the stack:
+[finding](../../../docs/findings/serving/gleipnir2_h100_serving.md).
+
+Serves Gleipnir 2 alone, on stable vLLM 0.36.0. Needs one H100 (80 GB) and
+driver 580 or newer. Mount the FP8 checkpoint:
+
+```bash
+docker run --gpus all --shm-size 16g -p 8000:8000 -v /path/to/checkpoint:/models/gleipnir-2-35b:ro gleipnir-serve:2.0-rc2
+```
+
+```bash
+curl -s localhost:8000/v1/monitor/score -H 'content-type: application/json' -d '{"prompt": "..."}'
+```
+
+The answer holds `score`, `margin`, the two `logprobs` and `prompt_tokens`.
+`prompt` is text or token ids. Options go after the image name:
+`--max-model-len` (default 32,768, the longest context whose quality is
+measured; up to 1,048,576 runs), `--prefix-caching`, and any `vllm serve` flag
+after `--`.
+
+| File | What it does |
+|---|---|
+| `serve.py` | Entrypoint: checks the GPU and checkpoint, sets the measured settings, starts the server |
+| `release.json` | SHA-256 of the checkpoint's files; `repo` is empty until the weights are published |
+| `Dockerfile`, `build.sh`, `requirements.txt` | The build; every kernel patch checks the vLLM file it changes |
+| `check.py` | The 96 agent trajectories against offline scores |
+
+**Kernel caches.** `caches.tar` holds the kernels compiled on an H100 (Triton,
+FlashInfer, DeepGEMM; 57 MB). Without it the first start takes 339 s. To renew
+it, start an image with a folder mounted at `/opt/gleipnir/cache`, run
+`check.py` and one 1M-token prompt, and pack that folder as
+`opt/gleipnir/cache`.
+
+**Startup.** 62 s to ready with the weights in memory, 265 s before this work:
+DeepGEMM's kernels are kept in the image (149 s), the weights are hashed while
+they load, vLLM's decoding kernels are skipped, fewer CUDA graphs are recorded,
+Python bytecode is shipped, the engine process is forked, and `fastsafetensors`
+reads the weights.

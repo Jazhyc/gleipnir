@@ -50,6 +50,7 @@ SERVE_ARGS = [
     # vLLM would first compile kernels for batches of 1 to 48 tokens (21 s), for
     # decoding; the few a prompt's last token needs are compiled in the warmup.
     "--kernel-config", '{"enable_cutedsl_warmup": false}',
+    "--load-format", "fastsafetensors",  # 11 s for the weights instead of 16
     "--max-num-seqs", "1",
     "--gpu-memory-utilization", "0.9",
     "--seed", "20260830",
