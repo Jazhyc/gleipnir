@@ -1,7 +1,7 @@
 """Project-page figure: time to score one prompt against its length, 32K to 1M tokens.
 
-Uses the length sweeps of `plot_length_sweep.py`: Gleipnir 1 on a B200, Gleipnir 2
-on a B300, prefix caching off.
+Uses Gleipnir 1's length sweep and the same sweep of Gleipnir 2's image
+2.0, all on a B200, prefix caching off.
 
     python -m experiments.serving.qwen4_latency.plot_page_long_prompts OUT.svg
 """
@@ -11,11 +11,12 @@ from __future__ import annotations
 import sys
 
 from experiments.serving.qwen4_latency.plot_length_sweep import (
-    OURS,
+    ROOT,
     gleipnir1,
     gleipnir2,
 )
 
+OURS = ROOT / "results/gleipnir2_b200/release_2.0/lengths.json"
 SHORTEST = 32_768
 
 
@@ -26,9 +27,9 @@ def main(out: str) -> None:
     import matplotlib.pyplot as plt
 
     series = [
-        ("Gleipnir 27B (B200)", gleipnir1("27b_fast_giga"), "#4d4d4d", "s"),
-        ("Gleipnir 4B (B200)", gleipnir1("4b_fast_g2048e_giga"), "#8c8c8c", "o"),
-        ("Gleipnir 2 35B (B300)", gleipnir2(OURS), "#d1495b", "D"),
+        ("Gleipnir 27B", gleipnir1("27b_fast_giga"), "#4d4d4d", "s"),
+        ("Gleipnir 4B", gleipnir1("4b_fast_g2048e_giga"), "#8c8c8c", "o"),
+        ("Gleipnir 2 35B", gleipnir2(OURS), "#d1495b", "D"),
     ]
     # Text as paths needs no fonts; fixed ids and no date keep reruns identical.
     plt.rcParams.update({"font.size": 12, "svg.hashsalt": "gleipnir"})

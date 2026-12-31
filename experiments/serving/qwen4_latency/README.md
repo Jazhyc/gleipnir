@@ -1097,7 +1097,7 @@ the 96 trajectories over HTTP, one at a time, median of three passes.
 2026-12-17 sweep, prefix caching off; figure from
 [`plot_length_sweep.py`](plot_length_sweep.py)). Gleipnir 1 ran on a B200,
 Gleipnir 2 on a B300; "17 Dec" is the adopted stack with split settling.
-The project page's figure of these times is drawn by [`plot_page_long_prompts.py`](plot_page_long_prompts.py).
+The project page's figure ([`plot_page_long_prompts.py`](plot_page_long_prompts.py)) uses a later sweep of image `2.0` on a B200.
 
 | Tokens | Gleipnir 1 4B | Gleipnir 1 27B | 35B, 17 Dec | 35B, new kernels | Against 17 Dec |
 |---:|---:|---:|---:|---:|---:|

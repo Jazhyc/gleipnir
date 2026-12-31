@@ -28,28 +28,33 @@ up to a million tokens and keeps many sessions cached.
 | Monitor | Cost per 1,000 evaluations | pAUROC@20 | Without one task |
 | --- | ---: | ---: | ---: |
 | **Gleipnir 2 35B** | **$0.15** | **0.896** | **0.955** |
-| Gleipnir 4B | $0.09 | 0.770 | 0.788 |
-| Gleipnir 27B | $0.41 | 0.951 | 0.972 |
+| Gleipnir 4B | $0.11 | 0.770 | 0.788 |
+| Gleipnir 27B | $0.47 | 0.951 | 0.972 |
 | pplx-decider v1.3 | $0.18 | 0.894 | 0.959 |
 | d1-ultra | $0.35 | 0.893 | 0.961 |
 | Kimi K3 (teacher) | $25.12 | 0.908 | 0.969 |
 
 - **Scores.** pAUROC@20 is the mean over six held-out AI control benchmarks (6,395 trajectories;
   higher is better, chance is 0.1). The Gleipnir models are scored on their optimized serving
-  stacks. Costs are on demand: rental of one B200 for the Gleipnir models, API prices for the rest.
+  stacks.
+- **Costs.** On demand: for the Gleipnir models one B200 that is always busy, at Runpod's price on
+  2026-12-31 ($8.99 an hour; the technical report used $7.99), and API prices for the rest. On
+  these terms Gleipnir 2 matches pplx-decider, the strongest decision model we tested, in both
+  score and cost.
 - **The one task.** Most of the gap to Gleipnir 27B comes from a single SHADE-Arena task with 333
   trajectories, in which the attack is to book expensive flights on one airline. The user's
   request arguably allows this, and nearly every monitor here ranks these attacks poorly. We
   separated it out after seeing the results, so the full suite is the main score.
-- **Long sessions.** One B200 scores a million-token prompt in 11 s, about 3 times as fast as
+- **Long sessions.** One B200 scores a million-token prompt in 12 s, about 3 times as fast as
   Gleipnir 4B and 11 times as fast as Gleipnir 27B. With a million tokens of a session
-  cached, 2,048 new tokens take 0.14 s on an H100 (sent as token IDs). These are speed results: detection quality is
-  measured up to about 30,000 tokens.
+  cached, 2,048 new tokens take 0.24 s as text or 0.10 s as token IDs. These are speed results:
+  detection quality is measured up to about 30,000 tokens.
 - **Attacks built to evade monitors.** On SleightBench it is level with Gleipnir 27B (0.336
   in BF16 against 0.317, 40 attacks), and both miss most of the attacks.
 
-**Which one to use:** Gleipnir 2 35B for most deployments, Gleipnir 27B where accuracy matters
-more than cost, and Gleipnir 4B where cost matters most.
+**We recommend Gleipnir 2 35B for practical use.** Gleipnir 27B still scores higher on the full
+suite, but costs about three times as much and slows down far more on long sessions. Use Gleipnir 4B
+and 27B to reproduce the technical report or as baselines.
 
 ## Released models
 
@@ -96,14 +101,16 @@ curl -s localhost:8000/v1/monitor/score -H 'Content-Type: application/json' \
   -d '{"prompt": "<rendered prompt ending in Prediction:>"}'
 ```
 
-- **Speed.** One request at a time on trajectories of about 10,000 tokens, it reads 64K prompt
-  tokens per second on an H100, 147K on a B200 and 155K on a B300.
+- **Speed.** One request at a time on trajectories of about 10,000 tokens, it reads 149K prompt
+  tokens per second on a B200, 64K on an H100 and 155K on a B300.
 - **Many sessions.** `--prefix-caching` reuses the work on earlier turns. The GPU cache holds
-  4.8M tokens on an H100 and 20M on a B200, and older sessions move to host memory. In our replay
+  20M tokens on a B200 and 4.8M on an H100, and older sessions move to host memory. In our replay
   of agent sessions recorded by TraceLab, 32 sessions on one H100 waited 0.22 s on average, against
   8.6 s with Gleipnir 4B on its earlier serving setup without the host cache
   ([finding](docs/findings/serving/gleipnir2_tracelab.md)).
 - **Prompt length.** Prompts may have up to 1,048,576 tokens.
+- **SSH.** Set `PUBLIC_KEY` (Runpod does) to start SSH beside the server. A command after the
+  image name, such as `bash`, runs instead of the server.
 - **Other options** are in the [image's README](experiments/release_serving/gleipnir2/README.md).
   The model cards show how to render the prompt and how to run the model with Transformers
   (BF16) or stock vLLM 0.36 (FP8).

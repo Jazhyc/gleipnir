@@ -39,4 +39,39 @@ SSH, with no checks skipped. Results: `results/gleipnir2_b200/rc8_check/`.
 - **One kernel is rebuilt in each new container, about 10 s:** our sparse-attention kernel, because the
   captured copies name the folder the code had on the capture Pods. Copies built with the image's
   paths, for the B200 and the B300, are in `rc8_check/qtoken.tar`; unpacked, they are not rebuilt.
-  Image `2.0` is `rc8` plus these copies; it has not run on a GPU itself.
+  Image `2.0` is `rc8` plus these copies; its own run is below.
+
+## Released `2.0`: length sweep and cached sessions (user, same day)
+
+One Runpod B200 (CA-WPG-1) and the image from the registry (digest `56930409…`), to put every line of
+the project page's figure on one GPU. Results: `results/gleipnir2_b200/release_2.0/`.
+
+- **All 96 scores equal `rc8`'s**, at 149.1K tokens/s as text and 152.4K as token ids.
+- **Gleipnir 1's length sweep** (same text, one request at a time, nothing cached; medians):
+
+  | Tokens | 4B | 27B | Gleipnir 2 |
+  |---:|---:|---:|---:|
+  | 32,768 | 0.157 s | 0.668 s | 0.197 s |
+  | 65,536 | 0.376 s | 1.52 s | 0.401 s |
+  | 131,072 | 0.986 s | 3.80 s | 0.855 s |
+  | 262,144 | 2.93 s | 10.7 s | 1.87 s |
+  | 524,288 | 9.79 s | 34.7 s | 4.37 s |
+  | 1,048,576 (Gleipnir 2: one less) | 36.3 s | 125.9 s | 11.6 s |
+
+- **2,048 new tokens after a cached context** (`--prefix-caching`; 18 requests each, medians):
+
+  | Cached | As token ids | As text |
+  |---:|---:|---:|
+  | 99K | 37 ms | 67 ms |
+  | 199K | 45 ms | 102 ms |
+  | 498K | 71 ms | 174 ms |
+  | 999K | 105 ms | 245 ms |
+
+  A few text requests took up to 6.8 s. In those replayed at 99K and 199K here, the slow
+  ones are ones whose added text changed the last cached token (the test cuts text at an arbitrary token),
+  so most of the prompt was recomputed.
+- **The automatic host cache** took 321 GiB of a 351 GiB limit in 8 s; ready in 126 s, against 123 s
+  for the first start, which also downloaded the weights.
+- **SSH and other commands** (user): one 11.7 MB layer more, tested as `2.0-rc11` on the same Pod. SSH was
+  up 22 s after the switch while the server loaded, all 96 scores are identical and a given
+  command runs as is. This is now `2.0` (digest `97b9f3ae…`).

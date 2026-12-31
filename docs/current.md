@@ -19,7 +19,7 @@ inventory: check the provider before assuming a machine or volume exists.
   with a host cache tier ([finding](findings/serving/gleipnir2_tracelab.md)). It
   also runs on the H200 (68.5K tokens/s) and the B300 (191K, 256 agent sessions at a mean
   wait of 0.49 s; [finding](findings/serving/gleipnir2_b300_image.md)), and on the B200
-  (147K; [finding](findings/serving/gleipnir2_b200_image.md); [plan](plans/gleipnir2_four_gpus.md)). Its default
+  (149K; [finding](findings/serving/gleipnir2_b200_image.md); [plan](plans/gleipnir2_four_gpus.md)). Its default
   order (`--order short-first`; user, 2026-12-31) with an SSD tier cuts the mean at 128 sessions
   from 3.8 to 1.7 s. All weights
   are public on Hugging Face (`Jazhyc/Gleipnir-2-35B-LoRA`, `-BF16`, `-FP8` for H100 and H200,
@@ -46,7 +46,7 @@ inventory: check the provider before assuming a machine or volume exists.
   - **Projections:** the NVFP4 projections shift ID scores down (0.058 on
     average) without changing AUROC, so fit thresholds on the deployed stack
     (user decision).
-- **Left for the release:** a short write-up.
+- **Left for the release:** publish the README and project page drafts (user review).
 - **Latest base screen:** NemoChonk Nano (Mistral 5) scores 0.889 Mean-OOD
   unadapted, ahead of Qwen 4's 0.860
   ([finding](findings/evaluation/nemochonk_nano_ood.md)). It is parked (user):

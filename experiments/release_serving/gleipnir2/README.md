@@ -1,7 +1,7 @@
 # Version 2 image: Gleipnir 2 35B on one H100, H200, B200 or B300
 
 Status: released 2026-12-31 as `ghcr.io/jazhyc/gleipnir-serve:2.0`: `2.0-rc8`, checked from an empty model
-folder on a B200, plus two rebuilt kernels and the automatic host-memory cache, checked on an H100 only. It holds the stacks
+folder on a B200, plus two rebuilt kernels, the automatic host-memory cache and the SSH option, checked on a B200. It holds the stacks
 of all four GPUs and was checked on an H100, an H200, a [B300](../../../docs/findings/serving/gleipnir2_b300_image.md) and a [B200](../../../docs/findings/serving/gleipnir2_b200_image.md)
 ([plan and open checks](../../../docs/plans/gleipnir2_four_gpus.md)). Speed and
 quality on the [H100](../../../docs/findings/serving/gleipnir2_h100_serving.md) and
@@ -52,7 +52,7 @@ memory; under 8 GiB it stays off. It needs no `--shm-size`. The memory is taken 
 and kept, so set `--kv-offload-gib N` where several containers or other programs share
 a host, and `0` to turn it off. Filling it adds 16 to 21 s to the start for 168 GiB on an
 H100, and more on hosts with more memory. A copy of `2.0` pulled before 20:49 UTC on 2026-12-31
-(digest `cb75221f…`, now `2.0-rc9`) lacks this: pull again.
+(digest `cb75221f…`) lacks this, and one pulled before 22:03 UTC lacks SSH: pull again.
 
 | File | What it does |
 |---|---|

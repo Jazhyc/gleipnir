@@ -16,6 +16,10 @@ largest published 60% discount). Cost = hourly rate / (prompt tokens/s ×
 3,600). Report the on-demand cost until a provider serves the monitors; a
 provider's price then replaces both figures.
 
+**Update (user, 2026-12-31):** pages that include Gleipnir 2 price every Gleipnir model at Runpod's
+B200 price of that day, `$8.99/h`: `$0.106` (4B), `$0.466` (27B) and `$0.145` (Gleipnir 2) per 1,000
+OOD evaluations. The report and the v1 model cards keep `$7.99/h`.
+
 **Stack.** The released image adds, on top of stock vLLM BF16 classification
 mode: low-precision arithmetic (FP8 attention projections, FP4 MLP/GDN, MXFP8
 attention), CUDA graphs (to 4,096 tokens for the 4B, 2,048 for the 27B),
