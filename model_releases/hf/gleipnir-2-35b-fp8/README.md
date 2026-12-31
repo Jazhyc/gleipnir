@@ -59,8 +59,9 @@ VLLM_DEEP_GEMM_WARMUP=skip vllm serve Jazhyc/Gleipnir-2-35B-FP8 --served-model-n
 ```
 
 vLLM compiles kernels at its first start, which needs CUDA's `nvcc` and `ninja` and
-takes a few minutes. `VLLM_DEEP_GEMM_WARMUP=skip` compiles DeepGEMM's kernels when
-they are first used instead of all 3,000 up front.
+takes a few minutes. With `VLLM_DEEP_GEMM_WARMUP=skip`, DeepGEMM's kernels (about 60)
+are compiled when a prompt first needs them, so the first requests are slower; without
+it, they are all compiled before the server starts.
 
 Ask for the probabilities of `0` and `1` after the rendered prompt:
 
