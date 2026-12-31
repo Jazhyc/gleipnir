@@ -255,6 +255,22 @@ image's stack:
 - **Result** ([finding](../../../docs/findings/serving/gleipnir2_b300_quality.md)): `fp4` 170.6K, `block` 155.3K,
   `static` 153.4K, `bf16` 142.2K tokens/s. `block` was scored first and passes (ID 0.9202, OOD 0.8963).
 
+### The same weights on a B200 (user, 2026-12-31; frozen before its runs)
+
+Does the image serve Gleipnir 2 on a B200, which it has never done? One Runpod B200, the `block` checkpoint
+above rebuilt and matched to its saved hashes, image `2.0-rc7` with this checkout's code.
+
+- **Starts.** One without compiled B200 kernels, then two from the caches it leaves, each with
+  `check.py`, and three 1M-token prompts in the first of the two. It works if the starts succeed and
+  scores repeat exactly within and across starts. Speed has no threshold.
+- **The two kernels tested only on the B300** (direct sparse attention, fused block selection) are off
+  by default on a B200. A fourth and fifth start turn them on (`GLEIPNIR_TRY_SM100=1`). They become
+  the B200's default if scores repeat exactly, 96-trajectory speed rises by at least 1%, and scores
+  move by at most 0.02 on average.
+- **Quality.** Scores are compared with the B300's on the 96 trajectories. ID and OOD are not run: a
+  kernel change within 0.02 on average has kept them. A larger shift is reported and left to the user.
+- **Not run:** the session replay.
+
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 
 In the replay, requests adding 1-4K tokens took about 0.1 s up to 250K tokens of context
