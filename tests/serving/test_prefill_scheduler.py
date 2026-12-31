@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import types
 from itertools import pairwise
@@ -262,11 +263,32 @@ def test_chunks_only_on_disk_count_as_held(scheduler, tmp_path):
     tier.manager = SimpleNamespace(lookup=lambda key, context: key == "ram")
     tier._found = (True,)
     tier.files = [lambda key: str(tmp_path / key)]
-    tier._on_disk = set()
+    tier._on_disk = {}
     holds = tier.holds(SimpleNamespace(request_id="r"))
     assert holds("ram")
     assert not holds("ssd")
     (tmp_path / "ssd").touch()  # stored later
     assert holds("ssd")
     (tmp_path / "ssd").unlink()
-    assert holds("ssd")  # remembered: no second look at the disk
+    assert holds("ssd")  # remembered for a while: no second look at the disk
+    tier._on_disk["ssd"] -= scheduler.DISK_MEMORY_SECONDS
+    assert not holds("ssd")
+
+
+def test_scheduled_requests_refresh_their_files(scheduler, tmp_path):
+    tier = object.__new__(scheduler.HostTier)
+    tier.files = [lambda key: str(tmp_path / key)]
+    tier._make = lambda digest, group: f"{digest}_g{group}"
+    tier._group_ids, tier.hashes_per_chunk = [0, 8], 2
+    names = ["b_g0", "b_g8", "d_g8", "x_g8"]
+    for name in names:
+        (tmp_path / name).touch()
+        os.utime(tmp_path / name, (1, 1))
+    tier._refresh(["b", "d"])  # d_g0 does not exist
+    assert [(tmp_path / n).stat().st_mtime > 1 for n in names] == [True] * 3 + [False]
+
+    done = []
+    tier._refresh = done.append
+    tier._toucher = SimpleNamespace(submit=lambda call, ends: call(ends))
+    tier.refresh_files(SimpleNamespace(block_hashes=list("abcde")))
+    assert done == [["b", "d"]]  # each full chunk's last hash

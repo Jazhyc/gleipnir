@@ -51,11 +51,13 @@ prefix-cache reset.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
 import time
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -147,6 +149,9 @@ def chunk_keys(
     ]
 
 
+DISK_MEMORY_SECONDS = 60.0
+
+
 class HostTier:
     """Read access to vLLM's CPU offload tier through one full-attention group.
 
@@ -168,7 +173,9 @@ class HostTier:
             for tier in getattr(manager, "secondary_tiers", [])
             if hasattr(tier, "file_mapper")
         ]
-        self._on_disk: set[Any] = set()  # vLLM never deletes these files
+        self._on_disk: dict[Any, float] = {}  # chunk -> when its file was last seen
+        self._group_ids = [g.group_idx for g in scheduler.config.kv_group_configs]
+        self._toucher = ThreadPoolExecutor(1) if self.files else None
         self.group_idx = group.group_idx
         self.tokens_per_chunk = group.tokens_per_chunk
         self.hashes_per_chunk = group.hashes_per_chunk
@@ -188,12 +195,32 @@ class HostTier:
         )
 
     def on_disk(self, key: Any) -> bool:
-        if key in self._on_disk:
+        """Whether the file tier has the chunk, looking again after a while:
+        the image deletes old files when the disk fills."""
+        now = time.monotonic()
+        if now - self._on_disk.get(key, -math.inf) < DISK_MEMORY_SECONDS:
             return True
         if any(os.path.exists(name(key)) for name in self.files):
-            self._on_disk.add(key)
+            self._on_disk[key] = now
             return True
+        self._on_disk.pop(key, None)
         return False
+
+    def refresh_files(self, request: Any) -> None:
+        """Date a scheduled request's files now, so the oldest are the least used."""
+        if self._toucher is None:
+            return
+        ends = list(request.block_hashes)[
+            self.hashes_per_chunk - 1 :: self.hashes_per_chunk
+        ]
+        self._toucher.submit(self._refresh, ends)
+
+    def _refresh(self, ends: list[bytes]) -> None:
+        for digest in ends:
+            for group in self._group_ids:
+                for name in self.files:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.utime(name(self._make(digest, group)))
 
     def __call__(self, request: Any, local: int) -> int:
         return host_hit_tokens(
@@ -479,6 +506,10 @@ class PrefillScheduler(Scheduler):
         output = super().schedule(*args, **kwargs)
         if self.gleipnir_admissions is not None:
             self._record(output)
+        if self.gleipnir_host is not None:
+            for data in getattr(output, "scheduled_new_reqs", None) or []:
+                if (request := self.requests.get(data.req_id)) is not None:
+                    self.gleipnir_host.refresh_files(request)
         return output
 
     def _decide(self, view: CacheView, head: Any) -> None:

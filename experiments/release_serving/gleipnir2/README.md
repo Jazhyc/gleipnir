@@ -23,7 +23,9 @@ The answer holds `score`, `margin`, the two `logprobs` and `prompt_tokens`.
 `--prefix-caching` (with `--order fcfs` for arrival order; by default
 requests with the fewest uncached tokens go first), `--kv-offload-gib N` with it
 (sessions evicted from the GPU stay in N GiB of host memory; start the container
-with `--shm-size` of N + 16 GiB), `--max-model-len` to lower the limit, and any `vllm serve`
+with `--shm-size` of N + 16 GiB), `--kv-offload-dir /kv` with that (they also
+go to a mounted SSD folder, whose least recently used files are deleted to keep
+`--kv-offload-reserve-gb`, 100 by default, free), `--max-model-len` to lower the limit, and any `vllm serve`
 flag after `--`. Prompts may fill the model's window of 1,048,576 tokens; detection
 quality is measured up to 32K.
 

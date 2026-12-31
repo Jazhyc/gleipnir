@@ -3,8 +3,10 @@
 import hashlib
 import json
 import math
+import os
 import signal
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -109,3 +111,23 @@ def test_gpu_check():
     with pytest.raises(SystemExit):
         serve.check_gpu("NVIDIA B200, 580.1", False)
     assert serve.check_gpu("NVIDIA B200, 580.1", True)
+
+
+def test_old_cache_files_make_room(monkeypatch, tmp_path):
+    files = {name: tmp_path / "a" / f"{name}.bin" for name in ("old", "mid", "new")}
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a/config.json").write_text("{}")
+    for age, path in enumerate(files.values()):
+        path.write_bytes(b"x" * 10)
+        os.utime(path, (age, age))
+    capacity = 100
+
+    def usage(folder):
+        used = sum(p.stat().st_size for p in folder.rglob("*.bin"))
+        return SimpleNamespace(free=capacity - used)
+
+    monkeypatch.setattr(serve.shutil, "disk_usage", usage)
+    assert serve.trim_files(tmp_path, reserve=70, margin=0) == 0  # exactly enough
+    assert serve.trim_files(tmp_path, reserve=71, margin=9) == 1
+    assert [p.exists() for p in files.values()] == [False, True, True]
+    assert (tmp_path / "a/config.json").exists()

@@ -13,6 +13,7 @@ are applied when the image is built (``Dockerfile``), not here.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -73,6 +75,7 @@ ENVIRONMENT = {
 }
 VALIDATED_DRIVER = 580
 CONTEXT = 1_048_576  # the model's own window
+DISK_MARGIN = 20 * 10**9  # freed beyond --kv-offload-reserve-gb each time
 DISK_THREADS = 32  # each way, for --kv-offload-dir
 STEP_TOKENS = 32768  # longest piece of a prompt computed at once
 
@@ -177,6 +180,38 @@ def disk_tier(args: argparse.Namespace) -> dict:
     }
 
 
+def trim_files(folder: Path, reserve: int, margin: int) -> int:
+    """Delete the least recently used cache files once less than ``reserve`` bytes
+    of the disk are free, until ``margin`` more are. vLLM recomputes what is gone."""
+    if shutil.disk_usage(folder).free >= reserve:
+        return 0
+    files = []
+    for path in folder.rglob("*.bin"):
+        with contextlib.suppress(FileNotFoundError):
+            stat = path.stat()
+            files.append((stat.st_mtime, str(path), stat.st_size))
+    need = reserve + margin - shutil.disk_usage(folder).free
+    deleted = 0
+    for _, name, size in sorted(files):
+        if need <= 0:
+            break
+        Path(name).unlink(missing_ok=True)
+        need -= size
+        deleted += 1
+    return deleted
+
+
+def keep_disk_free(folder: Path, reserve: int, server: int) -> None:
+    """Trim every few seconds for as long as the server runs."""
+    while os.getppid() == server:
+        try:
+            if deleted := trim_files(folder, reserve, DISK_MARGIN):
+                print(f"gleipnir: deleted {deleted} old cache files", flush=True)
+        except OSError as error:
+            print(f"gleipnir warning: cache cleanup: {error}", flush=True)
+        time.sleep(5)
+
+
 def serve_args(args: argparse.Namespace) -> list[str]:
     tokens = str(args.max_model_len)
     caching = ["--no-enable-prefix-caching"]
@@ -237,7 +272,13 @@ def parse(argv: list[str]) -> argparse.Namespace:
         "--kv-offload-dir",
         type=Path,
         help="with --kv-offload-gib: folder on a fast SSD that keeps sessions "
-        "evicted from host memory; its files are never deleted",
+        "evicted from host memory",
+    )
+    parser.add_argument(
+        "--kv-offload-reserve-gb",
+        type=int,
+        default=100,
+        help="disk space --kv-offload-dir leaves free by deleting its oldest files",
     )
     parser.add_argument("--any-gpu", action="store_true")
     parser.add_argument("--skip-verify", action="store_true")
@@ -264,6 +305,13 @@ def main() -> None:
         server = os.getpid()  # stays the same through execve
         if os.fork() == 0:
             verify_weights(args.model_dir, weights, server)
+            os._exit(0)
+    if args.kv_offload_dir:
+        args.kv_offload_dir.mkdir(parents=True, exist_ok=True)
+        server = os.getpid()
+        if os.fork() == 0:
+            reserve = args.kv_offload_reserve_gb * 10**9
+            keep_disk_free(args.kv_offload_dir, reserve, server)
             os._exit(0)
     command = [sys.executable, "-m", "gleipnir.serving.gleipnir2_server"]
     command += serve_args(args)
