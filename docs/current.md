@@ -23,7 +23,8 @@ inventory: check the provider before assuming a machine or volume exists.
   order (`--order short-first`; user, 2026-12-31) with an SSD tier cuts the mean at 128 sessions
   from 3.8 to 1.7 s. All weights
   are public on Hugging Face (`Jazhyc/Gleipnir-2-35B-LoRA`, `-BF16`, `-FP8` for H100 and H200,
-  `-NVFP4` for B200 and B300; v1.0); the image is on GHCR as `2.0` (2026-12-31). Prompts may fill the 1M-token window; quality above
+  `-NVFP4` for B200 and B300; v1.0); the image is on GHCR as `2.0` (2026-12-31), with a host-memory cache that
+  `--prefix-caching` sizes by itself. Prompts may fill the 1M-token window; quality above
   32K is not measured and out of scope for now.
 - **Dropped for lack of funding (user, 2026-12-30):** the 1% and 0.1% FPR
   thresholds and the 4M-token context target. The release covers the native
@@ -45,9 +46,6 @@ inventory: check the provider before assuming a machine or volume exists.
   - **Projections:** the NVFP4 projections shift ID scores down (0.058 on
     average) without changing AUROC, so fit thresholds on the deployed stack
     (user decision).
-- **Next image (`2.1`, not built):** `--prefix-caching` sizes a host-memory cache by itself, as
-  Gleipnir 1's image can; coded and tested without a GPU, its GPU check is
-  [frozen](../experiments/serving/gleipnir2_h100/README.md) and needs the user's yes.
 - **Left for the release:** pushing the branch, linking the NVFP4 weights from the other three
   model cards and naming image `2.0` in the NVFP4 card (each needs the user's yes), and a short
   write-up.

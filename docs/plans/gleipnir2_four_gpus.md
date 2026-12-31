@@ -106,6 +106,8 @@ Runpod Pods cannot build Docker images; they start from one in a registry. So:
    from an empty model folder on a B200. **`2.0`** (user, 2026-12-31; digest `cb75221f…`) adds
    `results/gleipnir2_b200/rc8_check/qtoken.tar` as one more layer, so that new containers do not
    rebuild a kernel (10 s).
+   Replaced the same day (user) by digest `56930409…`: one 42 KB layer more, for the automatic
+   host-memory cache, checked on an H100. The first `2.0` is kept as `2.0-rc9`; `2.0-rc10` is the new one.
 
 - `short-first` weighs waiting time with a speed set per stack (`GLEIPNIR_SCHEDULER_SPEED`).
 

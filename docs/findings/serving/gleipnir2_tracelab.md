@@ -29,7 +29,8 @@ Prompts are random words, so this measures speed only.
 - **The host tier meets its rule** (mean -84%, requests +27%) and is the option
   `--kv-offload-gib`. Hit rates reach the ceiling of about 97% that new tokens
   leave; without it, about two thirds of the tokens computed at 32 sessions were
-  recomputed ones. It needs `--shm-size` and about a minute more to start.
+  recomputed ones. It needed `--shm-size` and about a minute more to start (since replaced,
+  see the automatic cache below).
 - **Single scores depend on what was cached**: between `fcfs` and `protect` 8% of
   the common requests differ, by up to 0.39, because a resumed prefill is split
   at other steps. On Gleipnir 1 the same shifts left ID and OOD unchanged
@@ -124,3 +125,17 @@ vocabulary entries that Qwen 4's tokenizer takes whole (加拿大, " szexf"), so
 text prompts holding one were scored on other tokens. Fixed in `gigatoken_json.py`,
 which now checks every entry. Runs on token ids, ID and OOD included, were
 unaffected; the B300 stack's tokenizer file must be rebuilt.
+
+- **Automatic host cache** (user, 2026-12-31; one H100 with 218 GiB available, image `2.0` with
+  its last layer; [plan](../../../experiments/serving/gleipnir2_h100/README.md)).
+  `--prefix-caching` alone now takes 167-168 GiB of ordinary memory, with no `--shm-size`.
+
+  - Start: 116 and 110 s, against 95 and 94 s with the cache off; filling it takes 12-18 s.
+    `docker stop` takes 5 s.
+  - Scores of the 96 trajectories are identical with the cache on and off, and when all 1.09M
+    cached tokens are read back from host memory (5.3 s, against 19.1 s recomputed).
+  - A container limited to 120 GiB chose 70 GiB and peaked at 92 GiB.
+  - 32 sessions, seed 0: mean 0.281 s, median 0.131 s, P99 3.38 s, 2,356 requests, as with
+    150 GiB in `/dev/shm` (0.276 s, 2,384). Only 3% of tokens came from host memory here.
+  - At least 23.8 GiB of host memory stayed available.
+  - Not measured: B200 and B300, whose hosts can have more memory to fill.

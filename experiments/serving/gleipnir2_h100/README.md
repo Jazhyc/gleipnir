@@ -274,7 +274,7 @@ above rebuilt and matched to its saved hashes, image `2.0-rc7` with this checkou
   two kernels off and 147.2K with them on. They pass all three conditions and are now on by default, so
   the `GLEIPNIR_TRY_SM100` switch is gone.
 
-### Automatic host-memory cache (user, 2026-12-31; frozen before its runs, not run yet)
+### Automatic host-memory cache (user, 2026-12-31; frozen before its runs)
 
 Does the cache that `--prefix-caching` now turns on by itself work on a GPU? It uses ordinary
 memory (`gleipnir.serving.host_tier`) and all that is free but a reserve. One H100, where the
@@ -296,6 +296,8 @@ n-gram table shares host memory: image `2.0` plus the layer that would be publis
 - **Stop.** A failed start or a killed container stops the runs until it is explained.
 - **Not run:** B200 and B300, whose hosts can have far more memory to fill; the SSD tier, whose
   code is unchanged.
+- **Result** ([finding](../../../docs/findings/serving/gleipnir2_tracelab.md)): every condition
+  passes, so `2.0` was replaced.
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 

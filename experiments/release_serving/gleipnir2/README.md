@@ -46,8 +46,9 @@ takes the memory available to the container when it starts, within its memory li
 minus 30 GiB for the server and 19 GiB for the n-gram table where that is in host
 memory; under 8 GiB it stays off. It needs no `--shm-size`. The memory is taken at once
 and kept, so set `--kv-offload-gib N` where several containers or other programs share
-a host, and `0` to turn it off. **Image `2.0` does not have this yet**: there the
-cache is off unless N is given, and always needs `--shm-size` of N + 16 GiB.
+a host, and `0` to turn it off. Filling it adds 16 to 21 s to the start for 168 GiB on an
+H100, and more on hosts with more memory. A copy of `2.0` pulled before 20:49 UTC on 2026-12-31
+(digest `cb75221f…`, now `2.0-rc9`) lacks this: pull again.
 
 | File | What it does |
 |---|---|
