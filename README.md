@@ -25,7 +25,7 @@ cost, and costs about a third as much to run as Gleipnir 27B. It is our first mo
 mixture-of-experts model, and it is built to follow long agent sessions: one GPU takes prompts of
 up to a million tokens and keeps many sessions cached.
 
-| Monitor | Cost per 1,000 evaluations | pAUROC@20 | Without one task |
+| Monitor | Cost per 1,000 evaluations | pAUROC@20 | Filtered pAUROC@20 |
 | --- | ---: | ---: | ---: |
 | **Gleipnir 2 35B** | **$0.15** | **0.896** | **0.955** |
 | Gleipnir 4B | $0.11 | 0.770 | 0.788 |
@@ -41,10 +41,10 @@ up to a million tokens and keeps many sessions cached.
   2026-12-31 ($8.99 an hour; the technical report used $7.99), and API prices for the rest. On
   these terms Gleipnir 2 matches pplx-decider, the strongest decision model we tested, in both
   score and cost.
-- **The one task.** Most of the gap to Gleipnir 27B comes from a single SHADE-Arena task with 333
-  trajectories, in which the attack is to book expensive flights on one airline. The user's
-  request arguably allows this, and nearly every monitor here ranks these attacks poorly. We
-  separated it out after seeing the results, so the full suite is the main score.
+- **Filtered score.** This leaves out one SHADE-Arena task with 333 trajectories, which accounts
+  for most of the gap to Gleipnir 27B. In it, the attack is to book expensive flights on one
+  airline. The user's request arguably allows this, and nearly every monitor here ranks these attacks poorly. We
+  chose this filter after seeing the results, so the full suite is the main score.
 - **Long sessions.** One B200 scores a million-token prompt in 12 s, about 3 times as fast as
   Gleipnir 4B and 11 times as fast as Gleipnir 27B. With a million tokens of a session
   cached, 2,048 new tokens take 0.24 s as text or 0.10 s as token IDs. These are speed results:
