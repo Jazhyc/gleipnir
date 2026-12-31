@@ -74,4 +74,5 @@ the project page's figure on one GPU. Results: `results/gleipnir2_b200/release_2
   for the first start, which also downloaded the weights.
 - **SSH and other commands** (user): one 11.7 MB layer more, tested as `2.0-rc11` on the same Pod. SSH was
   up 22 s after the switch while the server loaded, all 96 scores are identical and a given
-  command runs as is. This is now `2.0` (digest `97b9f3ae…`).
+  command runs as is. This became `2.0` (digest `97b9f3ae…`); later that
+  day `2.0` got one more layer with only a new help text (`69f5d8bb…`).
