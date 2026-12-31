@@ -1,7 +1,7 @@
 # Version 2 image: Gleipnir 2 35B on one H100, H200, B200 or B300
 
 Status: released 2026-12-31 as `ghcr.io/jazhyc/gleipnir-serve:2.0`: `2.0-rc8`, checked from an empty model
-folder on a B200, plus a 0.6 MB layer with two rebuilt kernels, which has not itself run on a GPU. It holds the stacks
+folder on a B200, plus two rebuilt kernels and the automatic host-memory cache, checked on an H100 only. It holds the stacks
 of all four GPUs and was checked on an H100, an H200, a [B300](../../../docs/findings/serving/gleipnir2_b300_image.md) and a [B200](../../../docs/findings/serving/gleipnir2_b200_image.md)
 ([plan and open checks](../../../docs/plans/gleipnir2_four_gpus.md)). Speed and
 quality on the [H100](../../../docs/findings/serving/gleipnir2_h100_serving.md) and

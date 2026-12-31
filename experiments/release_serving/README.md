@@ -30,6 +30,12 @@ These are packaging releases: the weights are unchanged.
   receipt allowlist comes from an `open()` audit trace of real launches
   (`image/open_trace.py`), so no dataset-derived rows enter the image.
 
+
+On 2026-12-31 (user) GHCR was reduced to the releases (`0.1`, `0.2`, `1.0` to `1.3`, `2.0`) and
+`2.0-rc9`, the first `2.0`. Candidates that are a release's own image keep their tag, because GHCR
+deletes an image with all its tags. The other candidates named below are gone; their manifests are
+in `results/gleipnir2_h100/ghcr_deleted_2026-12-31/`.
+
 ## Components
 
 - `targets.py`: one validated configuration per model. Each replays the

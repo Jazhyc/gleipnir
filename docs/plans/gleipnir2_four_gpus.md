@@ -93,8 +93,9 @@ The weights chosen afterwards have FP8 projections
 
 Runpod Pods cannot build Docker images; they start from one in a registry. So:
 
-1. **Pods** start from `2.0-rc7-ssh-test`: the same layers, but it starts SSH, because
-   Runpod cannot replace an image's entrypoint. Delete it and `2.0-rc8-ssh-test` after the last GPU.
+1. **Pods** started from `2.0-rc7-ssh-test` and `2.0-rc8-ssh-test`: the same layers, but starting
+   SSH, because Runpod cannot replace an image's entrypoint. Both are deleted; push a new one for
+   the next Pod.
 2. **B300:** weights published as `Jazhyc/Gleipnir-2-35B-NVFP4` v1.0 (user, 2026-12-31; commit
    `b2e128b0`). Repeat the 256-session replay with them if that figure is to be quoted.
 3. **B200:** done ([finding](../findings/serving/gleipnir2_b200_image.md)): checks 1 and 4 pass. Its caches
