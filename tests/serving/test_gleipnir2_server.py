@@ -159,7 +159,9 @@ def test_server_environment(tmp_path):
         serve.environment(BLACKWELL, given)
     (tmp_path / "blackwell/vllm").mkdir(parents=True)
     (tmp_path / "blackwell/vllm/__init__.py").touch()
+    given |= {"VLLM_CACHE_ROOT": "/cache/vllm"}
     env = serve.environment(BLACKWELL, {**given, "GLEIPNIR_HC_FP4": "0"})
+    assert env["VLLM_CACHE_ROOT"] == "/cache/vllm/blackwell"
     assert env["PYTHONPATH"] == f"{tmp_path}/blackwell:/repo"
     assert env["GLEIPNIR_HC_FP4"] == "0"  # what the user sets wins
     assert env["GLEIPNIR_QSA_KERNEL"] == "lean" and "GLEIPNIR_HC" not in env

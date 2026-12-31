@@ -189,12 +189,17 @@ def environment(stack: Stack, given: dict[str, str]) -> dict[str, str]:
     if not (tree / "vllm/__init__.py").is_file():
         raise SystemExit(f"no patched vLLM in {tree} (vllm_trees.py builds it)")
     path = [str(tree), *filter(None, [given.get("PYTHONPATH")])]
-    return {
+    env = {
         **ENVIRONMENT,
         **stack.environment,
         **given,
         "PYTHONPATH": os.pathsep.join(path),
     }
+    if root := given.get("VLLM_CACHE_ROOT"):
+        # vLLM's saved model description names the model but not its code, which
+        # differs between the stacks; without a match it takes 10 s to remake.
+        env["VLLM_CACHE_ROOT"] = f"{root}/{stack.name}"
+    return env
 
 
 def check_shm(offload_gib: int, free_bytes: int) -> None:
