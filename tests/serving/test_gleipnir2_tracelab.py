@@ -22,6 +22,8 @@ def test_arms_are_the_image_options():
         "--prefix-caching", "--order", "protect", "--kv-offload-gib", "150",
     ]  # fmt: skip
     assert tier[tier.index("--shm-size") + 1] == "166g"
+    auto = tracelab_replay.docker_command("img", *paths, "protect", "auto")
+    assert auto[-1] == "auto" and auto[auto.index("--shm-size") + 1] == "16g"
     disk = tracelab_replay.docker_command(
         "img", *paths, "protect", 150, disk=Path("/ssd/kv")
     )

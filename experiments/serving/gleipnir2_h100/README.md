@@ -278,17 +278,19 @@ above rebuilt and matched to its saved hashes, image `2.0-rc7` with this checkou
 
 Does the cache that `--prefix-caching` now turns on by itself work on a GPU? It uses ordinary
 memory (`gleipnir.serving.host_tier`) and all that is free but a reserve. One H100, where the
-n-gram table shares host memory: image `2.0` with this checkout's code, `--shm-size 16g`.
+n-gram table shares host memory: image `2.0` plus the layer that would be published, `--shm-size 16g`.
 
 - **Start.** Twice with the automatic cache, twice with `--kv-offload-gib 0`. Reported: the size
   chosen, the share in huge pages, the time to fill and pin it, the extra startup time, and the
   time `docker stop` takes.
-- **Scores.** The 96 trajectories with the cache on and off: identical, all 96.
+- **Scores.** The 96 trajectories with the cache on and off: identical, all 96. Each arm then
+  sends them again (GPU cache), clears the GPU's cache and sends them a third time, which with the
+  host cache reads it back: those must equal the second pass's.
 - **Replay.** 32 sessions, `short-first`, seed 0, 600 s, automatic size. Host memory still
   available is logged every second.
 - **Container limit.** One start with `--memory 120g`: the size must follow the limit, and the
   container must survive the 96 trajectories.
-- **Rule.** It ships as `2.1` if every start works, scores are identical, replay mean latency is
+- **Rule.** It replaces image `2.0`, which is only hours old (user, 2026-12-31), if every start works, scores are identical, replay mean latency is
   at most 0.33 s (0.276 s with 150 GiB in `/dev/shm`), nothing is killed for memory, and at least
   5 GiB stay available throughout. Startup has no threshold: a delay above 30 s goes to the user.
 - **Stop.** A failed start or a killed container stops the runs until it is explained.

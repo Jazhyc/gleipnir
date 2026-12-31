@@ -29,6 +29,7 @@ from pathlib import Path
 
 import httpx
 
+from experiments.release_serving.gleipnir2.serve import offload_size
 from experiments.serving.prefill_scheduling import run as replay
 from experiments.serving.prefill_scheduling import tracelab
 from gleipnir.data.monitoring import write_json
@@ -63,13 +64,14 @@ def docker_command(
     model: Path,
     out: Path,
     policy: str,
-    offload_gib: int = 0,
+    offload_gib: int | str = 0,
     source: bool = False,
     disk: Path | None = None,
 ) -> list[str]:
+    shared = 16 + (0 if offload_gib == "auto" else int(offload_gib))
     command = [
         "sudo", "docker", "run", "-d", "--name", NAME,
-        "--device", "nvidia.com/gpu=all", "--shm-size", f"{16 + offload_gib}g",
+        "--device", "nvidia.com/gpu=all", "--shm-size", f"{shared}g",
         "-p", f"127.0.0.1:{replay.PORT}:8000",
         "-v", f"{model}:/models/gleipnir-2-35b:ro", "-v", f"{out}:/receipts",
     ]  # fmt: skip
@@ -86,7 +88,7 @@ def docker_command(
 
 
 def serve_options(
-    policy: str, offload_gib: int = 0, disk: str | None = None
+    policy: str, offload_gib: int | str = 0, disk: str | None = None
 ) -> list[str]:
     options = ["--prefix-caching", "--order", policy]
     options += ["--kv-offload-gib", str(offload_gib)]  # by default it is automatic
@@ -206,7 +208,7 @@ async def passes(out: Path, trace: tuple, args: argparse.Namespace) -> None:
     sessions, words, template = trace
     async with replay.client() as http:
         warm = replay.trace_streams(sessions, words, template, CONTEXT, seed=-1)
-        external = args.offload_gib > 0
+        external = args.offload_gib != 0
         await replay.replay_sessions(http, warm, 4, 10.0, external, score)
         for seed in args.seeds:
             for level in args.concurrency:
@@ -273,7 +275,7 @@ def main() -> None:
     parser.add_argument(
         "--source", action="store_true", help="mount this checkout's SOURCES"
     )
-    parser.add_argument("--offload-gib", type=int, default=0)
+    parser.add_argument("--offload-gib", type=offload_size, default=0)
     parser.add_argument(
         "--disk",
         type=Path,
