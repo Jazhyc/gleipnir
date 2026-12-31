@@ -20,6 +20,7 @@ frozen quality rule: [plan](../../../docs/plans/gleipnir2_h100_serving.md).
 | `shared_fold.py` | Shared expert folded into the routed kernel; no speedup, unused |
 | `check_prefix.py` | Scores of turns continued from a cached prefix, with and without CUDA graphs |
 | `quality.sh` | ID, then OOD, against the BF16 merge's predictions |
+| `score_served.py` | The same through a running version 2 server |
 | `tracelab_replay.py` | TraceLab agent sessions against the version 2 image |
 | `tune_experts.py` | Sweep of vLLM's Triton expert kernel settings (no gain) |
 | `check_topk.py` | Fast block selection against the full sort, on the GPU |
@@ -213,6 +214,19 @@ Distinct contexts reach 35-49M, 85-94M and 182-190M tokens.
   passes, the 4-bit table meets its rule, 128 and 256 sessions keep up and 512 does not: as expected, its
   requests need more time (49 ms) than it leaves (27 ms). The first 256 pass never started: the stopped server had left
   its host tier in `/dev/shm`, which the replay now clears.
+
+### ID and OOD on the B300's NVFP4 stack (user, 2026-12-31; frozen before its runs)
+
+Does the stack with the 4-bit n-gram table keep seed 2's detection quality? One B300, the
+rebuilt export, image `2.0-rc7` with this checkout's code, scored by `score_served.py`
+through the image's server: text prompts, one at a time, no prefix caching. The export
+must match the hashes of the B300 stack check, and `check.py` its scores.
+
+- **Rule**, as on the H100: ID macro pAUROC@20 of at least 0.9107 (the BF16 merge's 0.9207
+  less 0.01) passes, and OOD runs only then. An OOD drop over 0.01 from 0.8994 is a
+  quality cost; it selects nothing by itself.
+- **BF16 table**, same runs, only if ID fails or OOD shows a cost, to tell the table from the rest.
+- **Stop.** After these passes, or on a hash or score mismatch that cannot be explained.
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 
