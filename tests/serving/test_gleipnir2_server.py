@@ -1,5 +1,6 @@
 """Gleipnir 2's scoring endpoint and image launcher, without vLLM."""
 
+import argparse
 import hashlib
 import json
 import math
@@ -88,6 +89,23 @@ def test_launcher_flags():
     serve.check_shm(0, 1 << 26)
     with pytest.raises(SystemExit, match="shm-size 166g"):
         serve.check_shm(150, 1 << 26)
+
+
+def test_help_explains_every_option(capsys, monkeypatch):
+    actions = []
+    add = argparse.ArgumentParser.add_argument
+
+    def record(self, *names, **options):
+        actions.append((names, options.get("help")))
+        return add(self, *names, **options)
+
+    monkeypatch.setattr(argparse.ArgumentParser, "add_argument", record)
+    with pytest.raises(SystemExit) as stop:
+        serve.parse(["--help"])
+    assert stop.value.code == 0
+    assert [names for names, text in actions if not text] == []
+    shown = capsys.readouterr().out
+    assert "--shm-size" in shown and "--gpus all" in shown
 
 
 def test_host_cache_is_on_with_prefix_caching():

@@ -67,6 +67,25 @@ ENVIRONMENT = {
     "TOKENIZERS_PARALLELISM": "false",
     "OMP_NUM_THREADS": "4",
 }
+HELP = """Serve Gleipnir 2 35B, an AI control monitor, on one H100, H200, B200 or B300.
+
+  docker run --gpus all --shm-size 16g -p 8000:8000 \\
+    -v "$HOME/gleipnir-2-35b:/models/gleipnir-2-35b" \\
+    ghcr.io/jazhyc/gleipnir-serve:2.0 [options] [-- vllm serve options]
+
+Docker's own options, before the image name:
+  --gpus all            give the container the GPU
+  --shm-size 16g        shared memory, which the server's processes use to pass data to
+                        each other; a limit, not a reservation (Docker's default is
+                        64 MB). With --kv-offload-dir it also holds the host-memory
+                        cache: use the --kv-offload-gib size + 16
+  -p 8000:8000          make the server reachable on port 8000 of this machine
+  -v FOLDER:/models/gleipnir-2-35b
+                        keep the checkpoint in FOLDER, so only the first start
+                        downloads it (59 GB on an H100 or H200, 35 GB on a B200
+                        or B300)
+  -e PUBLIC_KEY="..."   also start SSH, for this public key
+"""
 VALIDATED_DRIVER = 580
 CONTEXT = 1_048_576  # the model's own window
 DISK_MARGIN = 20 * 10**9  # freed beyond --kv-offload-reserve-gb each time
@@ -372,51 +391,92 @@ def parse(argv: list[str]) -> argparse.Namespace:
         else (argv, [])
     )
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        prog="gleipnir-serve",
+        usage="%(prog)s [options] [-- vllm serve options]",
+        description=HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     default = os.environ.get("GLEIPNIR_MODEL_DIR", MODEL_DIR)
-    parser.add_argument("--model-dir", type=Path, default=Path(default))
-    parser.add_argument("--host", default="0.0.0.0")
-    parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--max-model-len", type=int, default=CONTEXT)
+    parser.add_argument(
+        "--model-dir",
+        type=Path,
+        default=Path(default),
+        help="checkpoint folder inside the container, filled by a download if empty "
+        "(default: %(default)s)",
+    )
+    parser.add_argument(
+        "--host",
+        default="0.0.0.0",
+        help="address to listen on (default: %(default)s, every interface)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="port inside the container (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--max-model-len",
+        type=int,
+        default=CONTEXT,
+        help="longest prompt accepted, in tokens (default: %(default)s, the model's "
+        "limit)",
+    )
     parser.add_argument(
         "--max-batched-tokens",
         type=int,
         default=STEP_TOKENS,
-        help="longest piece of a prompt computed in one step",
+        help="longest piece of a prompt computed in one step, in tokens "
+        "(default: %(default)s)",
     )
-    parser.add_argument("--prefix-caching", action="store_true")
+    parser.add_argument(
+        "--prefix-caching",
+        action="store_true",
+        help="keep scored prompts cached, so a growing session is scored again by "
+        "reading only its new text; for monitoring agents while they work",
+    )
     parser.add_argument(
         "--order",
         choices=("protect", "short-first", "fcfs"),
         default="short-first",
-        help="with --prefix-caching: short work first, pausing long prompts for it; "
-        "protect: cached requests first, no pauses; fcfs: arrival order",
+        help="with --prefix-caching, which waiting request goes next. short-first "
+        "(default): least new text first, pausing long prompts for it; protect: least "
+        "new text first, no pauses; fcfs: arrival order",
     )
     parser.add_argument(
         "--kv-offload-gib",
         type=offload_size,
-        help="with --prefix-caching: host memory for sessions evicted from the GPU; "
-        "auto (the default) takes what is free, 0 turns it off",
+        metavar="GIB",
+        help="with --prefix-caching, host memory (RAM) for sessions that no longer "
+        "fit on the GPU, in GiB. auto (default): all that is free, minus what the "
+        "server needs; 0: none",
     )
     parser.add_argument(
         "--kv-offload-dir",
         type=Path,
-        help="with --kv-offload-gib: folder on a fast SSD that keeps sessions "
-        "evicted from host memory",
+        metavar="FOLDER",
+        help="also keep sessions on a fast SSD, for when host memory is full: a "
+        "mounted folder (-v /ssd/kv:/kv, then --kv-offload-dir /kv). Needs a number "
+        "for --kv-offload-gib, and a --shm-size 16 GiB larger than it",
     )
     parser.add_argument(
         "--kv-offload-reserve-gb",
         type=int,
         default=100,
-        help="disk space --kv-offload-dir leaves free by deleting its oldest files",
+        metavar="GB",
+        help="with --kv-offload-dir, disk space to leave free by deleting the least "
+        "recently used sessions (default: %(default)s)",
     )
     parser.add_argument(
         "--stack",
         choices=[s.name for s in STACKS],
-        help="settings for a GPU that is not one of the four tested ones",
+        help="use these settings on a GPU other than the four tested ones",
     )
-    parser.add_argument("--skip-verify", action="store_true")
+    parser.add_argument(
+        "--skip-verify",
+        action="store_true",
+        help="start without checking the checkpoint's files or downloading them",
+    )
     args = parser.parse_args(argv)
     if args.kv_offload_gib and not args.prefix_caching:
         parser.error("--kv-offload-gib needs --prefix-caching")

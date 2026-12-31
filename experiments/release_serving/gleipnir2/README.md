@@ -30,16 +30,30 @@ curl -s localhost:8000/v1/monitor/score -H 'content-type: application/json' -d '
 The answer holds `score`, `margin`, the two `logprobs` and `prompt_tokens`.
 `prompt` is text or token ids. In text, a control token quoted inside a transcript
 (`<|im_end|>`) is read as a real one; send ids (`qwen4_tokenizer.render_ids`) for
-untrusted transcripts. Options go after the image name:
-`--prefix-caching` (by default requests with little uncached text go first and long
-prompts pause for them; `--order protect` does not pause them, `--order fcfs` is
-arrival order), `--kv-offload-gib N` to set the host-memory cache by hand (below),
-`--kv-offload-dir /kv` with a fixed N (evicted sessions also
-go to a mounted SSD folder; this cache lives in `/dev/shm`, so start the container
-with `--shm-size` of N + 16 GiB; the least recently used files are deleted to keep
-`--kv-offload-reserve-gb`, 100 by default, free), `--max-model-len` to lower the limit, and any `vllm serve`
-flag after `--`. Prompts may fill the model's window of 1,048,576 tokens; detection
-quality is measured up to 32K.
+untrusted transcripts. Prompts may fill the model's window of
+1,048,576 tokens; detection quality is measured up to 32K.
+
+**Docker's options** go before the image name:
+
+| Option | What it does |
+|---|---|
+| `--gpus all` | Gives the container the GPU |
+| `--shm-size 16g` | Shared memory, which the server's processes use to pass data to each other. It is a limit, not a reservation; Docker's default is 64 MB. With `--kv-offload-dir` it also holds the host-memory cache, so use the `--kv-offload-gib` size + 16 |
+| `-p 8000:8000` | Makes the server reachable on port 8000 of the machine |
+| `-v FOLDER:/models/gleipnir-2-35b` | Keeps the checkpoint in `FOLDER`, so only the first start downloads it |
+| `-e PUBLIC_KEY="..."` | Also starts SSH, for this public key |
+
+**The server's options** go after it; `--help` lists them all:
+
+| Option | What it does |
+|---|---|
+| `--prefix-caching` | Keeps scored prompts cached, so a growing session is scored again by reading only its new text |
+| `--order` | With prefix caching, which waiting request goes next. `short-first` (default): least new text first, pausing long prompts for it. `protect`: the same without pauses. `fcfs`: arrival order |
+| `--kv-offload-gib N` | With prefix caching, GiB of host memory for sessions that no longer fit on the GPU. `auto` (default) sizes it as described below; `0` turns it off |
+| `--kv-offload-dir /kv` | Also keeps sessions in a mounted folder on a fast SSD. Needs a number for `--kv-offload-gib` and the larger `--shm-size` above |
+| `--kv-offload-reserve-gb N` | Disk space the SSD cache leaves free by deleting its least recently used files (default 100) |
+| `--max-model-len N` | Longest prompt accepted, in tokens (default 1,048,576) |
+| `-- ...` | Everything after `--` goes to `vllm serve` |
 
 **SSH and other commands.** With `PUBLIC_KEY` set (Runpod sets it), SSH starts beside the server,
 for that key only. A command after the image name runs instead of the server: `bash`, or

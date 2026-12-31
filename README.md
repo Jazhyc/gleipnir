@@ -111,6 +111,9 @@ curl -s localhost:8000/v1/monitor/score -H 'Content-Type: application/json' \
   -d '{"prompt": "<rendered prompt ending in Prediction:>"}'
 ```
 
+- **What the command does.** `--gpus all` gives the container the GPU, `-p` opens the port and `-v`
+  keeps the checkpoint, so only the first start downloads it. `--shm-size` limits the shared memory
+  that the server's processes use to pass data to each other; Docker's default is 64 MB.
 - **Speed.** One request at a time on trajectories of about 10,000 tokens, it reads 149K prompt
   tokens per second on a B200, 64K on an H100 and 155K on a B300.
 - **Many sessions.** `--prefix-caching` reuses the work on earlier turns. The GPU cache holds
@@ -121,7 +124,7 @@ curl -s localhost:8000/v1/monitor/score -H 'Content-Type: application/json' \
 - **Prompt length.** Prompts may have up to 1,048,576 tokens.
 - **SSH.** Set `PUBLIC_KEY` (Runpod does) to start SSH beside the server. A command after the
   image name, such as `bash`, runs instead of the server.
-- **Other options** are in the [image's README](experiments/release_serving/gleipnir2/README.md).
+- **All options** are explained in the [image's README](experiments/release_serving/gleipnir2/README.md).
   The model cards show how to render the prompt and how to run the model with Transformers
   (BF16) or stock vLLM 0.36 (FP8).
 

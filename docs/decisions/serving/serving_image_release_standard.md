@@ -16,6 +16,7 @@ and 1.3 had, because nothing recorded them. Check this list before publishing an
   only; `/start.sh` starts SSH alone. Host keys are made at start and never shipped.
 - **Uses the hardware by default.** Memory for caches is sized automatically and the best measured
   settings are the defaults; options are for turning things off or setting them by hand.
+- **Explains itself.** `--help` describes every option and the Docker options in the example command.
 - **Starts fast.** Compiled kernels for every supported GPU are in the image.
 
 **Publishing**

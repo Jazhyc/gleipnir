@@ -73,6 +73,11 @@ docker run --gpus all --shm-size 16g -p 8000:8000 \
   -v /path/to/checkpoint:/models/gleipnir-2-35b ghcr.io/jazhyc/gleipnir-serve:2.0
 ```
 
+`--shm-size` limits the shared memory that the server's processes use to pass data to
+each other (Docker's default is 64 MB). The
+[image's README](https://github.com/Jazhyc/gleipnir/blob/main/experiments/release_serving/gleipnir2/README.md)
+explains every option.
+
 Send the rendered prompt as token ids; the answer's `score` is the risk score:
 
 ```python
