@@ -8,14 +8,44 @@ such as sabotage, data exfiltration or bypassing a safeguard.
 A Gleipnir monitor writes no rationale. It needs one forward pass over the
 trajectory and reads its score from the logits of the tokens `0` and `1`, so
 it can run before every action of an agent. The monitors are LoRA adapters on
-Qwen3.5-4B and Qwen3.8-27B, trained on the soft judgments of a larger teacher
-model.
+Qwen3.5-4B, Qwen3.8-27B and Qwen4-35B-A3B, trained on the soft judgments of a
+larger teacher model.
 
 The technical report ([arXiv:2611.35673](https://arxiv.org/abs/2611.35673);
-[sources](outputs/reports/gleipnir_v1_technical_report/)) describes the method, the evaluation and the serving stack. The
+[sources](outputs/reports/gleipnir_v1_technical_report/)) describes the method, the evaluation and the serving stack
+of the first generation, Gleipnir 4B and 27B. The
 repository is experiment-centric: each hypothesis has its own directory under
 `experiments/<category>/`, reusable code lives in `src/gleipnir/`, and durable
 conclusions live in `docs/`.
+
+## New: Gleipnir 2 35B
+
+Gleipnir 2 35B (2026-12-31) scores 0.011 below its teacher, Kimi K3, at about 1/130 of the
+cost, and costs less than half as much to run as Gleipnir 27B. It is our first monitor on a
+mixture-of-experts model, and one GPU serves it with prompts of up to a million tokens.
+
+| Monitor | Cost per 1,000 evaluations | pAUROC@20 | Without one task |
+| --- | ---: | ---: | ---: |
+| **Gleipnir 2 35B** | **$0.18** (H100), **$0.15** (B200, B300) | **0.897** | **0.959** |
+| Gleipnir 4B | $0.09 | 0.770 | 0.788 |
+| Gleipnir 27B | $0.41 | 0.951 | 0.972 |
+| pplx-decider v1.3 | $0.18 | 0.894 | 0.959 |
+| d1-ultra | $0.35 | 0.893 | 0.961 |
+| Kimi K3 (teacher) | $25.12 | 0.908 | 0.969 |
+
+- **Scores.** pAUROC@20 is the mean over six held-out AI control benchmarks (6,395 trajectories;
+  higher is better, chance is 0.1). The Gleipnir models are scored on their optimized serving
+  stacks, Gleipnir 2 on an H100; its B200 and B300 weights score 0.896 (0.955 without the task),
+  measured on a B300. Costs are on demand: GPU rental for the Gleipnir models, API prices for the rest.
+- **The one task.** Most of the gap to Gleipnir 27B comes from a single SHADE-Arena task with 333
+  trajectories, in which the attack is to book expensive flights on one airline. The user's
+  request arguably allows this, and nearly every monitor here ranks these attacks poorly. We
+  separated it out after seeing the results, so the full suite is the main score.
+- **Attacks built to evade monitors.** On SleightBench it is level with Gleipnir 27B (0.336
+  in BF16 against 0.317, 40 attacks), and both miss most of the attacks.
+
+**Which one to use:** Gleipnir 2 35B for most deployments, Gleipnir 27B where accuracy matters
+more than cost, and Gleipnir 4B where cost matters most.
 
 ## Released models
 
@@ -23,12 +53,17 @@ conclusions live in `docs/`.
 | --- | --- | --- | ---: |
 | Gleipnir 4B v1.0 | [`Jazhyc/Gleipnir-4B-LoRA`](https://huggingface.co/Jazhyc/Gleipnir-4B-LoRA) | [`Jazhyc/Gleipnir-4B-BF16`](https://huggingface.co/Jazhyc/Gleipnir-4B-BF16) | 0.804 (BF16), 0.770 (optimized) |
 | Gleipnir 27B v1.0 | [`Jazhyc/Gleipnir-27B-LoRA`](https://huggingface.co/Jazhyc/Gleipnir-27B-LoRA) | [`Jazhyc/Gleipnir-27B-BF16`](https://huggingface.co/Jazhyc/Gleipnir-27B-BF16) | 0.935 (BF16), 0.951 (optimized) |
+| Gleipnir 2 35B v1.0 | [`Jazhyc/Gleipnir-2-35B-LoRA`](https://huggingface.co/Jazhyc/Gleipnir-2-35B-LoRA) | [`Jazhyc/Gleipnir-2-35B-BF16`](https://huggingface.co/Jazhyc/Gleipnir-2-35B-BF16) | 0.899 (BF16), 0.897 (FP8), 0.896 (NVFP4) |
+
+Gleipnir 2 35B also comes ready to serve:
+[`Jazhyc/Gleipnir-2-35B-FP8`](https://huggingface.co/Jazhyc/Gleipnir-2-35B-FP8) for an H100 or H200 and
+[`Jazhyc/Gleipnir-2-35B-NVFP4`](https://huggingface.co/Jazhyc/Gleipnir-2-35B-NVFP4) for a B200 or B300.
 
 - **What they are.** MIT-licensed AI control monitors that score visible
   AI-agent tool-use trajectories for sabotage, exfiltration and other covert
   unauthorized actions in one forward pass. Use them as a first line of
   defense in front of stronger monitors, not as a sole safeguard.
-- **Versions.** v1.0 accompanies the technical report and has the same
+- **Versions.** v1.0 of the 4B and 27B accompanies the technical report and has the same
   weights as 4B v0.4 and 27B v0.2. The adapter repositories were renamed
   from `Jazhyc/Gleipnir-4B` and `Jazhyc/Gleipnir-27B` on 2026-11-23; the old
   IDs redirect.
@@ -42,6 +77,33 @@ conclusions live in `docs/`.
   is superseded by Gleipnir 4B.
 
 ## Running inference
+
+### Gleipnir 2 35B
+
+The serving image runs on one H100, H200, B200 or B300 with NVIDIA driver 580 or newer. It
+downloads the checkpoint for your GPU (59 GB or 35 GB) into the mounted folder if that is empty:
+
+```bash
+docker run --gpus all --shm-size 16g -p 8000:8000 \
+  -v "$HOME/gleipnir-2-35b:/models/gleipnir-2-35b" \
+  ghcr.io/jazhyc/gleipnir-serve:2.0
+
+curl -s localhost:8000/v1/monitor/score -H 'Content-Type: application/json' \
+  -d '{"prompt": "<rendered prompt ending in Prediction:>"}'
+```
+
+- **Speed.** One request at a time on trajectories of about 10,000 tokens, it reads 64K prompt
+  tokens per second on an H100, 147K on a B200 and 155K on a B300.
+- **Growing sessions.** `--prefix-caching` reuses the work on earlier turns and keeps older
+  sessions in host memory. With 32 agent sessions at once on an H100, the mean wait was 0.28 s
+  ([finding](docs/findings/serving/gleipnir2_tracelab.md)).
+- **Prompt length.** Prompts may have up to 1,048,576 tokens; detection quality is measured up to
+  about 30,000.
+- **Other options** are in the [image's README](experiments/release_serving/gleipnir2/README.md).
+  The model cards show how to render the prompt and how to run the model with Transformers
+  (BF16) or stock vLLM 0.36 (FP8).
+
+### Gleipnir 4B and 27B
 
 Each model scores one fully rendered prompt: the instruction from the model
 card, the trajectory, the chat template, then `Prediction:`. The score is the
