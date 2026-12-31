@@ -176,6 +176,11 @@ chose 32 for it and left out 64, 16 and 8.
 - **Follow-up at 32 (chosen after that result; it does not change the verdict).** The 25 ms
   is an estimate, so `protect` runs again on the three seeds with the current prompt
   handling, which also runs the default order's current code for the first time.
+  - **Result:** with equal prompt handling the new order is no slower at 32. Seed averages,
+    `protect` to `joint`: mean 0.318 to 0.217 s (-32%), median 0.112 to 0.110 s (-2%), P99
+    3.8 to 2.5 s, maximum 8.7 to 10.8 s. The 25 ms was too much: the handling lowers
+    `protect`'s median by 7 ms (0.118 to 0.112 s). Whether `joint` becomes the default is the
+    user's decision.
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 

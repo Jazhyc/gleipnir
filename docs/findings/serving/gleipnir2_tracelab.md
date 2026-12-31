@@ -89,16 +89,33 @@ Prompts are random words, so this measures speed only.
   the host tier alone 7.4M of 28.7M computed tokens were evicted ones, and those sessions
   waited minutes; with the SSD none were. The cost is the tail: 29 requests (0.8%) waited over a
   minute, against 10 before with the SSD, mostly sessions of over 200K new tokens.
-  64 sessions and fewer are not measured with this order.
+- **Over three seeds the joint order wins at 128 sessions and is no slower at 32**
+  (seed averages, requests summed; both orders with the prompt handling below, except
+  the old order's seed 0 at 128):
+
+  | Sessions | Order | Mean | P50 | P99 | Max | Requests |
+  |---:|---|---:|---:|---:|---:|---:|
+  | 128, SSD | `protect` | 3.83 s | 2.43 s | 22.1 s | **104 s** | 10,161 |
+  | 128, SSD | `joint` | **1.72 s** | **0.60 s** | 26.5 s | 254 s | **11,262** |
+  | 32 | `protect` | 0.318 s | 0.112 s | 3.8 s | **8.7 s** | 3,701 |
+  | 32 | `joint` | **0.217 s** | 0.110 s | **2.5 s** | 10.8 s | **3,955** |
+
+  Its frozen rule passed at 128 and missed at 32, on an estimated 25 ms for prompt handling
+  that older passes lacked (median +14%, limit 10%). The `protect` row at 32 was measured
+  afterwards to replace that estimate and shows no slowdown. `protect` stays the default until the user
+  decides; the joint order is `--order joint`
+  ([record](../../../experiments/serving/gleipnir2_h100/README.md#three-seeds-at-128-and-32-user-2026-12-31-frozen-before-its-runs)).
+  64, 16 and 8 sessions are not measured with it.
 - **Time grows evenly with context**, without a step at 262K. Handling the prompt on the
   CPU was the larger part at 1M; with `gleipnir.serving.long_prompts` 2,048 new tokens take
   78 ms on 100K cached tokens (92 before) and 201 ms on 1M (354 before), scores identical
   ([test](../../../experiments/serving/gleipnir2_h100/README.md#context-length-and-request-time-user-2026-12-31-frozen-before-its-run)).
-  The replays above ran without it.
+  The C++ parser brings them to 73 and 138 ms. At 128 sessions this does not show (seed 0:
+  2.31 s before, 2.32 s after). Only the three-seed table above includes it.
 - **vLLM's own file tier is slower.** It looks files up in the background (2.2 s mean
   wait at 128) and reads a session on one thread (1 GB/s; `ssd_tier` 7 GB/s). At 64
   sessions it gave 0.79 s, so differences of 0.1 s there are run-to-run noise.
-- **Limits.** One host; seeds 1 and 2 ran only 32 sessions; the 4B ran on vLLM
+- **Limits.** One host; seeds 1 and 2 ran only 32 and 128 sessions; the 4B ran on vLLM
   0.31 with another cache size, so its row compares deployments, not models.
 
 The first trial's token-count check found that the fast tokenizer split 201
