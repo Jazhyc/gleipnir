@@ -227,6 +227,8 @@ must match the hashes of the B300 stack check, and `check.py` its scores.
   quality cost; it selects nothing by itself.
 - **BF16 table**, same runs, only if ID fails or OOD shows a cost, to tell the table from the rest.
 - **Stop.** After these passes, or on a hash or score mismatch that cannot be explained.
+- **Result** ([finding](../../../docs/findings/serving/gleipnir2_b300_quality.md)): ID passes (0.9242);
+  OOD drops 0.0114 to 0.8881, a cost. With the BF16 table OOD is 0.8849, so the table is not the cause.
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 

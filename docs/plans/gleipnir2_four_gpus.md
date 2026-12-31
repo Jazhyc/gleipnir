@@ -1,6 +1,6 @@
 # Version 2 image on H100, H200, B200 and B300
 
-Status: in progress; `2.0-rc7` runs on the H100, H200 and B300; ID/OOD on the NVFP4 weights and the B200 are to do.
+Status: in progress; `2.0-rc7` runs on the H100, H200 and B300; the NVFP4 weights lose 0.011 on OOD, so what the B300 ships is open; the B200 is to do.
 Date: 2026-12-31.
 
 Goal (user, 2026-12-31): image 2.0 is released once it serves Gleipnir 2 35B on all
@@ -86,7 +86,7 @@ and scores are sound. Results: `results/gleipnir2_h200/`.
 
 [Finding](../findings/serving/gleipnir2_b300_image.md): checks 1 and 3 pass (191K tokens/s, 76 s to
 ready), a 4-bit n-gram table costs no speed, and one GPU keeps up with 256 agent sessions.
-`release.json` stays empty for `blackwell` until check 5 decides which table ships; both
+`release.json` stays empty for `blackwell` until its weights are chosen; both
 exports' hashes are in `results/gleipnir2_b300/`.
 
 ## Left to do on GPUs
@@ -95,8 +95,9 @@ Runpod Pods cannot build Docker images; they start from one in a registry. So:
 
 1. **Pods** start from `2.0-rc7-ssh-test`: the same layers, but it starts SSH, because
    Runpod cannot replace an image's entrypoint. Delete the tag after the last GPU.
-2. **B300:** check 5 on the 4-bit table, then the chosen export's hashes in `release.json`
-   (until then the image needs `--skip-verify` there).
+2. **B300:** check 5 found an OOD cost ([finding](../findings/serving/gleipnir2_b300_quality.md)).
+   Decide which weights ship, then put their hashes in `release.json` (until then the image
+   needs `--skip-verify` there).
 3. **B200:** checks 1 and 4 and its caches; also `GLEIPNIR_TRY_SM100=1`, which lets the
    two kernels tested only on SM103 run there.
 4. **H200:** done, except what its section lists as not run.

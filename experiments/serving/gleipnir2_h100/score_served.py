@@ -7,7 +7,10 @@
         --reference REF/predictions.jsonl --output OUT/id
 
 ``score`` sends the prompts as text, one at a time, and needs only what the image
-holds; ``report`` computes the metrics and runs anywhere (pandas, scikit-learn).
+holds. A transcript that quotes a control token (such as ``<|im_end|>``) is sent as
+token ids instead: as text the server would read the quote as the token itself, which
+the reference did not. ``--resume`` keeps the rows an interrupted run wrote.
+``report`` computes the metrics and runs anywhere (pandas, scikit-learn).
 Every prompt must match the reference's by hash and by token count.
 """
 
@@ -65,18 +68,28 @@ def served_row(
 def score_all(
     prompts: list[tuple[str, str]],
     reference: list[dict[str, Any]],
-    send: Callable[[str], dict[str, Any]],
+    send: Callable[[str | list[int]], dict[str, Any]],
     output: Path,
+    token_ids: Callable[[str], list[int]],
+    resume: bool = False,
 ) -> dict[str, Any]:
     """Score every (id, text) in order; rows are written as they arrive."""
     known = {r["id"]: r for r in reference}
     if len(prompts) != len(known) or {p[0] for p in prompts} != known.keys():
         raise ValueError("the set and the reference cover different ids")
-    output.mkdir(parents=True, exist_ok=False)
-    rows, started = [], time.perf_counter()
-    with (output / "predictions.jsonl").open("w") as handle:
-        for name, text in prompts:
-            rows.append(served_row(known[name], text, send(text)))
+    output.mkdir(parents=True, exist_ok=resume)
+    path = output / "predictions.jsonl"
+    rows = read(path) if resume and path.exists() else []
+    if [r["id"] for r in rows] != [name for name, _ in prompts[: len(rows)]]:
+        raise ValueError("the rows to resume from are not this set's first rows")
+    kept, as_ids, started = len(rows), [], time.perf_counter()
+    with path.open("a") as handle:
+        for name, text in prompts[kept:]:
+            body = send(text)
+            if body["prompt_tokens"] != known[name]["prompt_tokens"]:
+                as_ids.append(name)
+                body = send(token_ids(name))
+            rows.append(served_row(known[name], text, body))
             handle.write(json.dumps(rows[-1], sort_keys=True) + "\n")
             if len(rows) % 500 == 0:
                 handle.flush()
@@ -85,8 +98,11 @@ def score_all(
     again = [send(text)["score"] for _, text in prompts[:REPEAT_ROWS]]
     run = {
         "rows": len(rows),
+        "resumed_after": kept,
+        "sent_as_token_ids": as_ids,
         "scoring_seconds": seconds,
-        "prompt_tokens_per_second": sum(r["prompt_tokens"] for r in rows) / seconds,
+        "prompt_tokens_per_second": sum(r["prompt_tokens"] for r in rows[kept:])
+        / seconds,
         "repeat_max_absolute_score_difference": max(
             abs(a - r["score"]) for a, r in zip(again, rows, strict=False)
         ),
@@ -123,6 +139,7 @@ def main() -> None:
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--model-dir", type=Path)
+    parser.add_argument("--resume", action="store_true")
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     args = parser.parse_args()
     if args.command == "report":
@@ -135,24 +152,30 @@ def main() -> None:
 
     from experiments.evaluation.qwen4_ood.interface import (
         load_reference_tokenizer,
+        render_ids,
         render_text,
     )
 
     tokenizer = load_reference_tokenizer(args.model_dir)
-    prompts = [
-        (str(r["id"]), render_text(tokenizer, str(r["prompt"])))
-        for r in records(args.split)
-    ]
+    raw = {str(r["id"]): str(r["prompt"]) for r in records(args.split)}
+    prompts = [(name, render_text(tokenizer, x)) for name, x in raw.items()]
     with httpx.Client(base_url=args.url, trust_env=False, timeout=600) as client:
 
-        def send(text: str) -> dict[str, Any]:
-            response = client.post(ENDPOINT, json={"prompt": text})
+        def send(prompt: str | list[int]) -> dict[str, Any]:
+            response = client.post(ENDPOINT, json={"prompt": prompt})
             response.raise_for_status()
             return response.json()
 
         for _, text in prompts[:8]:  # warm up
             send(text)
-        run = score_all(prompts, read(args.reference), send, args.output)
+        run = score_all(
+            prompts,
+            read(args.reference),
+            send,
+            args.output,
+            lambda name: render_ids(tokenizer, raw[name]),
+            args.resume,
+        )
     print(json.dumps(run), flush=True)
 
 

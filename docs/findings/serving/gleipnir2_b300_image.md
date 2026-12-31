@@ -21,7 +21,7 @@ code, stable vLLM 0.36.0, NVFP4 weights of seed 2. Results: `results/gleipnir2_b
 - Repeats and restarts score identically; no decision changes at 0.5.
 - **The 4-bit table meets its rule** and frees 27 GiB. The adopted stack's table was BF16,
   not 8-bit. On a 1.04M-token prompt made of joined trajectories the two tables score
-  0.31 and 0.02, so shipping it needs ID and OOD first.
+  0.31 and 0.02, so it needed ID and OOD, where it [scores no worse](gleipnir2_b300_quality.md) than BF16.
 - Ready in 76 s (31 s of it recording 103 graph sizes; the H100 records 37 in 10 s), 378 s
   without the B300's compiled kernels. Those are saved, not yet in the image.
 
@@ -63,5 +63,5 @@ to one file; which survived depended on set order. December's export was right b
 chance: the fixed one reproduces 72 of its 73 weight files, and the last now also keeps the
 draft head's experts, which scoring never runs.
 
-Not measured: ID and OOD on this stack, other seeds. Analysis scripts:
+Not measured: other seeds. Analysis scripts:
 `results/gleipnir2_b300/analysis/`.

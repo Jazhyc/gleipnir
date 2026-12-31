@@ -27,7 +27,9 @@ curl -s localhost:8000/v1/monitor/score -H 'content-type: application/json' -d '
 ```
 
 The answer holds `score`, `margin`, the two `logprobs` and `prompt_tokens`.
-`prompt` is text or token ids. Options go after the image name:
+`prompt` is text or token ids. In text, a control token quoted inside a transcript
+(`<|im_end|>`) is read as a real one; send ids (`qwen4_tokenizer.render_ids`) for
+untrusted transcripts. Options go after the image name:
 `--prefix-caching` (by default requests with little uncached text go first and long
 prompts pause for them; `--order protect` does not pause them, `--order fcfs` is
 arrival order), `--kv-offload-gib N` with it
