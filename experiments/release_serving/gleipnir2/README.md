@@ -1,7 +1,7 @@
 # Version 2 image: Gleipnir 2 35B on one H100, H200, B200 or B300
 
 Status: release candidate, `ghcr.io/jazhyc/gleipnir-serve:2.0-rc7`. It holds the stacks
-of all four GPUs and was checked on an H100, an H200 and a [B300](../../../docs/findings/serving/gleipnir2_b300_image.md); the B200 is untested
+of all four GPUs and was checked on an H100, an H200, a [B300](../../../docs/findings/serving/gleipnir2_b300_image.md) and a [B200](../../../docs/findings/serving/gleipnir2_b200_image.md)
 ([plan and open checks](../../../docs/plans/gleipnir2_four_gpus.md)). Speed and
 quality on the [H100](../../../docs/findings/serving/gleipnir2_h100_serving.md) and
 of the [B300 stack](../../../docs/decisions/serving/gleipnir2_35b_serving_stack.md).

@@ -1,6 +1,6 @@
 # Version 2 image on H100, H200, B200 and B300
 
-Status: in progress; `2.0-rc7` runs on the H100, H200 and B300; NVFP4 experts with FP8 projections pass ID and OOD on the B300; the B200 is to do.
+Status: in progress; `2.0-rc7` runs on the H100, H200 and B300; NVFP4 experts with FP8 projections pass ID and OOD on the B300 and run on the B200.
 Date: 2026-12-31.
 
 Goal (user, 2026-12-31): image 2.0 is released once it serves Gleipnir 2 35B on all
@@ -97,10 +97,11 @@ Runpod Pods cannot build Docker images; they start from one in a registry. So:
    Runpod cannot replace an image's entrypoint. Delete the tag after the last GPU.
 2. **B300:** NVFP4 projections cost OOD quality; the H100's FP8 projections beside NVFP4
    experts do not ([finding](../findings/serving/gleipnir2_b300_quality.md)). Once the user agrees:
-   upload them, put their hashes (`results/gleipnir2_b300/projections/block.sha256`) in
+   upload them (kept in `results/gleipnir2_b300/weights/`), put their hashes (`results/gleipnir2_b300/projections/block.sha256`) in
    `release.json`, and repeat the 256-session replay if that figure is to be quoted.
-3. **B200:** checks 1 and 4 and its caches; also `GLEIPNIR_TRY_SM100=1`, which lets the
-   two kernels tested only on SM103 run there.
+3. **B200:** done ([finding](../findings/serving/gleipnir2_b200_image.md)): checks 1 and 4 pass. Its caches
+   are in `results/gleipnir2_b200/caches.tar`. The two sparse-attention kernels are now on
+   there by default, which `2.0-rc7` predates.
 4. **H200:** done, except what its section lists as not run.
 5. Add the new caches and hashes to the image as a last layer (`crane append`).
 

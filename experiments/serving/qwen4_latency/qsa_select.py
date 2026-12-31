@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from experiments.serving.qwen4_latency.native import call, sm103_kernels
+from experiments.serving.qwen4_latency.native import call, tested_gpu
 
 BLOCKS, TILE = 512, 64  # TILE: key rows per score tile
 # Longer block tables keep vLLM's path: the kernel scores every visible block
@@ -30,7 +30,7 @@ def refusal(q: Any, keys: Any, metadata: Any, visible: Any, out: Any) -> str | N
     fp8 = torch.float8_e4m3fn
     if metadata.num_decode_tokens:
         return "decode rows"
-    if why := sm103_kernels(q.device):
+    if why := tested_gpu(q.device):
         return why
     if q.dtype != fp8 or keys.dtype != fp8:
         return f"dtypes {q.dtype} {keys.dtype}"

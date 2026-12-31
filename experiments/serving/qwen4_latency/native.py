@@ -36,14 +36,13 @@ def library() -> ctypes.CDLL:
     return lib
 
 
-def sm103_kernels(device: Any) -> str | None:
-    """Why the kernels tested only on SM103 (B300) should not run, or None.
-    ``GLEIPNIR_TRY_SM100=1`` also lets them run on SM100 (B200), to test them."""
+def tested_gpu(device: Any) -> str | None:
+    """Why the sparse-attention kernels should not run on this GPU, or None: they
+    were tested on SM103 (B300) and SM100 (B200)."""
     import torch
 
     found = torch.cuda.get_device_capability(device)
-    tried = os.environ.get("GLEIPNIR_TRY_SM100") == "1"
-    return None if found == (10, 3) or tried and found == (10, 0) else "not SM103"
+    return None if found in ((10, 3), (10, 0)) else "not SM100 or SM103"
 
 
 def call(name: str, *args: Any) -> None:

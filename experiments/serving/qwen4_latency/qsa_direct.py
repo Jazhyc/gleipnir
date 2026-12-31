@@ -20,7 +20,7 @@ from functools import cache, lru_cache, wraps
 from pathlib import Path
 from typing import Any
 
-from experiments.serving.qwen4_latency.native import sm103_kernels
+from experiments.serving.qwen4_latency.native import tested_gpu
 
 PACKAGE = Path(__file__).parent / "csrc" / "qsa_prims"
 GROUP, HEADS, KV_HEADS, DIM, TOPK, RATIO = 16, 16, 2, 256, 512, 4
@@ -83,7 +83,7 @@ def refusal(
 
     if not is_prefill or group != GROUP:
         return f"group {group}, prefill {is_prefill}"
-    if why := sm103_kernels(q.device):
+    if why := tested_gpu(q.device):
         return why
     shape = (q.shape[0], HEADS, DIM)
     if any(tuple(t.shape) != shape for t in (q, gate, out)):

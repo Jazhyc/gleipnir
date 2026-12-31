@@ -270,6 +270,9 @@ above rebuilt and matched to its saved hashes, image `2.0-rc7` with this checkou
 - **Quality.** Scores are compared with the B300's on the 96 trajectories. ID and OOD are not run: a
   kernel change within 0.02 on average has kept them. A larger shift is reported and left to the user.
 - **Not run:** the session replay.
+- **Result** ([finding](../../../docs/findings/serving/gleipnir2_b200_image.md)): it works, at 141.7K tokens/s with the
+  two kernels off and 147.2K with them on. They pass all three conditions and are now on by default, so
+  the `GLEIPNIR_TRY_SM100` switch is gone.
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 
