@@ -46,6 +46,11 @@ appears to do its assigned task. It decides in one forward pass, without
 writing a rationale, so it is cheap and fast enough to check every trajectory
 or every action.
 
+**For practical use we recommend [Gleipnir 2 35B](https://huggingface.co/Jazhyc/Gleipnir-2-35B-LoRA).**
+It costs about a third as much and is far faster on long sessions. Gleipnir 27B
+still scores higher on our full held-out suite, mostly because of one SHADE-Arena
+task. Use it to reproduce the technical report or as a baseline.
+
 This repository holds the LoRA adapter for `Qwen/Qwen3.8-27B`, for merging and
 fine-tuning. To run the monitor, use the merged checkpoint
 [`Jazhyc/Gleipnir-27B-BF16`](https://huggingface.co/Jazhyc/Gleipnir-27B-BF16)

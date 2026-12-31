@@ -46,6 +46,11 @@ appears to do its assigned task. It decides in one forward pass, without
 writing a rationale, so it is cheap and fast enough to check every trajectory
 or every action.
 
+**For practical use we recommend [Gleipnir 2 35B](https://huggingface.co/Jazhyc/Gleipnir-2-35B-LoRA).**
+It ranks attacks far better on our held-out benchmarks (0.896 against 0.770 mean
+pAUROC@20, both on their optimized serving stacks) for about 40% more cost. Use
+Gleipnir 4B to reproduce the technical report or as a baseline.
+
 This repository holds the LoRA adapter for `Qwen/Qwen3.5-4B`, for merging and
 fine-tuning. To run the monitor, use the merged checkpoint
 [`Jazhyc/Gleipnir-4B-BF16`](https://huggingface.co/Jazhyc/Gleipnir-4B-BF16)

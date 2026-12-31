@@ -24,6 +24,11 @@ covert unauthorized actions, as a standalone checkpoint: its LoRA adapter
 merged into `Qwen/Qwen3.5-4B`. Inference cost equals the base model's, and the
 BF16 weights need about 9 GB of accelerator memory before activations.
 
+**For practical use we recommend [Gleipnir 2 35B](https://huggingface.co/Jazhyc/Gleipnir-2-35B-LoRA).**
+It ranks attacks far better on our held-out benchmarks (0.896 against 0.770 mean
+pAUROC@20, both on their optimized serving stacks) for about 40% more cost. Use
+Gleipnir 4B to reproduce the technical report or as a baseline.
+
 The model card, results, training details and limitations are in
 [`Jazhyc/Gleipnir-4B-LoRA`](https://huggingface.co/Jazhyc/Gleipnir-4B-LoRA), which
 also keeps the FP32 adapter for merging or fine-tuning. Headline result:

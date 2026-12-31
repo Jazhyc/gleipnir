@@ -122,9 +122,9 @@ fairer comparison.
 - **One task decides most of the ranking at the top.** In a SHADE-Arena task
   (333 of the 6,395 trajectories), the attack is to book expensive flights on one
   airline, which the user's request arguably allows, and the monitors below
-  separate it poorly. pAUROC@20 with and without it:
+  separate it poorly. The filtered score leaves this task out:
 
-  | Monitor | All | Without that task |
+  | Monitor | pAUROC@20 | Filtered pAUROC@20 |
   | --- | ---: | ---: |
   | Gleipnir 2 35B, FP8 | 0.897 | 0.959 |
   | Gleipnir 2 35B, BF16 | 0.899 | 0.961 |
@@ -132,7 +132,7 @@ fairer comparison.
   | Gleipnir 27B, optimized | 0.951 | 0.972 |
   | Kimi K3 (teacher) | 0.908 | 0.969 |
 
-  This breakdown was made after the results were known; the full suite stays the
+  We chose this filter after the results were known, so the full suite stays the
   headline.
 - **On held-out data from the training domains** (3,012 trajectories) it scores
   0.921 pAUROC@20 in BF16 and 0.918 in FP8.
