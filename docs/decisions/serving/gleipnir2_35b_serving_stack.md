@@ -29,7 +29,7 @@ The two speed columns come from different B300 Pods. Prices use the
 - **One request at a time** is the measured mode. With eight at a time, scores
   vary between identical runs (up to 0.28).
 - **OOD (2026-12-31):** the stack loses 0.011 to 0.015 of Mean-OOD pAUROC@20
-  ([finding](../../findings/serving/gleipnir2_b300_quality.md)); whether to keep it is open.
+  ([finding](../../findings/serving/gleipnir2_b300_quality.md)); FP8 projections avoid that at 9% less speed. Replacing the NVFP4 ones awaits the user.
 - **Scope:** one B300, the pinned vLLM nightly and this checkpoint. Not run on a
   B200, and not on OOD; the minimal release in the [current state](../../current.md)
   still needs that run.

@@ -44,8 +44,8 @@ inventory: check the provider before assuming a machine or volume exists.
     average) without changing AUROC, so fit thresholds on the deployed stack
     (user decision).
 - **A minimal release would need:**
-  1. a decision on the B300's NVFP4 stack: it keeps ID (0.924) but loses 0.011 on OOD
-     (0.888), likely to its NVFP4 projections
+  1. a yes to the B300's weights: NVFP4 experts with the H100's FP8 projections pass (ID 0.920,
+     OOD 0.896) at 9% less speed; NVFP4 projections lose 0.011 on OOD
      ([finding](findings/serving/gleipnir2_b300_quality.md));
   2. that export on Hugging Face (the adapter, BF16 and FP8 are there);
   3. a serving recipe: stable vLLM 0.36.0 has Qwen 4 support, and the H100

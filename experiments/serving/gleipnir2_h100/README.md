@@ -252,6 +252,8 @@ image's stack:
   that passes both ends the runs and is proposed for the B200 and B300.
 - **Reading.** OOD was used once to find this cost and is used again here to choose among three
   arms, so the chosen arm's OOD is slightly optimistic. No other arm is added after seeing it.
+- **Result** ([finding](../../../docs/findings/serving/gleipnir2_b300_quality.md)): `fp4` 170.6K, `block` 155.3K,
+  `static` 153.4K, `bf16` 142.2K tokens/s. `block` was scored first and passes (ID 0.9202, OOD 0.8963).
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 

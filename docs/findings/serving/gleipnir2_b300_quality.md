@@ -1,4 +1,4 @@
-# The B300's 4-bit stack keeps ID quality but loses OOD quality
+# On the B300, 4-bit projections cost OOD quality and FP8 ones do not
 
 Status: completed.
 Date: 2026-12-31.
@@ -34,6 +34,35 @@ says; sent as token ids they stay text, which is what every evaluation measures.
 pass stopped at such a row and was resumed with ids for these prompts. The tokens of all other
 rows are identical either way.
 
-The 96 trajectories scored exactly as in the
+## FP8 projections instead (same day)
+
+Four versions of seed 2 with NVFP4 experts and the 4-bit table on one B300, under a
+[rule frozen beforehand](../../../experiments/serving/gleipnir2_h100/README.md#projections-that-keep-ood-quality-on-the-b300-user-2026-12-31-frozen-before-its-runs).
+Results: `results/gleipnir2_b300/projections/`.
+
+| Projections | Tokens/s, 96 trajectories | Median | ID | OOD |
+|---|---:|---:|---:|---:|
+| NVFP4 (as above) | 170.6K | 61 ms | 0.9242 | 0.8881 |
+| **FP8 blocks, the H100's tensors** | **155.3K** | 66 ms | **0.9202** | **0.8963** |
+| FP8, fixed activation scales | 153.4K | 67 ms | not scored | not scored |
+| BF16 | 142.2K | 72 ms | not scored | not scored |
+
+- **The H100's FP8 projections pass both** and were scored first, as the fastest candidate. OOD drops
+  0.0031 (95%: 0.0005 to 0.0054), and is 0.008 (0.004 to 0.012) above NVFP4 projections.
+  This isolates the cause: only the projections differ.
+- **They cost 9% of the speed.** This host was the slower one: on the first one's 191K, the same ratio would
+  give about 174K tokens/s, or $0.015 per million at $9.29/h (an estimate). The GPU cache
+  is unchanged at 34.3M tokens.
+- **256 agent sessions become tight.** They need about 31 s more work in 600 s, by the
+  [cost per request](gleipnir2_b300_image.md) measured there 588 s in all. Not rerun.
+- At 0.5, OOD recall is 0.85 (BF16 merge 0.87) and FPR 0.031 (0.042); scores move 0.035 on average.
+- OOD chose among these versions, so 0.8963 is slightly optimistic; the first candidate passed,
+  so nothing was picked by its OOD score.
+- December's microbenchmark saw no gain from FP8 with per-request scales. It used
+  other kernels (CUTLASS, per-channel weights); the server picks DeepGEMM for blocks.
+
+## Host
+
+The 96 trajectories of the first run scored exactly as in the
 [stack check](gleipnir2_b300_image.md), at 174K tokens/s against 191K: this
 host had another CPU (Xeon 6767P) and a load of about 40 from other tenants.
