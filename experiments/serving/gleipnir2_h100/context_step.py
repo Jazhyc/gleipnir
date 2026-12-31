@@ -93,7 +93,10 @@ def main() -> None:
         server.wait_ready()
         measured = []
         with httpx.Client(
-            base_url=f"http://127.0.0.1:{replay.PORT}", timeout=600, trust_env=False
+            base_url=f"http://127.0.0.1:{replay.PORT}",
+            headers={"Content-Type": "application/json"},
+            timeout=600,
+            trust_env=False,
         ) as http:
 
             def send(ids: list[int]) -> tuple[float, float]:

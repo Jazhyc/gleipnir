@@ -65,6 +65,7 @@ ENVIRONMENT = {
     "GLEIPNIR_CANONICAL_SETTLE": "split",
     "GLEIPNIR_HC": "fp8up",
     "GLEIPNIR_SCHEDULER_POLICY": "protect",  # read only by SCHEDULER_ARGS' class
+    "GLEIPNIR_SCHEDULER_STRETCH": "2",
     # Copying the loaded server process saves a second import of vLLM (8 s); vLLM
     # starts a fresh one by itself where that is unsafe.
     "VLLM_WORKER_MULTIPROC_METHOD": "fork",

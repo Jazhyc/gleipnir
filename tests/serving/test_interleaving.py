@@ -185,3 +185,28 @@ def test_random_traffic_finishes_one_request_at_a_time(make):
         assert sorted(done) == sorted(s.requests)
         assert not (s.running or s.waiting or s.kv_holding_waiting)
         assert s.gleipnir_receipt["plain_steps"] == 0
+
+
+def test_stretch_lets_a_long_prompt_run_once_it_waited_enough(make):
+    from gleipnir.serving.prefill_scheduler import by_stretch
+
+    long = SimpleNamespace(name="long", num_tokens=300_000, arrival_time=0.0)
+    short = SimpleNamespace(name="short", num_tokens=3_000, arrival_time=0.0)
+
+    def first(now, stretch):
+        short.arrival_time = now - 0.1  # always a fresh short request
+        return by_stretch([long, short], lambda r: 0, now, stretch)[0].name
+
+    assert [first(now, 1) for now in (1, 60)] == ["short", "long"]
+    assert [first(now, 2) for now in (60, 2_000)] == ["short", "long"]
+
+
+def test_random_traffic_finishes_in_stretch_order_too(make):
+    rng, s = random.Random(1), make()
+    s.gleipnir_stretch = 2.0
+    done = []
+    for i in range(400):
+        if i < 40:
+            add(s, str(i), rng.choice([5, 90, 700]))
+        done += step(s)[1]
+    assert sorted(done) == sorted(s.requests)

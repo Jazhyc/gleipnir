@@ -177,7 +177,7 @@ def block(block_id):
     return SimpleNamespace(block_id=block_id, is_null=False, ref_cnt=0)
 
 
-def view(scheduler, queue, hits):
+def view(scheduler, queue, hits, kind="CacheView"):
     """A one-group CacheView without a host tier; `hits` maps a request to blocks."""
     blocks = {b.block_id: b for b in queue.items}
 
@@ -200,7 +200,7 @@ def view(scheduler, queue, hits):
         SimpleNamespace(request_id=rid, num_tokens=tokens, num_computed_tokens=0)
         for rid, tokens in (("w", 30), ("r", 40))
     ]
-    return scheduler.CacheView(host, waiting), waiting
+    return getattr(scheduler, kind)(host, waiting), waiting
 
 
 def test_cache_view_prices_the_waiting_blocks_an_admission_evicts(scheduler):
@@ -214,9 +214,10 @@ def test_cache_view_prices_the_waiting_blocks_an_admission_evicts(scheduler):
     assert found.displacement(w) == (0.0, 0.0)
 
 
-def test_protect_moves_waiting_blocks_behind_the_rest(scheduler):
+@pytest.mark.parametrize("kind", ["CacheView", "WaitingView"])
+def test_protect_moves_waiting_blocks_behind_the_rest(scheduler, kind):
     queue = Queue([block(i) for i in range(6)])
-    found, (w, r) = view(scheduler, queue, {"w": [1, 2]})
+    found, (w, r) = view(scheduler, queue, {"w": [1, 2]}, kind)
     assert found.protect(r) == (2, 0)
     assert [b.block_id for b in queue.items] == [0, 3, 4, 5, 1, 2]
 
@@ -292,3 +293,48 @@ def test_scheduled_requests_refresh_their_files(scheduler, tmp_path):
     tier._toucher = SimpleNamespace(submit=lambda call, ends: call(ends))
     tier.refresh_files(SimpleNamespace(block_hashes=list("abcde")))
     assert done == [["b", "d"]]  # each full chunk's last hash
+
+
+def test_waiting_view_protects_host_chunks_as_the_full_view_does(scheduler):
+    """Same chunks moved, from vLLM 0.36's sorted index instead of a full sort."""
+
+    def moved(kind):
+        touched = []
+        order = ["old", "w0", "x", "w1", "y"]
+        tier = object.__new__(scheduler.HostTier)
+        tier.scheduler = SimpleNamespace(_req_status={})
+        tier.files, tier._on_disk, tier._found = [], {}, (True,)
+        tier.group_idx, tier._make = 0, lambda digest, group: digest
+        tier.tokens_per_chunk, tier.hashes_per_chunk, tier.groups = 10, 1, 1
+        tier.manager = SimpleNamespace(
+            lookup=lambda key, context: key in order,
+            touch=lambda keys, context: touched.extend(keys),
+            _get_num_free_chunks=lambda: 1,
+            _policy=SimpleNamespace(
+                _ranks={k: i for i, k in enumerate(order)},
+                _evictable=dict.fromkeys(order, False),
+                _iter_evictable=lambda: iter(enumerate(order)),
+            ),
+        )
+        queue = Queue([block(i) for i in range(6)])
+        kvm = SimpleNamespace(
+            get_computed_blocks=lambda r: (SimpleNamespace(blocks=([],)), 0, 0),
+            num_kv_cache_groups=1,
+            block_pool=SimpleNamespace(free_block_queue=queue),
+        )
+        owner = SimpleNamespace(
+            kv_cache_manager=kvm, gleipnir_host=tier, gleipnir_host_cost=0.05,
+            block_size=10,
+        )  # fmt: skip
+        w, r = (
+            SimpleNamespace(
+                request_id=name, num_tokens=30, num_computed_tokens=0, block_hashes=h
+            )
+            for name, h in (("w", ["w0", "w1"]), ("r", ["r0", "r1", "r2"]))
+        )
+        found = getattr(scheduler, kind)(owner, [w, r])
+        assert found.stats["w"] == {"gpu": 0, "host": 20}
+        return found.protect(r), touched
+
+    # "r" stores 3 chunks and 1 is free: evicting 2 would reach past "w0".
+    assert moved("WaitingView") == moved("CacheView") == ((0, 1), ["w0"])

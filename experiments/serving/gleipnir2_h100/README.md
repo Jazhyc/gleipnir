@@ -118,6 +118,21 @@ loaded and waiting requests together before every step.
   sessions, seed 0, same settings, against the earlier `protect` runs (32 with the host tier; 8
   and 16 without, where it was never read). Neither mean nor median latency may rise by
   more than 10% at any of them.
+- **Result at 128.** Rule not met: median 0.50 s against 2.67, but mean 4.56 against 5.42
+  (-16%) and P99 131 against 65; 3,574 requests against 3,430. 7.4M of the 28.7M tokens
+  computed had been cached and evicted from the host tier, and the bookkeeping took
+  7 ms per step. The user stopped the 64 pass and the low-load passes for a second version.
+
+### Second version (user, 2026-12-31; frozen before its run)
+
+- **Bookkeeping.** `WaitingView` reads each request's hits once per step and walks the
+  eviction orders only as far as needed. Expected: under 2 ms per step.
+- **Order.** `GLEIPNIR_SCHEDULER_STRETCH=2`: longest wait for its size first. Exponent chosen
+  in a simulation whose cache was shrunk to the losses seen (mean 4.3 s and P99 144 s for
+  the previous order; 4.3 s and 119 s for this one; without losses 1.9 s and 40 s).
+- **Arm and rule.** 128 sessions, seed 0, 600 s, 150 GiB host tier, no SSD, against the
+  same baseline and with the same 128-session rule. The simulation expects the mean to miss it
+  again, since order cannot recover evicted sessions.
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 

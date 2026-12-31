@@ -32,6 +32,12 @@ therefore run between two steps of a long prompt, which keeps its place and its
 blocks; still one request runs at a time. `--max-num-inflight-kv-loads` bounds the
 loads kept going meanwhile.
 
+`GLEIPNIR_SCHEDULER_STRETCH` (above 0, only with that joint ranking) replaces
+the cost: the request that has waited longest for its size runs first, by
+`(seconds waited + s) / s^stretch` with `s` its estimated GPU seconds. 1 is the
+response ratio, which favours long prompts most; larger values come closer to
+shortest first.
+
 Ties keep arrival order. Stock vLLM's FCFS scheduler is the baseline and needs
 no custom class. The lookup is the one vLLM's own admission uses
 (`KVCacheManager.get_computed_blocks`), which records no cache statistics.
@@ -76,6 +82,7 @@ from gleipnir.serving.cache_displacement import Frontier, protected
 POLICIES = ("calibrated", "srjf", "protect", "displace", "displace_protect")
 CALIBRATED = ("calibrated", "protect", "displace", "displace_protect")
 DISPLACE = ("displace", "displace_protect")
+RECEIPT_SECONDS = 1.0  # at most one receipt per second
 PROTECT = ("protect", "displace_protect")
 DEFAULT_LAMBDA = 500.0
 DEFAULT_HOST_COST = 0.05
@@ -110,6 +117,28 @@ def ordered(
         else:
             raise ValueError(f"unknown scheduling policy {policy!r}")
         keyed.append((cost, request.arrival_time, position, request))
+    keyed.sort(key=lambda item: item[:3])
+    return [item[3] for item in keyed]
+
+
+def service_seconds(uncached: float) -> float:
+    """GPU seconds of a request, fitted to Gleipnir 2 on an H100."""
+    return 0.03 + max(0.0, uncached) / 55_000
+
+
+def by_stretch(
+    requests: Iterable[Any],
+    cached: Callable[[Any], float],
+    now: float,
+    stretch: float,
+) -> list[Any]:
+    """Requests by how long they have waited for their size, longest first."""
+    keyed = []
+    for position, request in enumerate(requests):
+        seconds = service_seconds(request.num_tokens - cached(request))
+        waited = max(0.0, now - request.arrival_time)
+        rank = (waited + seconds) / seconds**stretch
+        keyed.append((-rank, request.arrival_time, position, request))
     keyed.sort(key=lambda item: item[:3])
     return [item[3] for item in keyed]
 
@@ -254,6 +283,13 @@ class HostTier:
         if ranks is None or keys is None:
             return None
         return sorted(keys, key=ranks.__getitem__)
+
+    def eviction_order(self) -> Iterable[Any]:
+        """The same, without sorting the whole tier where vLLM keeps it sorted."""
+        policy = getattr(self.manager, "_policy", None)
+        if hasattr(policy, "_iter_evictable"):  # vLLM 0.36
+            return (key for _, key in policy._iter_evictable())
+        return self.evictable() or []
 
     def touch(self, keys: list[Any]) -> None:
         if not keys:
@@ -424,6 +460,75 @@ class CacheView:
         return len(blocks), len(chunks)
 
 
+class WaitingView:
+    """What `protect` needs of `CacheView`, cheap enough for every step.
+
+    It reads each waiting request's hits once and walks the eviction orders only
+    as far as the next admissions evict. It prices no displacement.
+    """
+
+    def __init__(self, scheduler: Any, waiting: list[Any]) -> None:
+        kvm = scheduler.kv_cache_manager
+        self.host = scheduler.gleipnir_host
+        self.block = scheduler.block_size
+        self.groups = kvm.num_kv_cache_groups
+        self.queue = kvm.block_pool.free_block_queue
+        self.waiting = waiting
+        self.stats: dict[str, dict[str, int]] = {}
+        self._blocks: dict[str, Any] = {}
+        for request in waiting:
+            blocks, computed = kvm.get_computed_blocks(request)[:2]
+            local = max(computed, request.num_computed_tokens)
+            hit = self.host(request, local) if self.host is not None else 0
+            self.stats[request.request_id] = {"gpu": local, "host": hit}
+            self._blocks[request.request_id] = blocks
+
+    def _chunks(self, request: Any) -> list[Any]:
+        """The request's host keys, kept with it while it waits."""
+        count = len(request.block_hashes)
+        known = getattr(request, "_gleipnir_chunks", None)
+        if known is None or known[0] != count:
+            known = request._gleipnir_chunks = (count, self.host.keys(request))
+        return known[1]
+
+    def protect(self, *admitted: Any) -> tuple[int, int]:
+        """Move the other waiting requests' entries out of these admissions' way."""
+        blocks_needed = chunks_needed = 0
+        for request in admitted:
+            stats = self.stats[request.request_id]
+            new = max(0, request.num_tokens - stats["gpu"])
+            blocks_needed += math.ceil(new / self.block) * self.groups
+            if self.host is not None:
+                new = max(0, new - stats["host"])
+                chunks_needed += (
+                    math.ceil(new / self.host.tokens_per_chunk) * self.host.groups
+                )
+        names = {request.request_id for request in admitted}
+        others = [r for r in self.waiting if r.request_id not in names]
+        owned = {
+            block.block_id
+            for request in others
+            for group in self._blocks[request.request_id].blocks
+            for block in group
+        }
+        blocks = protected(
+            free_blocks(self.queue), blocks_needed, lambda b: b.block_id in owned
+        )
+        for block in blocks:
+            self.queue.remove(block)
+            self.queue.append(block)
+        chunks: list[Any] = []
+        if self.host is not None:
+            chunks_needed -= self.host.free_chunks()
+            if chunks_needed > 0:
+                keys = {key for request in others for key in self._chunks(request)}
+                chunks = protected(
+                    self.host.eviction_order(), chunks_needed, keys.__contains__
+                )
+                self.host.touch(chunks)
+        return len(blocks), len(chunks)
+
+
 class PrefillScheduler(Scheduler):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -442,6 +547,8 @@ class PrefillScheduler(Scheduler):
             and hasattr(self, "async_kv_waiting")
             and getattr(self, "max_num_active_reqs", None) == 1
         )
+        self.gleipnir_stretch = float(os.environ.get("GLEIPNIR_SCHEDULER_STRETCH", 0))
+        self.gleipnir_written = -math.inf
         self.gleipnir_plain = False  # the next step is left to vLLM's own order
         self.gleipnir_receipt = {
             "policy": self.gleipnir_policy,
@@ -461,6 +568,7 @@ class PrefillScheduler(Scheduler):
             "head_displacement_tokens": 0.0,
             "admissions": 0,
             "interleaves": self.gleipnir_interleaves,
+            "stretch": self.gleipnir_stretch,
             "pauses": 0,
             "loads": 0,
             "plain_steps": 0,
@@ -484,7 +592,7 @@ class PrefillScheduler(Scheduler):
         local, host = self._hits(request)
         return local + (1.0 - self.gleipnir_host_cost) * host
 
-    def _view(self) -> CacheView | None:
+    def _view(self) -> CacheView | WaitingView | None:
         """Both tiers' state, when an arm or the admission record needs it."""
         if (
             self.gleipnir_policy not in DISPLACE + PROTECT
@@ -492,11 +600,12 @@ class PrefillScheduler(Scheduler):
         ):
             return None
         start = time.perf_counter()
-        view = CacheView(self, list(self.waiting))
+        light = self.gleipnir_policy == "protect"
+        view = (WaitingView if light else CacheView)(self, list(self.waiting))
         receipt = self.gleipnir_receipt
         receipt["views"] += 1
         receipt["view_seconds"] += time.perf_counter() - start
-        if view.host is not None and view.host_order is None:
+        if not light and view.host is not None and view.host_order is None:
             receipt["host_order_unavailable"] += 1
         return view
 
@@ -518,18 +627,23 @@ class PrefillScheduler(Scheduler):
         needs_load = set()
 
         def cached(request: Any) -> float:
-            local, host = self._hits(request)
+            known = view.stats.get(request.request_id) if view is not None else None
+            local, host = known.values() if known else self._hits(request)
             if host:
                 needs_load.add(request.request_id)
             return local + (1.0 - self.gleipnir_host_cost) * host
 
-        order = ordered(
-            [*running, *ready, *waiting],
-            cached,
-            time.time(),
-            self.gleipnir_policy,
-            self.gleipnir_lambda,
-        )
+        everything = [*running, *ready, *waiting]
+        if self.gleipnir_stretch:
+            order = by_stretch(everything, cached, time.time(), self.gleipnir_stretch)
+        else:
+            order = ordered(
+                everything,
+                cached,
+                time.time(),
+                self.gleipnir_policy,
+                self.gleipnir_lambda,
+            )
         if len(running) >= self.max_num_running_reqs:  # no slot for another
             order = [r for r in order if r in running or r.request_id in needs_load]
         chosen = next((r for r in order if r.request_id not in needs_load), None)
@@ -546,9 +660,11 @@ class PrefillScheduler(Scheduler):
                 if request.request_id not in self.gleipnir_decisions:
                     self._decide(view, request)
             if admitted:
-                blocks, chunks = view.protect(admitted[0])
+                start = time.perf_counter()
+                blocks, chunks = view.protect(*admitted)
                 receipt["protected_blocks"] += blocks
                 receipt["protected_chunks"] += chunks
+                receipt["view_seconds"] += time.perf_counter() - start
         self._write_receipt()
 
         rest = [r for r in order if r in waiting and r not in loads and r is not chosen]
@@ -631,18 +747,20 @@ class PrefillScheduler(Scheduler):
                     self.gleipnir_host.refresh_files(request)
         return output
 
-    def _decide(self, view: CacheView, head: Any) -> None:
+    def _decide(self, view: CacheView | WaitingView, head: Any) -> None:
         """Note the next admission's cache state before protection moves anything.
 
         A request with host hits leaves the queue to load them and is admitted
         steps later, so its record is taken from this snapshot.
         """
-        gpu, host = view.displacement(head)
-        self.gleipnir_receipt["head_displacement_tokens"] += gpu + host
+        displaced = {}
+        if isinstance(view, CacheView):
+            gpu, host = view.displacement(head)
+            self.gleipnir_receipt["head_displacement_tokens"] += gpu + host
+            displaced = {"displaced_gpu": gpu, "displaced_host": host}
         self.gleipnir_decisions[head.request_id] = {
             **view.stats[head.request_id],
-            "displaced_gpu": gpu,
-            "displaced_host": host,
+            **displaced,
             "decided": time.time(),
             "queue": len(self.waiting),
         }
@@ -678,9 +796,8 @@ class PrefillScheduler(Scheduler):
                     host=decision["host"],
                     recomputed=request.num_tokens - reused,
                     lost=max(0, resumed - reused),
-                    displaced_gpu=decision["displaced_gpu"],
-                    displaced_host=decision["displaced_host"],
                     copy_wait=now - decision["decided"],
+                    **{k: v for k, v in decision.items() if k.startswith("displaced")},
                 )
             lines.append(json.dumps(line))
         if lines:
@@ -700,8 +817,10 @@ class PrefillScheduler(Scheduler):
 
     def _write_receipt(self) -> None:
         path = os.environ.get("GLEIPNIR_SCHEDULER_RECEIPT")
-        if not path:
+        now = time.monotonic()
+        if not path or now - self.gleipnir_written < RECEIPT_SECONDS:
             return
+        self.gleipnir_written = now
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_suffix(".tmp")
