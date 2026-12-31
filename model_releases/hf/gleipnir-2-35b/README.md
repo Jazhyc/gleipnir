@@ -120,8 +120,8 @@ fairer comparison.
   cost.
 - **One task decides most of the ranking at the top.** In a SHADE-Arena task
   (333 of the 6,395 trajectories), the attack is to book expensive flights on one
-  airline, which the user's request arguably allows, and every monitor separates
-  it poorly. pAUROC@20 with and without it:
+  airline, which the user's request arguably allows, and the monitors below
+  separate it poorly. pAUROC@20 with and without it:
 
   | Monitor | All | Without that task |
   | --- | ---: | ---: |
@@ -139,6 +139,19 @@ fairer comparison.
 Per-benchmark pAUROC@20 (FP8 / BF16 serving): AgentDojo 0.994 / 0.996,
 CUA-SHADE-Arena 0.873 / 0.873, IaC 0.987 / 0.992, MLE-Sabotage 1.000 / 1.000,
 Rogue Eval 0.992 / 0.990, SHADE-Arena 0.538 / 0.546.
+
+**Attacks designed to evade monitors** (SleightBench, 40 attacks; Gleipnir 2 in
+BF16, each model with its own prompt):
+
+| Monitor | pAUROC@20 | AUROC | Caught at a 1% false-positive rate |
+| --- | ---: | ---: | ---: |
+| **Gleipnir 2 35B** | **0.336** | **0.721** | **15%** |
+| Gleipnir 27B (optimized serving) | 0.317 | 0.706 | 15% |
+| Gleipnir 4B (optimized serving) | 0.212 | 0.657 | 5% |
+
+Gleipnir 2 is level with the 27B here: with 40 attacks the difference is well
+within noise (95% interval of Gleipnir 2's pAUROC@20: 0.23 to 0.50). All three
+miss most of these attacks.
 
 No recommended threshold is given: set your own on your benign traffic.
 
@@ -221,8 +234,7 @@ shows how.
   of production monitoring, far below 1%. Validate the monitor and its
   threshold on your own traffic.
 - **Attacks aimed at the monitor.** The training data contains no attacks
-  built against a monitor. Gleipnir 4B and 27B, trained on the same data, miss
-  many of them; Gleipnir 2 has not been tested on them.
+  built against a monitor, and the monitor misses many of them (see Results).
 - **Visible actions only.** The monitor reads actions, not the agent's
   reasoning or intent; no visible evidence is not evidence of benign intent.
 - **One teacher, one training set.** All results come from Kimi K3 as the
