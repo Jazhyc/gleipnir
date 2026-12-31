@@ -403,7 +403,10 @@ def client() -> httpx.AsyncClient:
         base_url=f"http://127.0.0.1:{PORT}",
         trust_env=False,
         timeout=TIMEOUT_SECONDS,
-        limits=httpx.Limits(max_connections=None, max_keepalive_connections=None),
+        # vLLM closes connections idle for 5 s; reusing one just then fails.
+        limits=httpx.Limits(
+            max_connections=None, max_keepalive_connections=None, keepalive_expiry=2
+        ),
     )
 
 

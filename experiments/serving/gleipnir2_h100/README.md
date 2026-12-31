@@ -93,6 +93,12 @@ and new tokens at 14-32K and 23-49K a second against the GPU's 63K.
 - **Rule.** The SSD tier becomes an option of the image if at 128 sessions it
   lowers mean latency by at least 25% and completes more requests, without
   raising mean latency at 64 by more than 10%.
+- **Changed after the first SSD runs, before the second.** With vLLM's own file tier,
+  64 sessions finished; the 128 pass stopped after 485 s on a client fault (an idle
+  connection reused as the server closed it, now avoided). Its log showed two delays: a
+  2.2 s mean wait for background lookups and one-thread reads at 1 GB/s. The arm is
+  rerun with `gleipnir.serving.ssd_tier`, which looks up directly and reads on many
+  threads; the rule stays the same and applies to that arm.
 
 ```bash
 python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs --image gleipnir-serve:2.0-rc4

@@ -167,8 +167,9 @@ def check_shm(offload_gib: int, free_bytes: int) -> None:
 
 
 def disk_tier(args: argparse.Namespace) -> dict:
-    """vLLM's file tier: the host tier's blocks are also written to a folder."""
-    tier = {"type": "fs", "root_dir": str(args.kv_offload_dir)}
+    """A file tier: the host tier's blocks are also written to a folder."""
+    tier = {"type": "SsdTier", "module_path": "gleipnir.serving.ssd_tier"}
+    tier |= {"root_dir": str(args.kv_offload_dir)}
     tier |= {"n_read_threads": DISK_THREADS, "n_write_threads": DISK_THREADS}
     return {
         "kv_connector": "OffloadingConnector",

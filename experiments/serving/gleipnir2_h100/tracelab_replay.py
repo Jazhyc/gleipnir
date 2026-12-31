@@ -36,6 +36,7 @@ POLICIES = ("fcfs", "protect")
 
 SOURCES = (
     "src/gleipnir/serving/prefill_scheduler.py",
+    "src/gleipnir/serving/ssd_tier.py",
     "experiments/release_serving/gleipnir2/serve.py",
 )
 
