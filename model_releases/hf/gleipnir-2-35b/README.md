@@ -107,15 +107,11 @@ technical report used $7.99), the rest at API prices.
 | **Gleipnir 2 35B (NVFP4 serving)** | **0.145** | **0.896** | **0.954** |
 | **Gleipnir 2 35B (FP8 serving)** | — | **0.897** | **0.953** |
 | **Gleipnir 2 35B (BF16 serving)** | — | **0.899** | **0.952** |
-| Gleipnir 27B (BF16 serving) | 0.466* | 0.935 | 0.979 |
-| Gleipnir 4B | 0.106 | 0.770 | 0.914 |
+| Gleipnir 27B (optimized serving) | 0.466 | 0.951 | 0.984 |
+| Gleipnir 4B (optimized serving) | 0.106 | 0.770 | 0.914 |
 | pplx-decider v1.3 | 0.176 | 0.894 | 0.951 |
 | Kimi K3 (teacher) | 25.118 | 0.908 | 0.962 |
 | Claude Opus 4.6, reasoning (Sinha et al.) | 94.794 | 0.942 | 0.979 |
-
-\* Cost on its optimized serving stack, which scores 0.951. That stack's gain over
-BF16 comes from the one SHADE-Arena task described below, so the BF16 score is the
-fairer comparison.
 
 - **Training** raises the unadapted Qwen4-35B-A3B from 0.856 to 0.899.
 - **Against its teacher**, Kimi K3, it is 0.012 behind in NVFP4, at about 1/170
