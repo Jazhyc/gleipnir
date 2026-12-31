@@ -63,7 +63,7 @@ Prompts are random words, so this measures speed only.
   what a cache can: nothing is recomputed, the queue no longer takes 139 s to
   clear, and P99 falls 65%. But the GPU stays busy throughout, and sessions that
   would have waited minutes now compete with the rest, so the median rises.
-  Better caching has nothing left to save there.
+  Better caching alone has nothing left to save there; with the order below it does.
 - **Where the time goes** (server clock, 128 sessions with the SSD tier): a request
   takes about 25 ms plus 20 ms per 1,000 new tokens and 20 ms per 100K tokens
   of context. The 69 prompts with 64K or more new tokens, 2%, took 226 of about
@@ -74,6 +74,25 @@ Prompts are random words, so this measures speed only.
   held. At 128 sessions 2,029 of 3,371 requests were admitted that way, the short
   ones with a median wait of 5.0 s, against 0.4 s for short ones that it picked from the
   GPU's cache. All results above with a host tier include this.
+- **Ranking every request together, with the SSD tier, meets its rule at 128**
+  (`PrefillScheduler._interleave`: running, loaded and waiting requests in one order,
+  long prompts paused between steps of 32K tokens; same set and image):
+
+  | Order | Tier | Mean | P50 | P90 | P99 | Max | Requests |
+  |---|---|---:|---:|---:|---:|---:|---:|
+  | before | host | 5.42 s | 2.67 s | 7.4 s | 65 s | 603 s | 3,430 |
+  | before | host + SSD | 4.72 s | 3.55 s | 9.4 s | **23 s** | **160 s** | 3,371 |
+  | joint, uncached tokens | host | 4.56 s | **0.50 s** | 2.4 s | 131 s | 617 s | 3,574 |
+  | joint, wait for size | host + SSD | **2.31 s** | 0.61 s | **2.1 s** | 44 s | 486 s | **3,839** |
+
+  The last row also has bookkeeping of 1.3 ms a step instead of 7. Both halves are needed: with
+  the host tier alone 7.4M of 28.7M computed tokens were evicted ones, and those sessions
+  waited minutes; with the SSD none were. The cost is the tail: 29 requests (0.8%) waited over a
+  minute, against 10 before with the SSD, mostly sessions of over 200K new tokens.
+  64 sessions and fewer are not measured with this order.
+- **GPU time grows evenly with context**: 2,048 new tokens take 68 ms after 100K cached
+  tokens and 148 ms after 1M, without a step at 262K
+  ([test](../../../experiments/serving/gleipnir2_h100/README.md#context-length-and-request-time-user-2026-12-31-frozen-before-its-run)).
 - **vLLM's own file tier is slower.** It looks files up in the background (2.2 s mean
   wait at 128) and reads a session on one thread (1 GB/s; `ssd_tier` 7 GB/s). At 64
   sessions it gave 0.79 s, so differences of 0.1 s there are run-to-run noise.

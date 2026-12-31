@@ -136,6 +136,9 @@ loaded and waiting requests together before every step.
 - **Rule.** Adopted if mean and median latency fall by at least 25% against both earlier
   `protect` passes (host tier: 5.42 s and 2.67 s; with SSD: 4.72 s and 3.55 s) and no fewer
   requests complete than in either (3,430 and 3,371). P99 (65 s and 23 s) is reported.
+- **Result.** Rule met: mean 2.31 s, median 0.61 s, 3,839 requests; P99 44 s, maximum 486 s.
+  No evicted token was recomputed; bookkeeping 1.3 ms per step. Whether it holds back
+  64 and fewer sessions is still to be measured before it becomes the image's default.
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 
