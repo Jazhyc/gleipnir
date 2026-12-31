@@ -49,8 +49,10 @@ up to a million tokens and keeps many sessions cached.
   Gleipnir 4B and 11 times as fast as Gleipnir 27B. When a session already has a
   million tokens cached, scoring it again with 2,048 more takes 0.24 s. These are speed results:
   detection quality is measured up to about 30,000 tokens.
-- **Many agents in real time.** One H100 follows 64 agent sessions with a mean wait of 0.43 s per
-  score and 128 with 1.7 s, against 6.0 s for Gleipnir 4B with 32. The cache takes nearly five
+- **Many agents in real time.** The monitor can score agents while they work, reading the session
+  so far after every step. We replay the lengths and timings of recorded coding-agent sessions, where
+  128 sessions means 128 agents working at the same time. One H100 follows 64 sessions with a mean
+  wait of 0.43 s per score and 128 with 1.7 s, against 6.0 s for Gleipnir 4B with 32. The cache takes nearly five
   times less memory per token, a new scheduler lets short requests go first, and sessions that
   outgrow host memory can move to an SSD (optional; new in this image, and used for the 128
   sessions but not by the 4B).
