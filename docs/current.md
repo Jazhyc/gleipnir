@@ -46,9 +46,7 @@ inventory: check the provider before assuming a machine or volume exists.
   - **Projections:** the NVFP4 projections shift ID scores down (0.058 on
     average) without changing AUROC, so fit thresholds on the deployed stack
     (user decision).
-- **Left for the release:** pushing the branch, linking the NVFP4 weights from the other three
-  model cards and naming image `2.0` in the NVFP4 card (each needs the user's yes), and a short
-  write-up.
+- **Left for the release:** pushing the branch (needs the user's yes) and a short write-up.
 - **Latest base screen:** NemoChonk Nano (Mistral 5) scores 0.889 Mean-OOD
   unadapted, ahead of Qwen 4's 0.860
   ([finding](findings/evaluation/nemochonk_nano_ood.md)). It is parked (user):

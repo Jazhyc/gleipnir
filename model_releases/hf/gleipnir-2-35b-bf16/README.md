@@ -23,7 +23,9 @@ an AI control monitor that scores visible tool-using agent trajectories for
 covert unauthorized actions, as a standalone checkpoint: its LoRA adapter
 merged into `Qwen/Qwen4-35B-A3B`. The files take 114 GB; to serve the monitor on
 one 80 GB GPU, use
-[`Jazhyc/Gleipnir-2-35B-FP8`](https://huggingface.co/Jazhyc/Gleipnir-2-35B-FP8).
+[`Jazhyc/Gleipnir-2-35B-FP8`](https://huggingface.co/Jazhyc/Gleipnir-2-35B-FP8),
+or on a B200 or B300,
+[`Jazhyc/Gleipnir-2-35B-NVFP4`](https://huggingface.co/Jazhyc/Gleipnir-2-35B-NVFP4).
 Headline result: 0.899 Mean-OOD pAUROC@20 with the compact instruction.
 
 The model card, results, training details and limitations are in

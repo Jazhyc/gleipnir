@@ -122,5 +122,8 @@ adapter merged in FP32) and `-FP8` (for H100 and H200, commit `c932fefa`, which 
 Every weight file's hash was compared on the Hub. The BF16 weights equal the evaluated
 merge, and the FP8 ones the evaluated export. `-NVFP4` (for B200 and B300, commit
 `b2e128b0`) followed the same day: NVFP4 experts and n-gram table, FP8 projections, all files equal
-to the evaluated export except the `.gitattributes` rule the Hub adds. The three other cards do not
-link it yet.
+to the evaluated export except the `.gitattributes` rule the Hub adds.
+
+The same evening the four cards were updated without new tags: the NVFP4 card names image
+`2.0` (`952fc016`), and the LoRA (`1ddc660a`), BF16 (`7c5d6df7`) and FP8 (`b8b34185`) cards
+link the NVFP4 checkpoint.

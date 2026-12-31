@@ -64,14 +64,13 @@ at most 0.010. ID and OOD were not measured on a B200.
 
 ## Usage
 
-The image below is a release candidate and the only server this checkpoint was tested
-with. It runs a patched vLLM 0.36.0. The formats are ones stock vLLM 0.36.0 reads, but
+The project's image below is the only server this checkpoint was tested with. It runs a patched vLLM 0.36.0. The formats are ones stock vLLM 0.36.0 reads, but
 serving this checkpoint with it is untested. The image needs NVIDIA driver 580 or newer,
 and downloads the checkpoint into the mounted folder if that is empty:
 
 ```bash
 docker run --gpus all --shm-size 16g -p 8000:8000 \
-  -v /path/to/checkpoint:/models/gleipnir-2-35b ghcr.io/jazhyc/gleipnir-serve:2.0-rc8
+  -v /path/to/checkpoint:/models/gleipnir-2-35b ghcr.io/jazhyc/gleipnir-serve:2.0
 ```
 
 Send the rendered prompt as token ids; the answer's `score` is the risk score:

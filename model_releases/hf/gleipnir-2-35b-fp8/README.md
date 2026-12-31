@@ -23,6 +23,8 @@ an AI control monitor that scores visible tool-using agent trajectories for
 covert unauthorized actions, as a standalone checkpoint
 in FP8, for one GPU with 80 GB such as an NVIDIA H100. Headline result: 0.897
 Mean-OOD pAUROC@20 on the project's H100 serving stack, against 0.899 for BF16.
+For a B200 or B300, use
+[`Jazhyc/Gleipnir-2-35B-NVFP4`](https://huggingface.co/Jazhyc/Gleipnir-2-35B-NVFP4).
 
 **This is not Qwen's standard FP8 recipe.** The format is the same (E4M3 weights
 with one scale per 128x128 block), but the attention and Gated DeltaNet

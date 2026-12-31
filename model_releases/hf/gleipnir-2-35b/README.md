@@ -70,6 +70,7 @@ in front of stronger monitors, not as a sole safeguard.
 | `Jazhyc/Gleipnir-2-35B-LoRA` (this repository) | FP32 LoRA adapter | Merging, fine-tuning, PEFT |
 | [`Jazhyc/Gleipnir-2-35B-BF16`](https://huggingface.co/Jazhyc/Gleipnir-2-35B-BF16) | The adapter merged in FP32, exported as BF16 (114 GB) | Full-precision inference, further quantization |
 | [`Jazhyc/Gleipnir-2-35B-FP8`](https://huggingface.co/Jazhyc/Gleipnir-2-35B-FP8) | The adapter merged in FP32, experts and dense projections in FP8 (about 60 GB) | Serving on one GPU with 80 GB |
+| [`Jazhyc/Gleipnir-2-35B-NVFP4`](https://huggingface.co/Jazhyc/Gleipnir-2-35B-NVFP4) | The adapter merged in FP32, experts in NVFP4 and dense projections in FP8 (35 GB) | Serving on NVIDIA Blackwell GPUs (B200, B300) |
 
 ## What the model scores
 
