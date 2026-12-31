@@ -93,6 +93,14 @@ QAD for optimized serving ([QAD](../../experiments/quantization/qad_v02/README.m
   as commit `e36aa2bb`. All 10 files were verified on the Hub, with no stale
   files, and the commit is tagged `v0.3`; `v0.1` and `v0.2` remain pinnable.
 
+## Gleipnir 2 35B
+
+Release key `2-35b`, seed 2 of `gleipnir2_first_round`; no `vllm/` copy, since vLLM
+serves the merged checkpoints. Cards: `gleipnir-2-35b{,-bf16,-fp8}/README.md`. The
+BF16 and FP8 checkpoints (FP8 also covers the dense projections, unlike Qwen's) are
+built and uploaded on a GPU host by `gleipnir.adapters.qwen4_merge` and
+`experiments.serving.gleipnir2_h100.export --projections`.
+
 ## Merged BF16 repositories and the serving image
 
 From Gleipnir 4B v0.4 and 27B v0.2, each model also has a merged BF16

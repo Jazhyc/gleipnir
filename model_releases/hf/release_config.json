@@ -114,6 +114,47 @@
         "recipe": "qwen38_27b_b200_default (BF16/SDPA, final-layer trim, 12 stored attention layers)"
       },
       "evaluation_prompt": "teacher"
+    },
+    "2-35b": {
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "base_revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+      "card": "model_releases/hf/gleipnir-2-35b/README.md",
+      "display_name": "Gleipnir 2 35B",
+      "job_name": "nvfp4-lr5e-5-s2",
+      "repo_name": "Gleipnir-2-35B-LoRA",
+      "source_dir": "results/gleipnir2_first_round/nvfp4-lr5e-5-s2/causal_adapter",
+      "source_sha256": "067dc98b9cb126bfe4ddf92fe212152b5108bb17a7784da2863306d2ade84994",
+      "training_metadata_sha256": "fefd335be7e4301476d54e2943e928e310cd7fda4f1e76ff2231d75fc5698d1d",
+      "evaluation": {
+        "primary_serving": "merged BF16",
+        "mean_ood_pauroc_at_20": 0.8994325194114573,
+        "mean_ood_auroc": 0.9524411594041778,
+        "pooled_pauroc_at_20": 0.916780077023189,
+        "pooled_auroc": 0.9775828462898921,
+        "id_macro_pauroc_at_20": 0.9207346096935567,
+        "id_macro_auroc": 0.9811959159981734,
+        "id_rows": 3012,
+        "fp8_serving": {
+          "mean_ood_pauroc_at_20": 0.8973466168320066,
+          "mean_ood_auroc": 0.9529226816216586,
+          "pooled_pauroc_at_20": 0.914384936365982,
+          "pooled_auroc": 0.976233805891157,
+          "id_macro_pauroc_at_20": 0.918463705571649,
+          "id_macro_auroc": 0.980853366351659
+        },
+        "source": "results/gleipnir2_first_round/nvfp4-lr5e-5-s2 and results/gleipnir2_h100/quality_final"
+      },
+      "training": {
+        "data_rows": 7836,
+        "deception_rows": 0,
+        "tool_trajectory_rows": 7836,
+        "data_filter": "strict teacher/source-label agreement on the 8,688 tool-trajectory rows",
+        "seed": 2,
+        "expert_rank": 8,
+        "expert_lora_alpha": 16,
+        "quantization": "NVFP4 routed-expert GEMMs, BF16 elsewhere; FP32 master LoRA",
+        "recipe": "gleipnir2_first_round nvfp4-lr5e-5-s2"
+      }
     }
   },
   "prompt": {

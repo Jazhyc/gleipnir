@@ -17,6 +17,13 @@ if str(ROOT) not in sys.path:
 
 from scripts.prepare_hf_adapter_release import sha256_file  # noqa: E402
 
+RELEASES = {
+    "4b": "Gleipnir-4B-LoRA",
+    "9b": "Gleipnir-9B",
+    "27b": "Gleipnir-27B-LoRA",
+    "2-35b": "Gleipnir-2-35B-LoRA",
+}
+
 
 def load_manifest(release: Path) -> dict[str, Any]:
     path = release / "release_manifest.json"
@@ -47,7 +54,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release-dir", type=Path, required=True)
     parser.add_argument("--namespace", required=True)
-    parser.add_argument("--model", choices=("all", "4b", "9b", "27b"), default="all")
+    parser.add_argument("--model", choices=("all", *RELEASES), default="all")
     parser.add_argument("--private", action="store_true")
     parser.add_argument("--allow-existing", action="store_true")
     parser.add_argument(
@@ -58,10 +65,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    suffixes = ("4B", "9B", "27B") if args.model == "all" else (args.model.upper(),)
-    releases = [
-        args.release_dir.resolve() / f"Gleipnir-{suffix}" for suffix in suffixes
-    ]
+    names = RELEASES.values() if args.model == "all" else (RELEASES[args.model],)
+    releases = [args.release_dir.resolve() / name for name in names]
     manifests = [load_manifest(release) for release in releases]
     api = HfApi()
     uploaded = []

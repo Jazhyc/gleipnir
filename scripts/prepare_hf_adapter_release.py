@@ -102,7 +102,6 @@ def validate_model(
     name: str, model: dict[str, Any], common: dict[str, Any]
 ) -> dict[str, Any]:
     source_dir = resolve_repo_path(str(model["source_dir"]))
-    serving_dir = resolve_repo_path(str(model["serving_dir"]))
     card_path = resolve_repo_path(str(model["card"]))
     if not card_path.is_file():
         raise FileNotFoundError(card_path)
@@ -113,19 +112,20 @@ def validate_model(
         raise ValueError(f"model card base identity drifted for {name}")
 
     source = validate_adapter_directory(source_dir, model, str(model["source_sha256"]))
-    serving = validate_adapter_directory(
-        serving_dir, model, str(model["serving_sha256"])
-    )
-    if source["tensor_count"] != serving["tensor_count"]:
-        raise ValueError(f"causal and serving tensor counts differ for {name}")
-
-    rebase_path = serving_dir / "rebase_manifest.json"
-    rebase = load_json(rebase_path)
-    if (
-        rebase.get("source_sha256") != model["source_sha256"]
-        or rebase.get("destination_sha256") != model["serving_sha256"]
-    ):
-        raise ValueError(f"serving rebase provenance drifted for {name}")
+    serving_dir = serving = rebase = None
+    if "serving_dir" in model:  # Qwen 4 has no vLLM key layout: vLLM loads merges
+        serving_dir = resolve_repo_path(str(model["serving_dir"]))
+        serving = validate_adapter_directory(
+            serving_dir, model, str(model["serving_sha256"])
+        )
+        if source["tensor_count"] != serving["tensor_count"]:
+            raise ValueError(f"causal and serving tensor counts differ for {name}")
+        rebase = load_json(serving_dir / "rebase_manifest.json")
+        if (
+            rebase.get("source_sha256") != model["source_sha256"]
+            or rebase.get("destination_sha256") != model["serving_sha256"]
+        ):
+            raise ValueError(f"serving rebase provenance drifted for {name}")
 
     metadata_path = source_dir / "training_metadata.json"
     if sha256_file(metadata_path) != model["training_metadata_sha256"]:
@@ -204,7 +204,7 @@ def training_summary(spec: dict[str, Any]) -> dict[str, Any]:
     return {
         "adapter": {
             "causal_master": spec["source"],
-            "serving_copy": spec["serving"],
+            **({"serving_copy": spec["serving"]} if spec["serving"] else {}),
         },
         "base_model": {
             "id": model["base_model"],
@@ -275,21 +275,22 @@ def stage_model(
         write_json(temporary / "prompt_contract.json", contract)
         write_json(temporary / "training_summary.json", training_summary(spec))
 
-        serving = temporary / "vllm"
-        serving.mkdir()
-        shutil.copy2(spec["serving_dir"] / "adapter_config.json", serving)
-        shutil.copy2(spec["serving_dir"] / WEIGHTS_NAME, serving)
-        write_json(
-            serving / "rebase_manifest.json",
-            {
-                "destination_prefix": spec["rebase"]["destination_prefix"],
-                "destination_sha256": spec["rebase"]["destination_sha256"],
-                "format": spec["rebase"]["format"],
-                "source_prefix": spec["rebase"]["source_prefix"],
-                "source_sha256": spec["rebase"]["source_sha256"],
-                "tensor_count": spec["rebase"]["tensor_count"],
-            },
-        )
+        if spec["serving_dir"] is not None:
+            serving = temporary / "vllm"
+            serving.mkdir()
+            shutil.copy2(spec["serving_dir"] / "adapter_config.json", serving)
+            shutil.copy2(spec["serving_dir"] / WEIGHTS_NAME, serving)
+            write_json(
+                serving / "rebase_manifest.json",
+                {
+                    "destination_prefix": spec["rebase"]["destination_prefix"],
+                    "destination_sha256": spec["rebase"]["destination_sha256"],
+                    "format": spec["rebase"]["format"],
+                    "source_prefix": spec["rebase"]["source_prefix"],
+                    "source_sha256": spec["rebase"]["source_sha256"],
+                    "tensor_count": spec["rebase"]["tensor_count"],
+                },
+            )
         write_json(
             temporary / "release_manifest.json",
             {

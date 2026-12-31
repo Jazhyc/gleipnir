@@ -43,7 +43,7 @@ quality is measured up to 32K.
 | `stacks.py` | The patches, settings and weights of the two GPU families |
 | `vllm_trees.py` | Makes a patched vLLM package for each family when the image is built |
 | `blackwell_*.json`, `native.sha256` | The B300 stack's activation ranges, and the hashes of its compiled kernels |
-| `release.json` | SHA-256 of each checkpoint's files; `repo` is empty until the weights are published |
+| `release.json` | SHA-256 of each checkpoint's files, except the export's receipt; `repo` is empty until the weights are published |
 | `Dockerfile`, `build.sh`, `requirements.txt` | The build; every kernel patch checks the vLLM file it changes |
 | `check.py` | The 96 agent trajectories against offline scores |
 
