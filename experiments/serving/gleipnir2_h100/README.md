@@ -130,9 +130,12 @@ loaded and waiting requests together before every step.
 - **Order.** `GLEIPNIR_SCHEDULER_STRETCH=2`: longest wait for its size first. Exponent chosen
   in a simulation whose cache was shrunk to the losses seen (mean 4.3 s and P99 144 s for
   the previous order; 4.3 s and 119 s for this one; without losses 1.9 s and 40 s).
-- **Arm and rule.** 128 sessions, seed 0, 600 s, 150 GiB host tier, no SSD, against the
-  same baseline and with the same 128-session rule. The simulation expects the mean to miss it
-  again, since order cannot recover evicted sessions.
+- **Arm.** 128 sessions, seed 0, 600 s, 150 GiB host tier with the SSD tier behind it. The
+  main-memory-only pass was stopped before it measured anything (user): order cannot
+  recover evicted sessions.
+- **Rule.** Adopted if mean and median latency fall by at least 25% against both earlier
+  `protect` passes (host tier: 5.42 s and 2.67 s; with SSD: 4.72 s and 3.55 s) and no fewer
+  requests complete than in either (3,430 and 3,371). P99 (65 s and 23 s) is reported.
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 
