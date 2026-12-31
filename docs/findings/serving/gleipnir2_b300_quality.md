@@ -50,6 +50,7 @@ Results: `results/gleipnir2_b300/projections/`.
 - **The H100's FP8 projections pass both** and were scored first, as the fastest candidate. OOD drops
   0.0031 (95%: 0.0005 to 0.0054), and is 0.008 (0.004 to 0.012) above NVFP4 projections.
   This isolates the cause: only the projections differ.
+- **Released** as `Jazhyc/Gleipnir-2-35B-NVFP4` (user, 2026-12-31).
 - **They cost 9% of the speed.** This host was the slower one: on the first one's 191K, the same ratio would
   give about 174K tokens/s, or $0.015 per million at $9.29/h (an estimate). The GPU cache
   is unchanged at 34.3M tokens.

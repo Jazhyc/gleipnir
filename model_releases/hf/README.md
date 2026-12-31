@@ -96,7 +96,7 @@ QAD for optimized serving ([QAD](../../experiments/quantization/qad_v02/README.m
 ## Gleipnir 2 35B
 
 Release key `2-35b`, seed 2 of `gleipnir2_first_round`; no `vllm/` copy, since vLLM
-serves the merged checkpoints. Cards: `gleipnir-2-35b{,-bf16,-fp8}/README.md`. The
+serves the merged checkpoints. Cards: `gleipnir-2-35b{,-bf16,-fp8,-nvfp4}/README.md`. The
 BF16 and FP8 checkpoints (FP8 also covers the dense projections, unlike Qwen's) are
 built and uploaded on a GPU host by `gleipnir.adapters.qwen4_merge` and
 `experiments.serving.gleipnir2_h100.export --projections`.
@@ -120,5 +120,7 @@ Gleipnir 2 35B v1.0 (2026-12-31, public): `Jazhyc/Gleipnir-2-35B-LoRA`, `-BF16` 
 adapter merged in FP32) and `-FP8` (for H100 and H200, commit `c932fefa`, which the
 [version 2 image](../../experiments/release_serving/gleipnir2/README.md) downloads).
 Every weight file's hash was compared on the Hub. The BF16 weights equal the evaluated
-merge, and the FP8 ones the evaluated export. The NVFP4 export for B200 and B300
-follows after its checks ([plan](../../docs/plans/gleipnir2_four_gpus.md)).
+merge, and the FP8 ones the evaluated export. `-NVFP4` (for B200 and B300, commit
+`b2e128b0`) followed the same day: NVFP4 experts and n-gram table, FP8 projections, all files equal
+to the evaluated export except the `.gitattributes` rule the Hub adds. The three other cards do not
+link it yet.

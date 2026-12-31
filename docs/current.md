@@ -21,9 +21,9 @@ inventory: check the provider before assuming a machine or volume exists.
   wait of 0.49 s; [finding](findings/serving/gleipnir2_b300_image.md)), and on the B200
   (147K; [finding](findings/serving/gleipnir2_b200_image.md); [plan](plans/gleipnir2_four_gpus.md)). Its default
   order (`--order short-first`; user, 2026-12-31) with an SSD tier cuts the mean at 128 sessions
-  from 3.8 to 1.7 s. The adapter, BF16
-  and FP8 weights are public on Hugging Face (`Jazhyc/Gleipnir-2-35B-LoRA`, `-BF16`,
-  `-FP8`, v1.0); the image is on GHCR as release candidate `2.0-rc7`. Prompts may fill the 1M-token window; quality above
+  from 3.8 to 1.7 s. All weights
+  are public on Hugging Face (`Jazhyc/Gleipnir-2-35B-LoRA`, `-BF16`, `-FP8` for H100 and H200,
+  `-NVFP4` for B200 and B300; v1.0); the image is on GHCR as release candidate `2.0-rc8`. Prompts may fill the 1M-token window; quality above
   32K is not measured and out of scope for now.
 - **Dropped for lack of funding (user, 2026-12-30):** the 1% and 0.1% FPR
   thresholds and the 4M-token context target. The release covers the native
@@ -35,8 +35,10 @@ inventory: check the provider before assuming a machine or volume exists.
     `research/gleipnir/results/gleipnir2_first_round/nvfp4-lr5e-5-s2/causal_adapter/`.
   - **Serving stack:** the round 4 kernels on one B300 (user, 2026-12-23;
     [decision](decisions/serving/gleipnir2_35b_serving_stack.md)), with NVFP4
-    experts and projections and an NVFP4 KV cache.
-  - **Speed and cost:** 187.7K prompt tokens/s one request at a time on the 96
+    experts and an NVFP4 KV cache. The release has FP8 projections, because NVFP4 ones lose
+    0.011 on OOD (user, 2026-12-31; [finding](findings/serving/gleipnir2_b300_quality.md)):
+    0.920 ID, 0.896 OOD, 155K tokens/s against 171K on the same B300.
+  - **Speed and cost (NVFP4 projections):** 187.7K prompt tokens/s one request at a time on the 96
     agent trajectories (the 200K target is not reached) and 10.3 s for a
     1M-token prompt. On demand that is $0.0138 per million prompt tokens,
     against $0.0437 for Gleipnir 27B and $0.0108 for the 4B. ID pAUROC@20 0.924.
@@ -44,18 +46,11 @@ inventory: check the provider before assuming a machine or volume exists.
     average) without changing AUROC, so fit thresholds on the deployed stack
     (user decision).
 - **A minimal release would need:**
-  1. a yes to the B200's and B300's weights: NVFP4 experts with the H100's FP8 projections pass (ID 0.920,
-     OOD 0.896) at 9% less speed; NVFP4 projections lose 0.011 on OOD
-     ([finding](findings/serving/gleipnir2_b300_quality.md));
-  2. that export on Hugging Face (the adapter, BF16 and FP8 are there);
-  3. a serving recipe: stable vLLM 0.36.0 has Qwen 4 support, and the H100
-     recipe targets it; image 2.0 has run on all four
-     GPUs and needs a last layer with newer code, hashes and the Blackwell caches
+  1. a start of `2.0-rc8` on a B200 or B300: its last layer has not run on a GPU
      ([plan](plans/gleipnir2_four_gpus.md));
-  4. a short write-up.
-
-  About one GPU-hour on a B300 and one to two days of work, besides the H100
-  recipe.
+  2. the user's yes to tag it `2.0`, push the branch and link the NVFP4 weights from the
+     other cards;
+  3. a short write-up.
 - **Latest base screen:** NemoChonk Nano (Mistral 5) scores 0.889 Mean-OOD
   unadapted, ahead of Qwen 4's 0.860
   ([finding](findings/evaluation/nemochonk_nano_ood.md)). It is parked (user):

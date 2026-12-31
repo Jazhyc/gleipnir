@@ -29,10 +29,11 @@ The two speed columns come from different B300 Pods. Prices use the
 - **One request at a time** is the measured mode. With eight at a time, scores
   vary between identical runs (up to 0.28).
 - **OOD (2026-12-31):** the stack loses 0.011 to 0.015 of Mean-OOD pAUROC@20
-  ([finding](../../findings/serving/gleipnir2_b300_quality.md)); FP8 projections avoid that at 9% less speed. Replacing the NVFP4 ones awaits the user.
-- **Scope:** one B300, the pinned vLLM nightly and this checkpoint. Not run on a
-  B200, and not on OOD; the minimal release in the [current state](../../current.md)
-  still needs that run.
+  ([finding](../../findings/serving/gleipnir2_b300_quality.md)); FP8 projections avoid that at 9% less speed. **The release uses those** (user, 2026-12-31):
+  `Jazhyc/Gleipnir-2-35B-NVFP4` has NVFP4 experts, FP8 projections and an NVFP4 n-gram table.
+- **Scope:** one B300, the pinned vLLM nightly and the NVFP4 projections. The released
+  checkpoint was checked on stable vLLM 0.36.0, also on a
+  [B200](../../findings/serving/gleipnir2_b200_image.md).
 
 Evidence: [serving record](../../../experiments/serving/qwen4_latency/README.md),
 rounds 2 to 4 and "ID check and cost". The compiled kernels are archived on the
