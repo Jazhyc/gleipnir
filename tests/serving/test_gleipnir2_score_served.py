@@ -69,6 +69,10 @@ def test_quoted_control_tokens_go_as_ids_and_runs_resume(tmp_path):
     full = score_all(prompts, reference(), short, tmp_path / "full", ids)
     assert full["sent_as_token_ids"] == ["r30"]
     rows = (tmp_path / "full/predictions.jsonl").read_text()
+    known = score_all(
+        prompts, reference(), send, tmp_path / "q", ids, quoted=frozenset({"r7"})
+    )
+    assert known["sent_as_token_ids"] == ["r7"]
     (tmp_path / "part").mkdir()
     part = tmp_path / "part/predictions.jsonl"
     part.write_text("".join(rows.splitlines(keepends=True)[:25]))

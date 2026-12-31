@@ -72,6 +72,7 @@ def score_all(
     output: Path,
     token_ids: Callable[[str], list[int]],
     resume: bool = False,
+    quoted: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Score every (id, text) in order; rows are written as they arrive."""
     known = {r["id"]: r for r in reference}
@@ -85,8 +86,8 @@ def score_all(
     kept, as_ids, started = len(rows), [], time.perf_counter()
     with path.open("a") as handle:
         for name, text in prompts[kept:]:
-            body = send(text)
-            if body["prompt_tokens"] != known[name]["prompt_tokens"]:
+            body = None if name in quoted else send(text)
+            if not body or body["prompt_tokens"] != known[name]["prompt_tokens"]:
                 as_ids.append(name)
                 body = send(token_ids(name))
             rows.append(served_row(known[name], text, body))
@@ -159,6 +160,8 @@ def main() -> None:
     tokenizer = load_reference_tokenizer(args.model_dir)
     raw = {str(r["id"]): str(r["prompt"]) for r in records(args.split)}
     prompts = [(name, render_text(tokenizer, x)) for name, x in raw.items()]
+    tokens = tuple(tokenizer.get_added_vocab())
+    quoted = frozenset(n for n, x in raw.items() if any(t in x for t in tokens))
     with httpx.Client(base_url=args.url, trust_env=False, timeout=600) as client:
 
         def send(prompt: str | list[int]) -> dict[str, Any]:
@@ -175,6 +178,7 @@ def main() -> None:
             args.output,
             lambda name: render_ids(tokenizer, raw[name]),
             args.resume,
+            quoted,
         )
     print(json.dumps(run), flush=True)
 

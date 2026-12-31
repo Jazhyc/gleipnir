@@ -21,6 +21,7 @@ frozen quality rule: [plan](../../../docs/plans/gleipnir2_h100_serving.md).
 | `check_prefix.py` | Scores of turns continued from a cached prefix, with and without CUDA graphs |
 | `quality.sh` | ID, then OOD, against the BF16 merge's predictions |
 | `score_served.py` | The same through a running version 2 server |
+| `export_fp8_projections.py` | FP8 projections beside NVFP4 experts, for a B200 or B300 |
 | `tracelab_replay.py` | TraceLab agent sessions against the version 2 image |
 | `tune_experts.py` | Sweep of vLLM's Triton expert kernel settings (no gain) |
 | `check_topk.py` | Fast block selection against the full sort, on the GPU |
@@ -229,6 +230,28 @@ must match the hashes of the B300 stack check, and `check.py` its scores.
 - **Stop.** After these passes, or on a hash or score mismatch that cannot be explained.
 - **Result** ([finding](../../../docs/findings/serving/gleipnir2_b300_quality.md)): ID passes (0.9242);
   OOD drops 0.0114 to 0.8881, a cost. With the BF16 table OOD is 0.8849, so the table is not the cause.
+
+### Projections that keep OOD quality on the B300 (user, 2026-12-31; frozen before its runs)
+
+Is there a faster choice than BF16 for the dense projections that does not cost OOD quality? All
+arms are seed 2 with NVFP4 experts and the 4-bit n-gram table, on one B300 and otherwise the
+image's stack:
+
+- `fp4`: NVFP4 projections, the stack just measured, as the speed reference of this host;
+- `static`: FP8 with a scale per output channel and December's fixed activation ranges;
+- `block`: the H100's own FP8 tensors, with activation scales computed per request;
+- `bf16`: the projections as trained.
+
+`export_fp8_projections.py` makes both FP8 arms. In December's microbenchmark all projections took
+13.3 (NVFP4), 16.6 (static), 20.4 (dynamic) and 20.9 ms (BF16) at 12K tokens.
+
+- **Speed.** `check.py` on the 96 trajectories, text prompts, one start an arm.
+- **Order.** An FP8 arm is a candidate only if it is at least 2% faster than `bf16`. Candidates are
+  scored fastest first, then `bf16`.
+- **Rule**, unchanged: ID of at least 0.9107, then OOD of at least 0.8894 (0.8994 less 0.01). The first arm
+  that passes both ends the runs and is proposed for the B200 and B300.
+- **Reading.** OOD was used once to find this cost and is used again here to choose among three
+  arms, so the chosen arm's OOD is slightly optimistic. No other arm is added after seeing it.
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 
