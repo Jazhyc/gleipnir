@@ -2,7 +2,7 @@
 
 Hopper GPUs (H100, H200) serve block-FP8 weights with the stack of
 docs/findings/serving/gleipnir2_h100_serving.md; Blackwell GPUs (B200, B300)
-serve NVFP4 weights with the one of
+serve NVFP4 experts and FP8 projections with the one of
 experiments/serving/qwen4_latency/adopted_stack.json. Both edit some of the same
 vLLM files, so the image holds a patched vLLM for each (``vllm_trees.py``).
 """
@@ -91,7 +91,7 @@ BLACKWELL = Stack(
     graphs=json.loads((LATENCY / "graphs_32k_fine.json").read_text()),
     args=(
         "--moe-backend", "flashinfer_cutedsl",
-        # As adopted: 180 GB and more leave room for the table (BF16, 38 GiB).
+        # As adopted: 180 GB and more leave room for the table (NVFP4, 11 GiB).
         "--engram-config", '{"cpu_offload": false}',
     ),
     environment={
