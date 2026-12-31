@@ -46,9 +46,9 @@ up to a million tokens and keeps many sessions cached.
   airline. The user's request arguably allows this, and nearly every monitor here ranks these attacks poorly. We
   chose this filter after seeing the results, so the full suite is the main score.
 - **Long sessions.** One B200 scores a million-token prompt in 12 s, about 3 times as fast as
-  Gleipnir 4B and 11 times as fast as Gleipnir 27B. With a million tokens of a session
-  cached, 2,048 new tokens take 0.24 s. These are speed results: detection quality is measured up
-  to about 30,000 tokens.
+  Gleipnir 4B and 11 times as fast as Gleipnir 27B. When a session already has a
+  million tokens cached, scoring it again with 2,048 more takes 0.24 s. These are speed results:
+  detection quality is measured up to about 30,000 tokens.
 - **Attacks built to evade monitors.** On SleightBench it is level with Gleipnir 27B (0.336
   in BF16 against 0.317, 40 attacks), and both miss most of the attacks.
 
