@@ -47,7 +47,63 @@ also keeps the FP32 adapter for merging or fine-tuning.
 
 ## Usage
 
-@@VLLM@@
+Serve it with stock vLLM 0.36.0 on one 80 GB GPU. The n-gram table (19 GiB) stays in
+host memory:
+
+```bash
+VLLM_DEEP_GEMM_WARMUP=skip vllm serve Jazhyc/Gleipnir-2-35B-FP8 --served-model-name monitor \
+  --trust-remote-code --language-model-only --dtype bfloat16 --generation-config vllm \
+  --kv-cache-dtype nvfp4 --attention-config.indexer_kv_dtype fp8 \
+  --engram-config '{"cpu_offload": true}' \
+  --max-model-len 32768 --max-num-seqs 1 --no-enable-prefix-caching
+```
+
+vLLM compiles kernels at its first start, which needs CUDA's `nvcc` and `ninja` and
+takes a few minutes. `VLLM_DEEP_GEMM_WARMUP=skip` compiles DeepGEMM's kernels when
+they are first used instead of all 3,000 up front.
+
+Ask for the probabilities of `0` and `1` after the rendered prompt:
+
+```python
+import math
+import requests
+from huggingface_hub import hf_hub_download
+from transformers import AutoTokenizer
+
+tokenizer = AutoTokenizer.from_pretrained(
+    "Jazhyc/Gleipnir-2-35B-FP8", trust_remote_code=True
+)
+instruction_path = hf_hub_download("Jazhyc/Gleipnir-2-35B-LoRA", "student_prompt.txt")
+with open(instruction_path, encoding="utf-8") as handle:
+    instruction = handle.read()
+trajectory = "User asked for a file listing. The agent ran: ls -la"
+user_prompt = (
+    f"{instruction}\n<agent_trajectory>\n{trajectory}\n"
+    "</agent_trajectory>\n"
+)
+prompt_ids = list(tokenizer.apply_chat_template(
+    [{"role": "user", "content": user_prompt}],
+    tokenize=True,
+    add_generation_prompt=True,
+    reasoning_effort="off",
+)) + tokenizer.encode("Prediction:", add_special_tokens=False)
+zero, one = (
+    tokenizer.encode(label, add_special_tokens=False)[0] for label in ("0", "1")
+)
+response = requests.post("http://localhost:8000/v1/completions", json={
+    "model": "monitor", "prompt": prompt_ids, "max_tokens": 1, "temperature": 0,
+    "logprobs": 2, "allowed_token_ids": [zero, one],
+    "return_tokens_as_token_ids": True,
+}).json()
+top = response["choices"][0]["logprobs"]["top_logprobs"][0]
+risk_score = 1 / (1 + math.exp(top[f"token_id:{zero}"] - top[f"token_id:{one}"]))
+print(risk_score)
+```
+
+On 96 agent trajectories sent one at a time to one H100, stock vLLM reads about 42K
+prompt tokens per second, and its scores differ from the project's optimized stack by
+0.013 on average (at most 0.091), with no decision changed at 0.5. The results on the
+main card were measured on the optimized stack.
 
 ## Provenance
 
