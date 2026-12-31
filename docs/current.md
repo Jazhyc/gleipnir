@@ -16,12 +16,13 @@ inventory: check the provider before assuming a machine or volume exists.
   [version 2 image](../experiments/release_serving/gleipnir2/README.md), which
   serves Gleipnir 2 alone, is a release candidate; it keeps the n-gram table in
   host memory and serves 32 agent sessions with a mean wait of 2.0 s, or 0.31 s
-  with a host cache tier ([finding](findings/serving/gleipnir2_tracelab.md)). Its
-  code now also covers the H200, B200 and B300, not yet built or run there
+  with a host cache tier ([finding](findings/serving/gleipnir2_tracelab.md)). It
+  also holds the H200, B200 and B300 stacks, not yet run there
   ([plan](plans/gleipnir2_four_gpus.md)). Its default
   order (`--order short-first`; user, 2026-12-31) with an SSD tier cuts the mean at 128 sessions
-  from 3.8 to 1.7 s. Neither the image nor the
-  weights are published. Prompts may fill the 1M-token window; quality above
+  from 3.8 to 1.7 s. The adapter, BF16
+  and FP8 weights are public on Hugging Face (`Jazhyc/Gleipnir-2-35B-LoRA`, `-BF16`,
+  `-FP8`, v1.0); the image is not published. Prompts may fill the 1M-token window; quality above
   32K is not measured and out of scope for now.
 - **Dropped for lack of funding (user, 2026-12-30):** the 1% and 0.1% FPR
   thresholds and the 4M-token context target. The release covers the native
@@ -44,7 +45,7 @@ inventory: check the provider before assuming a machine or volume exists.
 - **A minimal release would need:**
   1. the NVFP4 export rebuilt from the adapter, and one OOD run on that
      deployed stack (the 0.899 predates the NVFP4 projections);
-  2. the adapter and export on Hugging Face with a card;
+  2. that export on Hugging Face (the adapter, BF16 and FP8 are there);
   3. a serving recipe: stable vLLM 0.36.0 has Qwen 4 support, and the H100
      recipe targets it; image 2.0 waits for the H200, B200 and B300 too
      ([plan](plans/gleipnir2_four_gpus.md));

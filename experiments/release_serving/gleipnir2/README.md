@@ -1,7 +1,7 @@
 # Version 2 image: Gleipnir 2 35B on one H100, H200, B200 or B300
 
-Status: not published. `2.0-rc5` was built and checked on a Lambda H100 only; the
-code here also covers the other three GPUs and has not been built yet
+Status: not published. `2.0-rc7` holds the stacks of all four GPUs and passed its
+checks on a Lambda H100; the other three are untested
 ([plan and open checks](../../../docs/plans/gleipnir2_four_gpus.md)). Speed and
 quality on the [H100](../../../docs/findings/serving/gleipnir2_h100_serving.md) and
 of the [B300 stack](../../../docs/decisions/serving/gleipnir2_35b_serving_stack.md).
@@ -9,16 +9,17 @@ of the [B300 stack](../../../docs/decisions/serving/gleipnir2_35b_serving_stack.
 Serves Gleipnir 2 alone, on stable vLLM 0.36.0 and driver 580 or newer. The GPU
 decides what runs:
 
-| GPU | Checkpoint to mount | N-gram table (19 GiB) |
+| GPU | Checkpoint | N-gram table (19 GiB) |
 |---|---|---|
-| H100, H200 | FP8 | host memory, which leaves the GPU room for more cached tokens |
-| B200, B300 | NVFP4 | GPU memory |
+| H100, H200 | [FP8](https://huggingface.co/Jazhyc/Gleipnir-2-35B-FP8) | host memory, which leaves the GPU room for more cached tokens |
+| B200, B300 | NVFP4 (not exported yet) | GPU memory |
 
-The wrong checkpoint is refused. `-- --engram-config '{"cpu_offload": false}'` (or
+An empty folder is filled with the FP8 checkpoint (59 GB); the wrong checkpoint is
+refused. `-- --engram-config '{"cpu_offload": false}'` (or
 `true`) moves the table.
 
 ```bash
-docker run --gpus all --shm-size 16g -p 8000:8000 -v /path/to/checkpoint:/models/gleipnir-2-35b:ro gleipnir-serve:2.0-rc5
+docker run --gpus all --shm-size 16g -p 8000:8000 -v /path/to/checkpoint:/models/gleipnir-2-35b gleipnir-serve:2.0-rc7
 ```
 
 ```bash
@@ -43,7 +44,7 @@ quality is measured up to 32K.
 | `stacks.py` | The patches, settings and weights of the two GPU families |
 | `vllm_trees.py` | Makes a patched vLLM package for each family when the image is built |
 | `blackwell_*.json`, `native.sha256` | The B300 stack's activation ranges, and the hashes of its compiled kernels |
-| `release.json` | SHA-256 of each checkpoint's files, except the export's receipt; `repo` is empty until the weights are published |
+| `release.json` | SHA-256 of each checkpoint's files, except the export's receipt; where to download them, empty for the B200 and B300 |
 | `Dockerfile`, `build.sh`, `requirements.txt` | The build; every kernel patch checks the vLLM file it changes |
 | `check.py` | The 96 agent trajectories against offline scores |
 
@@ -51,10 +52,14 @@ quality is measured up to 32K.
 (Triton, FlashInfer, DeepGEMM; 57 MB). Without it the first start takes 339 s. To
 make one, start an image with a folder mounted at `/opt/gleipnir/cache`, run
 `check.py` and one 1M-token prompt, and pack that folder as
-`opt/gleipnir/cache`.
+`opt/gleipnir/cache`. vLLM's saved model description sits in `vllm/<stack>`, because
+it is only valid for that stack's copy of vLLM; without it a start takes 10 s longer.
 
-**Startup.** 62 s to ready with the weights in memory, 265 s before this work:
+**Startup.** 70 s to ready with the weights in memory (148 s when it also downloads
+them, on Lambda), 265 s before this work:
 DeepGEMM's kernels are kept in the image (149 s), the weights are hashed while
 they load, vLLM's decoding kernels are skipped, fewer CUDA graphs are recorded,
 Python bytecode is shipped, the engine process is forked, and `fastsafetensors`
-reads the weights.
+reads the weights. The largest steps left are loading weights (13 s), recording CUDA
+graphs (10 s) and importing vLLM (9 s); more work on this is not planned (user,
+2026-12-31).

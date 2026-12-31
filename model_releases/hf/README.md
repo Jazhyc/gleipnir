@@ -115,3 +115,10 @@ repositories carry the same version tag.
 - **Release record.** `experiments/release_serving/release_manifest.json`
   records the file hashes, HF commits and the optimized serving image
   `ghcr.io/jazhyc/gleipnir-serve:0.1`.
+
+Gleipnir 2 35B v1.0 (2026-12-31, public): `Jazhyc/Gleipnir-2-35B-LoRA`, `-BF16` (the
+adapter merged in FP32) and `-FP8` (for H100 and H200, commit `c932fefa`, which the
+[version 2 image](../../experiments/release_serving/gleipnir2/README.md) downloads).
+Every weight file's hash was compared on the Hub. The BF16 weights equal the evaluated
+merge, and the FP8 ones the evaluated export. The NVFP4 export for B200 and B300
+follows after its checks ([plan](../../docs/plans/gleipnir2_four_gpus.md)).
