@@ -51,7 +51,8 @@ up to a million tokens and keeps many sessions cached.
   detection quality is measured up to about 30,000 tokens.
 - **Many agents in real time.** One H100 follows 128 agent sessions with a mean wait of 1.7 s per
   score, against 6.0 s for Gleipnir 4B with 32. The cache takes nearly five times less memory per
-  token, and a new scheduler lets short requests go first.
+  token, a new scheduler lets short requests go first, and sessions that outgrow host memory can
+  move to an SSD (optional; new in this image, and used for the 128 sessions but not by the 4B).
 - **Attacks built to evade monitors.** On SleightBench it is level with Gleipnir 27B (0.336
   in BF16 against 0.317, 40 attacks), and both miss most of the attacks.
 
