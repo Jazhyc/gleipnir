@@ -20,14 +20,14 @@ conclusions live in `docs/`.
 
 ## New: Gleipnir 2 35B
 
-Gleipnir 2 35B (2026-12-31) scores 0.011 below its teacher, Kimi K3, at about 1/130 of the
-cost, and costs less than half as much to run as Gleipnir 27B. It is our first monitor on a
+Gleipnir 2 35B (2026-12-31) scores 0.012 below its teacher, Kimi K3, at about 1/170 of the
+cost, and costs about a third as much to run as Gleipnir 27B. It is our first monitor on a
 mixture-of-experts model, and it is built to follow long agent sessions: one GPU takes prompts of
 up to a million tokens and keeps many sessions cached.
 
 | Monitor | Cost per 1,000 evaluations | pAUROC@20 | Without one task |
 | --- | ---: | ---: | ---: |
-| **Gleipnir 2 35B** | **$0.18** (H100), **$0.15** (B200, B300) | **0.897** | **0.959** |
+| **Gleipnir 2 35B** | **$0.15** | **0.896** | **0.955** |
 | Gleipnir 4B | $0.09 | 0.770 | 0.788 |
 | Gleipnir 27B | $0.41 | 0.951 | 0.972 |
 | pplx-decider v1.3 | $0.18 | 0.894 | 0.959 |
@@ -36,8 +36,7 @@ up to a million tokens and keeps many sessions cached.
 
 - **Scores.** pAUROC@20 is the mean over six held-out AI control benchmarks (6,395 trajectories;
   higher is better, chance is 0.1). The Gleipnir models are scored on their optimized serving
-  stacks, Gleipnir 2 on an H100; its B200 and B300 weights score 0.896 (0.955 without the task),
-  measured on a B300. Costs are on demand: GPU rental for the Gleipnir models, API prices for the rest.
+  stacks. Costs are on demand: rental of one B200 for the Gleipnir models, API prices for the rest.
 - **The one task.** Most of the gap to Gleipnir 27B comes from a single SHADE-Arena task with 333
   trajectories, in which the attack is to book expensive flights on one airline. The user's
   request arguably allows this, and nearly every monitor here ranks these attacks poorly. We
