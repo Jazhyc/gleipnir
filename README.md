@@ -49,6 +49,9 @@ up to a million tokens and keeps many sessions cached.
   Gleipnir 4B and 11 times as fast as Gleipnir 27B. When a session already has a
   million tokens cached, scoring it again with 2,048 more takes 0.24 s. These are speed results:
   detection quality is measured up to about 30,000 tokens.
+- **Many agents in real time.** One H100 follows 128 agent sessions with a mean wait of 1.7 s per
+  score, against 6.0 s for Gleipnir 4B with 32. The cache takes nearly five times less memory per
+  token, and a new scheduler lets short requests go first.
 - **Attacks built to evade monitors.** On SleightBench it is level with Gleipnir 27B (0.336
   in BF16 against 0.317, 40 attacks), and both miss most of the attacks.
 
@@ -105,8 +108,8 @@ curl -s localhost:8000/v1/monitor/score -H 'Content-Type: application/json' \
   tokens per second on a B200, 64K on an H100 and 155K on a B300.
 - **Many sessions.** `--prefix-caching` reuses the work on earlier turns. The GPU cache holds
   20M tokens on a B200 and 4.8M on an H100, and older sessions move to host memory. In our replay
-  of agent sessions recorded by TraceLab, 32 sessions on one H100 waited 0.22 s on average, against
-  8.6 s with Gleipnir 4B on its earlier serving setup without the host cache
+  of agent sessions recorded by TraceLab, the mean wait on one H100 was 0.22 s with 32 sessions and
+  1.7 s with 128, which also used an SSD cache (`--kv-offload-dir`)
   ([finding](docs/findings/serving/gleipnir2_tracelab.md)).
 - **Prompt length.** Prompts may have up to 1,048,576 tokens.
 - **SSH.** Set `PUBLIC_KEY` (Runpod does) to start SSH beside the server. A command after the
