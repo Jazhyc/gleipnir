@@ -1,7 +1,7 @@
 # Version 2 image: Gleipnir 2 35B on one H100, H200, B200 or B300
 
-Status: release candidate, `ghcr.io/jazhyc/gleipnir-serve:2.0-rc8`: `2.0-rc7` plus one layer with newer code
-and the B200's and B300's kernels, checked from an empty model folder on a B200. It holds the stacks
+Status: released 2026-12-31 as `ghcr.io/jazhyc/gleipnir-serve:2.0`: `2.0-rc8`, checked from an empty model
+folder on a B200, plus a 0.6 MB layer with two rebuilt kernels, which has not itself run on a GPU. It holds the stacks
 of all four GPUs and was checked on an H100, an H200, a [B300](../../../docs/findings/serving/gleipnir2_b300_image.md) and a [B200](../../../docs/findings/serving/gleipnir2_b200_image.md)
 ([plan and open checks](../../../docs/plans/gleipnir2_four_gpus.md)). Speed and
 quality on the [H100](../../../docs/findings/serving/gleipnir2_h100_serving.md) and
@@ -20,7 +20,7 @@ refused. `-- --engram-config '{"cpu_offload": false}'` (or
 `true`) moves the table.
 
 ```bash
-docker run --gpus all --shm-size 16g -p 8000:8000 -v /path/to/checkpoint:/models/gleipnir-2-35b ghcr.io/jazhyc/gleipnir-serve:2.0-rc8
+docker run --gpus all --shm-size 16g -p 8000:8000 -v /path/to/checkpoint:/models/gleipnir-2-35b ghcr.io/jazhyc/gleipnir-serve:2.0
 ```
 
 ```bash

@@ -14,7 +14,7 @@ inventory: check the provider before assuming a machine or volume exists.
   million, ID 0.9185 and OOD 0.8973 against the BF16 merge's 0.9207 and 0.8994
   ([finding](findings/serving/gleipnir2_h100_serving.md)). The
   [version 2 image](../experiments/release_serving/gleipnir2/README.md), which
-  serves Gleipnir 2 alone, is a release candidate; it keeps the n-gram table in
+  serves Gleipnir 2 alone, is released; it keeps the n-gram table in
   host memory and serves 32 agent sessions with a mean wait of 2.0 s, or 0.31 s
   with a host cache tier ([finding](findings/serving/gleipnir2_tracelab.md)). It
   also runs on the H200 (68.5K tokens/s) and the B300 (191K, 256 agent sessions at a mean
@@ -23,7 +23,7 @@ inventory: check the provider before assuming a machine or volume exists.
   order (`--order short-first`; user, 2026-12-31) with an SSD tier cuts the mean at 128 sessions
   from 3.8 to 1.7 s. All weights
   are public on Hugging Face (`Jazhyc/Gleipnir-2-35B-LoRA`, `-BF16`, `-FP8` for H100 and H200,
-  `-NVFP4` for B200 and B300; v1.0); the image is on GHCR as release candidate `2.0-rc8`. Prompts may fill the 1M-token window; quality above
+  `-NVFP4` for B200 and B300; v1.0); the image is on GHCR as `2.0` (2026-12-31). Prompts may fill the 1M-token window; quality above
   32K is not measured and out of scope for now.
 - **Dropped for lack of funding (user, 2026-12-30):** the 1% and 0.1% FPR
   thresholds and the 4M-token context target. The release covers the native
@@ -45,13 +45,9 @@ inventory: check the provider before assuming a machine or volume exists.
   - **Projections:** the NVFP4 projections shift ID scores down (0.058 on
     average) without changing AUROC, so fit thresholds on the deployed stack
     (user decision).
-- **A minimal release would need:**
-  1. optionally a layer with the corrected sparse-attention kernels, which saves 10 s in new
-     containers: `2.0-rc8` passed its check on a B200
-     ([finding](findings/serving/gleipnir2_b200_image.md));
-  2. the user's yes to tag it `2.0`, push the branch and link the NVFP4 weights from the
-     other cards;
-  3. a short write-up.
+- **Left for the release:** pushing the branch, linking the NVFP4 weights from the other three
+  model cards and naming image `2.0` in the NVFP4 card (each needs the user's yes), and a short
+  write-up.
 - **Latest base screen:** NemoChonk Nano (Mistral 5) scores 0.889 Mean-OOD
   unadapted, ahead of Qwen 4's 0.860
   ([finding](findings/evaluation/nemochonk_nano_ood.md)). It is parked (user):

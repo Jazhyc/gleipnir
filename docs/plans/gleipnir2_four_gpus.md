@@ -1,6 +1,6 @@
 # Version 2 image on H100, H200, B200 and B300
 
-Status: in progress; `2.0-rc7` ran on all four GPUs, `2.0-rc8` passed its check on a B200. NVFP4 experts with FP8 projections pass ID and OOD on the B300 and run on the B200.
+Status: image `2.0` released 2026-12-31; `2.0-rc7` ran on all four GPUs, `2.0-rc8` passed its check on a B200. NVFP4 experts with FP8 projections pass ID and OOD on the B300 and run on the B200.
 Date: 2026-12-31.
 
 Goal (user, 2026-12-31): image 2.0 is released once it serves Gleipnir 2 35B on all
@@ -103,8 +103,9 @@ Runpod Pods cannot build Docker images; they start from one in a registry. So:
 4. **H200:** done, except what its section lists as not run.
 5. **Image:** `2.0-rc8` (digest `dc195dbc…`) is `2.0-rc7` plus one 39 MB layer from commit `01dcb326`:
    changed code, `release.json` and the B200's and B300's kernels. It passed
-   from an empty model folder on a B200. Left: `results/gleipnir2_b200/rc8_check/qtoken.tar` as one more
-   layer, so that new containers do not rebuild a kernel (10 s).
+   from an empty model folder on a B200. **`2.0`** (user, 2026-12-31; digest `cb75221f…`) adds
+   `results/gleipnir2_b200/rc8_check/qtoken.tar` as one more layer, so that new containers do not
+   rebuild a kernel (10 s).
 
 - `short-first` weighs waiting time with a speed set per stack (`GLEIPNIR_SCHEDULER_SPEED`).
 

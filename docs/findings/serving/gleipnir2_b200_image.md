@@ -39,4 +39,4 @@ SSH, with no checks skipped. Results: `results/gleipnir2_b200/rc8_check/`.
 - **One kernel is rebuilt in each new container, about 10 s:** our sparse-attention kernel, because the
   captured copies name the folder the code had on the capture Pods. Copies built with the image's
   paths, for the B200 and the B300, are in `rc8_check/qtoken.tar`; unpacked, they are not rebuilt.
-  They are not in `rc8`, and the B300's copy has not run.
+  Image `2.0` is `rc8` plus these copies; it has not run on a GPU itself.
