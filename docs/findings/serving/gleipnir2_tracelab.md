@@ -1,7 +1,7 @@
 # Gleipnir 2 serving many agent sessions on an H100
 
 Status: completed.
-Date: 2026-12-30.
+Date: 2026-12-31.
 
 Question: how does the version 2 image serve many agent sessions at once with
 prefix caching, and do cached-first order and a host-memory cache tier help?
@@ -48,11 +48,28 @@ Prompts are random words, so this measures speed only.
   took 139 s more to finish what was queued. Of its 739 s, about 315 s went to
   20M new tokens and about 150 s to 9.5M evicted ones (at 63K tokens/s; 2M at 64
   sessions). The other 270 s or so are the fixed cost of about 75 ms a request, served one at a
-  time. An SSD tier could save at most the 150 s, 20%; it is implemented
-  (`--kv-offload-dir`) but its runs are deferred (user). The host's SSD read 6.5 GB/s
-  and wrote 9.7 GB/s in 1 MB direct I/O. Under overload `protect` delays large
+  time. Under overload `protect` delays large
   uncached sessions most: 35 requests waited over a minute, up to 603 s for a
   new 702K-token session.
+- **An SSD tier behind the host tier misses its rule** (same set and image, with
+  `gleipnir.serving.ssd_tier`):
+
+  | Sessions | Tier | Mean | P50 | P99 | Max | Requests | Tokens computed |
+  |---:|---|---:|---:|---:|---:|---:|---:|
+  | 64 | host | 0.95 s | 0.26 s | 7.2 s | 58 s | 3,427 | 22.0M |
+  | 64 | host + SSD | 0.88 s | 0.26 s | 6.6 s | 26 s | 3,503 | 20.5M |
+  | 128 | host | 5.42 s | 2.67 s | 67.6 s | 603 s | 3,430 | 29.3M |
+  | 128 | host + SSD | 4.72 s | 3.55 s | 23.5 s | 160 s | 3,371 | 19.6M |
+
+  At 128 the mean falls 13% (rule: 25%) and requests fall 2% (rule: more). It does
+  what a cache can: nothing is recomputed, the queue no longer takes 139 s to
+  clear, and P99 falls 65%. But the GPU stays busy throughout, and sessions that
+  would have waited minutes now compete with the rest, so the median rises.
+  Better caching has nothing left to save there; the new tokens (about 310 s of 600) and the
+  fixed cost of each request (about 85 ms) remain.
+- **vLLM's own file tier is slower.** It looks files up in the background (2.2 s mean
+  wait at 128) and reads a session on one thread (1 GB/s; `ssd_tier` 7 GB/s). At 64
+  sessions it gave 0.79 s, so differences of 0.1 s there are run-to-run noise.
 - **Limits.** One host; seeds 1 and 2 ran only 32 sessions; the 4B ran on vLLM
   0.31 with another cache size, so its row compares deployments, not models.
 

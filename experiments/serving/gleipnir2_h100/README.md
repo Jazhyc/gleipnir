@@ -99,6 +99,7 @@ and new tokens at 14-32K and 23-49K a second against the GPU's 63K.
   2.2 s mean wait for background lookups and one-thread reads at 1 GB/s. The arm is
   rerun with `gleipnir.serving.ssd_tier`, which looks up directly and reads on many
   threads; the rule stays the same and applies to that arm.
+- **Result.** Rule not met: mean latency at 128 fell 13% and requests 2%.
 
 ```bash
 python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs --image gleipnir-serve:2.0-rc4
