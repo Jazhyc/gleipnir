@@ -16,7 +16,9 @@ inventory: check the provider before assuming a machine or volume exists.
   [version 2 image](../experiments/release_serving/gleipnir2/README.md), which
   serves Gleipnir 2 alone, is a release candidate; it keeps the n-gram table in
   host memory and serves 32 agent sessions with a mean wait of 2.0 s, or 0.31 s
-  with a host cache tier ([finding](findings/serving/gleipnir2_tracelab.md)). Its default
+  with a host cache tier ([finding](findings/serving/gleipnir2_tracelab.md)). Its
+  code now also covers the H200, B200 and B300, not yet built or run there
+  ([plan](plans/gleipnir2_four_gpus.md)). Its default
   order (`--order short-first`; user, 2026-12-31) with an SSD tier cuts the mean at 128 sessions
   from 3.8 to 1.7 s. Neither the image nor the
   weights are published. Prompts may fill the 1M-token window; quality above

@@ -44,6 +44,7 @@ SOURCES = (
     "src/gleipnir/serving/token_ids.py",
     "src/gleipnir/serving/_token_ids.so",
     "experiments/release_serving/gleipnir2/serve.py",
+    "experiments/release_serving/gleipnir2/stacks.py",
 )
 
 

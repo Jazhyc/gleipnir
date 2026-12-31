@@ -1,6 +1,6 @@
 # Version 2 image on H100, H200, B200 and B300
 
-Status: in progress; desk check done, nothing run on the three new GPUs.
+Status: in progress; the image's code is ready, nothing built or run on a GPU yet.
 Date: 2026-12-31.
 
 Goal (user, 2026-12-31): image 2.0 is released once it serves Gleipnir 2 35B on all
@@ -24,15 +24,39 @@ measured on a pre-0.36 nightly.
 
 ## Design
 
-- **Two patch sets.** Hopper and Blackwell edit some of the same vLLM files. The image
-  holds both patched versions and `serve.py` picks one, with its arguments, by the GPU's
-  architecture.
+- **One image, two stacks** (`stacks.py`). `serve.py` reads the GPU's name: H100 and H200
+  run `hopper`, B200 and B300 run `blackwell` (the adopted B300 stack). Other GPUs are
+  refused unless `--stack` names one.
+- **A patched vLLM for each stack** (`vllm_trees.py`), because the two edit four
+  files differently. Each is the changed files plus links to the installed package.
 - **Shared.** The scheduler, offload tiers, scoring endpoint and
   `gleipnir.serving.long_prompts`, which replaces three of the B300 patches
   (`hash_packed_tokens`, `pack_ids_once_check`, `pack_ids_once_send`).
 - **Weights.** Two exports: FP8 experts and projections (Hopper), NVFP4 (Blackwell).
-  `serve.py` refuses the wrong one for the GPU.
-- **Caches.** One set per architecture (SM90, SM100, SM103), captured on that GPU.
+  `serve.py` refuses the wrong one, from the checkpoint's `config.json`.
+- **N-gram table.** Host memory on Hopper, GPU memory on Blackwell, as each stack was
+  adopted.
+- **Kernels.** FlashInfer's prebuilt ones for SM90, SM100 and SM103, and our Blackwell
+  library with the measured hash (`native.sha256`). About 1.7 GB more to download.
+- **Caches.** One folder: Triton and FlashInfer name the GPU in their entries. Captured
+  on each GPU and packed together.
+
+## Checked without a GPU (2026-12-31)
+
+Against the vLLM 0.36.0 wheel: both packages build, the H100's changed files are byte for
+byte those of `2.0-rc5`, every changed module imports in both, and vLLM's own parser
+accepts both sets of arguments. The Docker build itself has not run.
+
+## Left to do on GPUs
+
+- **B300 (first):** export the NVFP4 checkpoint and put its hashes in `release.json`
+  (`blackwell` is empty, so the image refuses to serve it without `--skip-verify`); build the
+  image; capture caches; checks 1, 3 and 5. The patches have never run with forked engine
+  processes or with the `short-first` order.
+- **B200:** the same without the export; also `GLEIPNIR_TRY_SM100=1`, which lets the two
+  kernels tested only on SM103 run there.
+- **H100 and H200:** checks 1 and 2 on the new build.
+- `short-first` weighs waiting time with the H100's speed (55K tokens/s) on every GPU.
 
 ## Checks before release
 

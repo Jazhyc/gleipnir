@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from experiments.release_serving.gleipnir2 import serve
+from experiments.release_serving.gleipnir2.stacks import BLACKWELL, HOPPER
 from gleipnir.serving import gleipnir2_server as server
 
 
@@ -49,31 +50,33 @@ def test_score_is_the_two_class_softmax():
         server.score_payload({**top, "token_id:15": -math.inf}, (15, 16), 7)
 
 
+def flags(args, stack=HOPPER):
+    return serve.serve_args(args, stack)
+
+
 def test_launcher_flags():
-    args = serve.serve_args(serve.parse(["--port", "9", "--", "--max-num-seqs", "2"]))
+    args = flags(serve.parse(["--port", "9", "--", "--max-num-seqs", "2"]))
     assert args[0] == serve.MODEL_DIR
     assert args[args.index("--port") + 1] == "9"
     assert args[args.index("--max-model-len") + 1] == "1048576"
     assert "--no-enable-prefix-caching" in args
     assert args[-2:] == ["--max-num-seqs", "2"]
     assert json.loads(args[args.index("--engram-config") + 1]) == {"cpu_offload": True}
-    cached = serve.serve_args(serve.parse(["--prefix-caching"]))
+    cached = flags(serve.parse(["--prefix-caching"]))
     assert "--enable-prefix-caching" in cached
     assert "--scheduler-cls" in cached and "--no-async-scheduling" in cached
     assert cached[cached.index("--max-num-active-seqs") + 1] == "1"
-    old = serve.serve_args(serve.parse(["--prefix-caching", "--order", "protect"]))
+    old = flags(serve.parse(["--prefix-caching", "--order", "protect"]))
     assert "--scheduler-cls" in old and "--max-num-active-seqs" not in old
-    plain = serve.serve_args(serve.parse(["--prefix-caching", "--order", "fcfs"]))
+    plain = flags(serve.parse(["--prefix-caching", "--order", "fcfs"]))
     assert "--scheduler-cls" not in plain and "--scheduler-cls" not in args
-    tier = serve.serve_args(
-        serve.parse(["--prefix-caching", "--kv-offload-gib", "150"])
-    )
+    tier = flags(serve.parse(["--prefix-caching", "--kv-offload-gib", "150"]))
     assert tier[tier.index("--kv-offloading-size") + 1] == "150"
     assert "--kv-offloading-size" not in cached
     with pytest.raises(SystemExit):
         serve.parse(["--kv-offload-gib", "150"])
     argv = "--prefix-caching --kv-offload-gib 150 --kv-offload-dir /kv".split()
-    disk = serve.serve_args(serve.parse(argv))
+    disk = flags(serve.parse(argv))
     config = json.loads(disk[disk.index("--kv-transfer-config") + 1])
     extra = config["kv_connector_extra_config"]
     assert extra["secondary_tiers"][0]["root_dir"] == "/kv"
@@ -114,12 +117,52 @@ def test_changed_weights_stop_the_server(tmp_path):
             server.wait()
 
 
-def test_gpu_check():
-    assert serve.check_gpu("NVIDIA H100 80GB HBM3, 580.105.08\n", False) == []
-    assert len(serve.check_gpu("NVIDIA H100 80GB HBM3, 570.1", False)) == 1
-    with pytest.raises(SystemExit):
-        serve.check_gpu("NVIDIA B200, 580.1", False)
-    assert serve.check_gpu("NVIDIA B200, 580.1", True)
+def test_gpu_picks_the_stack():
+    assert serve.check_gpu("NVIDIA H100 80GB HBM3, 580.105.08\n") == (HOPPER, [])
+    assert len(serve.check_gpu("NVIDIA H100 80GB HBM3, 570.1")[1]) == 1
+    for name, stack in (
+        ("NVIDIA H200", HOPPER),
+        ("NVIDIA H200 NVL", HOPPER),
+        ("NVIDIA B200", BLACKWELL),
+        ("NVIDIA B300 SXM6 AC", BLACKWELL),
+    ):
+        assert serve.check_gpu(f"{name}, 580.1") == (stack, [])
+    for name in ("NVIDIA GH200 480GB", "NVIDIA GB200", "NVIDIA A100-SXM4-80GB"):
+        with pytest.raises(SystemExit, match="serves on"):
+            serve.check_gpu(f"{name}, 580.1")
+        stack, warnings = serve.check_gpu(f"{name}, 580.1", "blackwell")
+        assert stack is BLACKWELL and "untested" in warnings[0]
+    with pytest.raises(SystemExit, match="hopper stack"):
+        serve.check_gpu("NVIDIA H100 PCIe, 580.1", "blackwell")
+
+
+def test_each_stack_needs_its_weights(tmp_path):
+    serve.check_weights(tmp_path, HOPPER)  # empty: downloaded later
+    fp8 = {"quantization_config": {"modules_to_not_convert": ["lm_head"]}}
+    groups = {"routed_experts": {}, "dense_projections": {}}
+    nvfp4 = {"quantization_config": {"config_groups": groups}}
+    experts_only = {"quantization_config": {"config_groups": {"routed_experts": {}}}}
+    for config, good in ((fp8, HOPPER), (nvfp4, BLACKWELL), (experts_only, None)):
+        for stack in (HOPPER, BLACKWELL):
+            for body in (config, {"text_config": config}):
+                (tmp_path / "config.json").write_text(json.dumps(body))
+                if stack is good:
+                    serve.check_weights(tmp_path, stack)
+                else:
+                    with pytest.raises(SystemExit, match="checkpoint"):
+                        serve.check_weights(tmp_path, stack)
+
+
+def test_server_environment(tmp_path):
+    given = {"GLEIPNIR_VLLM_TREES": str(tmp_path), "PYTHONPATH": "/repo"}
+    with pytest.raises(SystemExit, match="no patched vLLM"):
+        serve.environment(BLACKWELL, given)
+    (tmp_path / "blackwell/vllm").mkdir(parents=True)
+    (tmp_path / "blackwell/vllm/__init__.py").touch()
+    env = serve.environment(BLACKWELL, {**given, "GLEIPNIR_HC_FP4": "0"})
+    assert env["PYTHONPATH"] == f"{tmp_path}/blackwell:/repo"
+    assert env["GLEIPNIR_HC_FP4"] == "0"  # what the user sets wins
+    assert env["GLEIPNIR_QSA_KERNEL"] == "lean" and "GLEIPNIR_HC" not in env
 
 
 def test_old_cache_files_make_room(monkeypatch, tmp_path):

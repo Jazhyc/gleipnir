@@ -36,6 +36,16 @@ def library() -> ctypes.CDLL:
     return lib
 
 
+def sm103_kernels(device: Any) -> str | None:
+    """Why the kernels tested only on SM103 (B300) should not run, or None.
+    ``GLEIPNIR_TRY_SM100=1`` also lets them run on SM100 (B200), to test them."""
+    import torch
+
+    found = torch.cuda.get_device_capability(device)
+    tried = os.environ.get("GLEIPNIR_TRY_SM100") == "1"
+    return None if found == (10, 3) or tried and found == (10, 0) else "not SM103"
+
+
 def call(name: str, *args: Any) -> None:
     """Launch a kernel on PyTorch's current stream; tensors pass as pointers."""
     import torch
