@@ -28,7 +28,7 @@ else
   git -C "$ROOT" archive -o "$W/repository.tar" HEAD src experiments pyproject.toml
 fi
 if [ -n "${NATIVE:-}" ]; then cp "$NATIVE" "$W/native.tar"; else native "$W/native.tar"; fi
-cp "$D/requirements.txt" "$D/Dockerfile" "$W/"
+cp "$D/requirements.txt" "$D/Dockerfile" "$D/entrypoint.sh" "$D/../image/slim/start.sh" "$W/"
 cp "${TOKENIZER:?}" "$W/qwen4-tokenizer.json"
 tar -cf "$W/caches.tar" -T /dev/null
 for caches in ${CACHES:-}; do tar -Af "$W/caches.tar" "$caches"; done

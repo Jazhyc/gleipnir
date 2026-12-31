@@ -11,12 +11,12 @@ ENV DEBIAN_FRONTEND=noninteractive
 # The CUDA packages compile FlashInfer's and Triton's kernels at first use; their
 # static libraries (except nvcc's default cudart) are unused.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3.12 python3.12-dev python3.12-venv gcc g++ libnuma1 ca-certificates tini \
+        python3.12 python3.12-dev python3.12-venv gcc g++ libnuma1 ca-certificates tini openssh-server curl \
         cuda-nvcc-13-0 cuda-cudart-dev-13-0 cuda-cccl-13-0 cuda-nvrtc-dev-13-0 \
         libcublas-dev-13-0 libcusparse-dev-13-0 libcusolver-dev-13-0 \
         cuda-profiler-api-13-0 \
     && find /usr/local/cuda-13.0 \( -name '*_static*.a' -o -name '*.alt.*' \) ! -name libcudart_static.a -delete \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* && rm -f /etc/ssh/ssh_host_* && mkdir -p /run/sshd
 
 FROM base AS runtime
 COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /usr/local/bin/uv
@@ -62,4 +62,6 @@ ENV PATH=/opt/gleipnir/venv/bin:/usr/local/cuda-13.0/bin:/usr/local/sbin:/usr/lo
     DJ_JIT_CACHE_DIR=/opt/gleipnir/cache/deep_gemm
 WORKDIR /opt/gleipnir/repo
 EXPOSE 8000
-ENTRYPOINT ["/usr/bin/tini", "--", "/opt/gleipnir/venv/bin/python", "-m", "experiments.release_serving.gleipnir2.serve"]
+# Host keys are made at start (start.sh), so no two containers share one.
+COPY entrypoint.sh start.sh /
+ENTRYPOINT ["/usr/bin/tini", "--", "/entrypoint.sh"]

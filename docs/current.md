@@ -115,6 +115,9 @@ inventory: check the provider before assuming a machine or volume exists.
   only hash files.
 - Prefix-cached serving is opt-in
   ([decision](decisions/serving/prefix_cached_serving.md)).
+- Images and releases follow one
+  [standard](decisions/serving/serving_image_release_standard.md): SSH and command
+  options, defaults, candidate testing, cleanup and how numbers are published.
 - The released stack ships as the `gleipnir-serve` image built by
   [`release_serving`](../experiments/release_serving/README.md).
 - Instructions: [inference guide](agent_guides/inference.md).

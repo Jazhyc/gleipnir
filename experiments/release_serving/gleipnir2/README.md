@@ -41,6 +41,10 @@ with `--shm-size` of N + 16 GiB; the least recently used files are deleted to ke
 flag after `--`. Prompts may fill the model's window of 1,048,576 tokens; detection
 quality is measured up to 32K.
 
+**SSH and other commands.** With `PUBLIC_KEY` set (Runpod sets it), SSH starts beside the server,
+for that key only. A command after the image name runs instead of the server: `bash`, or
+`/start.sh` for SSH alone.
+
 With `--prefix-caching`, sessions evicted from the GPU stay in host memory. The cache
 takes the memory available to the container when it starts, within its memory limit,
 minus 30 GiB for the server and 19 GiB for the n-gram table where that is in host
@@ -52,7 +56,8 @@ H100, and more on hosts with more memory. A copy of `2.0` pulled before 20:49 UT
 
 | File | What it does |
 |---|---|
-| `serve.py` | Entrypoint: checks the GPU and checkpoint, sets the measured settings, starts the server |
+| `entrypoint.sh` | Runs `serve.py` with the options given, or another command; starts SSH if `PUBLIC_KEY` is set |
+| `serve.py` | Checks the GPU and checkpoint, sets the measured settings, starts the server |
 | `stacks.py` | The patches, settings and weights of the two GPU families |
 | `vllm_trees.py` | Makes a patched vLLM package for each family when the image is built |
 | `blackwell_*.json`, `native.sha256` | The B300 stack's activation ranges, and the hashes of its compiled kernels |
