@@ -23,7 +23,7 @@ Prompts are random words, so this measures speed only.
 | Gleipnir 4B, `protect` (vLLM 0.31) | 8.64 s | 89.0 s | 1,906 | 75% |
 
 - **`protect` meets its rule** (mean -57%, P99 -53%, requests +11%) and is the
-  image's order under `--prefix-caching`. At 8 and 16 sessions (seed 0) it
+  image's first order under `--prefix-caching`, since replaced by the joint order below. At 8 and 16 sessions (seed 0) it
   matches `fcfs`: means 0.18 and 0.29-0.31 s. Its gain is the order; it never had
   to move a block.
 - **The host tier meets its rule** (mean -84%, requests +27%) and is the option
@@ -102,10 +102,11 @@ Prompts are random words, so this measures speed only.
 
   Its frozen rule passed at 128 and missed at 32, on an estimated 25 ms for prompt handling
   that older passes lacked (median +14%, limit 10%). The `protect` row at 32 was measured
-  afterwards to replace that estimate and shows no slowdown. `protect` stays the default until the user
-  decides; the joint order is `--order joint`
+  afterwards to replace that estimate and shows no slowdown. The user therefore made
+  the joint order the image's default (2026-12-31; `--order protect` restores the old one)
   ([record](../../../experiments/serving/gleipnir2_h100/README.md#three-seeds-at-128-and-32-user-2026-12-31-frozen-before-its-runs)).
-  64, 16 and 8 sessions are not measured with it.
+  Per seed at 128, P99 went from 23.5 to 43.8, 22.5 to 16.9 and 20.4 to 18.7 s. 64, 16 and
+  8 sessions, and 32 or 128 without a host tier, are not measured with it.
 - **Time grows evenly with context**, without a step at 262K. Handling the prompt on the
   CPU was the larger part at 1M; with `gleipnir.serving.long_prompts` 2,048 new tokens take
   78 ms on 100K cached tokens (92 before) and 201 ms on 1M (354 before), scores identical

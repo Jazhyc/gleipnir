@@ -157,8 +157,8 @@ chose 32 for it and left out 64, 16 and 8.
     prompt handling the old passes lacked (its saving at 200K).
 - **Reported, not judged.** Every seed, P99 and maximum; and the new order's seed 0 at 128
   with the new prompt handling against the earlier pass without it (2.31 s, 0.61 s).
-- **Result: 128 passes, 32 misses, so the new order is not the default.** It is
-  `--order joint`; `protect` stays the default.
+- **Result: 128 passes, 32 misses, so the rule does not make the new order the
+  default.** It is `--order joint`; the user made it the default after the follow-up below.
 
   | Sessions | Seed | Mean, old to new | Median | P99 | Maximum | Requests |
   |---:|---:|---:|---:|---:|---:|---:|
@@ -179,8 +179,8 @@ chose 32 for it and left out 64, 16 and 8.
   - **Result:** with equal prompt handling the new order is no slower at 32. Seed averages,
     `protect` to `joint`: mean 0.318 to 0.217 s (-32%), median 0.112 to 0.110 s (-2%), P99
     3.8 to 2.5 s, maximum 8.7 to 10.8 s. The 25 ms was too much: the handling lowers
-    `protect`'s median by 7 ms (0.118 to 0.112 s). Whether `joint` becomes the default is the
-    user's decision.
+    `protect`'s median by 7 ms (0.118 to 0.112 s). The user then made
+    `joint` the default (2026-12-31).
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 

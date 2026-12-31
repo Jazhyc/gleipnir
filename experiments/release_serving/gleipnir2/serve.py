@@ -88,7 +88,7 @@ SCHEDULER_ARGS = [
     "--scheduler-cls", "gleipnir.serving.prefill_scheduler.PrefillScheduler",
     "--no-async-scheduling",
 ]  # fmt: skip
-# `--order joint`, for about 128 sessions: still one request at a time, but up to
+# `--order joint`, the default: still one request at a time, but up to
 # three long prompts can be paused for shorter ones, and up to four sessions loaded
 # back meanwhile.
 JOINT_ARGS = [
@@ -271,9 +271,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--order",
         choices=("protect", "joint", "fcfs"),
-        default="protect",
-        help="with --prefix-caching: cached requests first, the same with long prompts "
-        "paused for short ones (for about 128 sessions), or arrival order",
+        default="joint",
+        help="with --prefix-caching: short work first, pausing long prompts "
+        "for it (joint); cached requests first, no pauses (protect); arrival (fcfs)",
     )
     parser.add_argument(
         "--kv-offload-gib",

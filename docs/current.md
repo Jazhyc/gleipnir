@@ -16,9 +16,9 @@ inventory: check the provider before assuming a machine or volume exists.
   [version 2 image](../experiments/release_serving/gleipnir2/README.md), which
   serves Gleipnir 2 alone, is a release candidate; it keeps the n-gram table in
   host memory and serves 32 agent sessions with a mean wait of 2.0 s, or 0.31 s
-  with a host cache tier ([finding](findings/serving/gleipnir2_tracelab.md)). At 128
-  sessions `--order joint` with an SSD tier cuts the mean from 3.8 to 1.7 s; whether it
-  becomes the default is open. Neither the image nor the
+  with a host cache tier ([finding](findings/serving/gleipnir2_tracelab.md)). Its default
+  order (`--order joint`; user, 2026-12-31) with an SSD tier cuts the mean at 128 sessions
+  from 3.8 to 1.7 s. Neither the image nor the
   weights are published. Prompts may fill the 1M-token window; quality above
   32K is not measured and out of scope for now.
 - **Dropped for lack of funding (user, 2026-12-30):** the 1% and 0.1% FPR

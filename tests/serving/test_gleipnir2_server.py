@@ -60,9 +60,9 @@ def test_launcher_flags():
     cached = serve.serve_args(serve.parse(["--prefix-caching"]))
     assert "--enable-prefix-caching" in cached
     assert "--scheduler-cls" in cached and "--no-async-scheduling" in cached
-    assert "--max-num-active-seqs" not in cached and cached.count("--max-num-seqs") == 1
-    joint = serve.serve_args(serve.parse(["--prefix-caching", "--order", "joint"]))
-    assert joint[joint.index("--max-num-active-seqs") + 1] == "1"
+    assert cached[cached.index("--max-num-active-seqs") + 1] == "1"
+    old = serve.serve_args(serve.parse(["--prefix-caching", "--order", "protect"]))
+    assert "--scheduler-cls" in old and "--max-num-active-seqs" not in old
     plain = serve.serve_args(serve.parse(["--prefix-caching", "--order", "fcfs"]))
     assert "--scheduler-cls" not in plain and "--scheduler-cls" not in args
     tier = serve.serve_args(
