@@ -66,7 +66,10 @@ memory; under 8 GiB it stays off. It needs no `--shm-size`. The memory is taken 
 and kept, so set `--kv-offload-gib N` where several containers or other programs share
 a host, and `0` to turn it off. Filling it adds 16 to 21 s to the start for 168 GiB on an
 H100, and more on hosts with more memory. A copy of `2.0` pulled before 20:49 UTC on 2026-12-31
-(digest `cb75221f…`) lacks this, and one pulled before 22:03 UTC lacks SSH: pull again.
+(digest `cb75221f…`) lacks this, and one pulled before 22:03 UTC lacks SSH: pull again. On 2026-12-31 at 23:44 UTC `2.0` got its
+current help text (digest `69f5d8bb…`). Only that text changed from the version tested on a B200
+(`97b9f3ae…`, still tagged `2.0-rc11`): the rest of the code and the launch commands are the same, so it
+was not run on a GPU again.
 
 | File | What it does |
 |---|---|
