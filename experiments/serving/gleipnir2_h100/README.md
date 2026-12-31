@@ -145,7 +145,7 @@ loaded and waiting requests together before every step.
 One seed is one draw of sessions. The low-load rule above ran nowhere yet; the user
 chose 32 for it and left out 64, 16 and 8.
 
-- **Arms.** New: the joint order with stretch 2. Old: `prefill_scheduler.py` and `serve.py`
+- **Arms.** New: the short-first order with stretch 2. Old: `prefill_scheduler.py` and `serve.py`
   of commit `6e7dcd39`. Both with the prompt handling below, including the C++ parser.
   - 128 sessions, host tier with SSD: new on seeds 0-2, old on seeds 1 and 2. The old
     seed 0 pass (4.72 s, 3.55 s, 3,371 requests) stands; it had the old prompt handling.
@@ -158,7 +158,7 @@ chose 32 for it and left out 64, 16 and 8.
 - **Reported, not judged.** Every seed, P99 and maximum; and the new order's seed 0 at 128
   with the new prompt handling against the earlier pass without it (2.31 s, 0.61 s).
 - **Result: 128 passes, 32 misses, so the rule does not make the new order the
-  default.** It is `--order joint`; the user made it the default after the follow-up below.
+  default.** It is `--order short-first` (named `joint` during these runs); the user made it the default after the follow-up below.
 
   | Sessions | Seed | Mean, old to new | Median | P99 | Maximum | Requests |
   |---:|---:|---:|---:|---:|---:|---:|
@@ -177,10 +177,10 @@ chose 32 for it and left out 64, 16 and 8.
   is an estimate, so `protect` runs again on the three seeds with the current prompt
   handling, which also runs the default order's current code for the first time.
   - **Result:** with equal prompt handling the new order is no slower at 32. Seed averages,
-    `protect` to `joint`: mean 0.318 to 0.217 s (-32%), median 0.112 to 0.110 s (-2%), P99
+    `protect` to `short-first`: mean 0.318 to 0.217 s (-32%), median 0.112 to 0.110 s (-2%), P99
     3.8 to 2.5 s, maximum 8.7 to 10.8 s. The 25 ms was too much: the handling lowers
     `protect`'s median by 7 ms (0.118 to 0.112 s). The user then made
-    `joint` the default (2026-12-31).
+    `short-first` the default (2026-12-31).
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 

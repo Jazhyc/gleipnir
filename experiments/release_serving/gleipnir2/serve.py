@@ -65,7 +65,7 @@ ENVIRONMENT = {
     "GLEIPNIR_CANONICAL_SETTLE": "split",
     "GLEIPNIR_HC": "fp8up",
     "GLEIPNIR_SCHEDULER_POLICY": "protect",  # read only by SCHEDULER_ARGS' class
-    "GLEIPNIR_SCHEDULER_STRETCH": "2",  # read only with JOINT_ARGS
+    "GLEIPNIR_SCHEDULER_STRETCH": "2",  # read only with SHORT_FIRST_ARGS
     # Copying the loaded server process saves a second import of vLLM (8 s); vLLM
     # starts a fresh one by itself where that is unsafe.
     "VLLM_WORKER_MULTIPROC_METHOD": "fork",
@@ -88,10 +88,10 @@ SCHEDULER_ARGS = [
     "--scheduler-cls", "gleipnir.serving.prefill_scheduler.PrefillScheduler",
     "--no-async-scheduling",
 ]  # fmt: skip
-# `--order joint`, the default: still one request at a time, but up to
+# `--order short-first`, the default: still one request at a time, but up to
 # three long prompts can be paused for shorter ones, and up to four sessions loaded
 # back meanwhile.
-JOINT_ARGS = [
+SHORT_FIRST_ARGS = [
     *SCHEDULER_ARGS,
     "--max-num-seqs", "4",
     "--max-num-active-seqs", "1",
@@ -228,7 +228,11 @@ def serve_args(args: argparse.Namespace) -> list[str]:
     caching = ["--no-enable-prefix-caching"]
     if args.prefix_caching:
         caching = ["--enable-prefix-caching"]
-        orders = {"protect": SCHEDULER_ARGS, "joint": JOINT_ARGS, "fcfs": []}
+        orders = {
+            "protect": SCHEDULER_ARGS,
+            "short-first": SHORT_FIRST_ARGS,
+            "fcfs": [],
+        }
         caching += orders[args.order]
         if args.kv_offload_gib:
             caching += ["--kv-offloading-size", str(args.kv_offload_gib)]
@@ -270,10 +274,10 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--prefix-caching", action="store_true")
     parser.add_argument(
         "--order",
-        choices=("protect", "joint", "fcfs"),
-        default="joint",
-        help="with --prefix-caching: short work first, pausing long prompts "
-        "for it (joint); cached requests first, no pauses (protect); arrival (fcfs)",
+        choices=("protect", "short-first", "fcfs"),
+        default="short-first",
+        help="with --prefix-caching: short work first, pausing long prompts for it; "
+        "protect: cached requests first, no pauses; fcfs: arrival order",
     )
     parser.add_argument(
         "--kv-offload-gib",

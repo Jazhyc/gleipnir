@@ -23,7 +23,7 @@ Prompts are random words, so this measures speed only.
 | Gleipnir 4B, `protect` (vLLM 0.31) | 8.64 s | 89.0 s | 1,906 | 75% |
 
 - **`protect` meets its rule** (mean -57%, P99 -53%, requests +11%) and is the
-  image's first order under `--prefix-caching`, since replaced by the joint order below. At 8 and 16 sessions (seed 0) it
+  image's first order under `--prefix-caching`, since replaced by the short-first order below. At 8 and 16 sessions (seed 0) it
   matches `fcfs`: means 0.18 and 0.29-0.31 s. Its gain is the order; it never had
   to move a block.
 - **The host tier meets its rule** (mean -84%, requests +27%) and is the option
@@ -82,28 +82,28 @@ Prompts are random words, so this measures speed only.
   |---|---|---:|---:|---:|---:|---:|---:|
   | before | host | 5.42 s | 2.67 s | 7.4 s | 65 s | 603 s | 3,430 |
   | before | host + SSD | 4.72 s | 3.55 s | 9.4 s | **23 s** | **160 s** | 3,371 |
-  | joint, uncached tokens | host | 4.56 s | **0.50 s** | 2.4 s | 131 s | 617 s | 3,574 |
-  | joint, wait for size | host + SSD | **2.31 s** | 0.61 s | **2.1 s** | 44 s | 486 s | **3,839** |
+  | short-first, uncached tokens | host | 4.56 s | **0.50 s** | 2.4 s | 131 s | 617 s | 3,574 |
+  | short-first, wait for size | host + SSD | **2.31 s** | 0.61 s | **2.1 s** | 44 s | 486 s | **3,839** |
 
   The last row also has bookkeeping of 1.3 ms a step instead of 7. Both halves are needed: with
   the host tier alone 7.4M of 28.7M computed tokens were evicted ones, and those sessions
   waited minutes; with the SSD none were. The cost is the tail: 29 requests (0.8%) waited over a
   minute, against 10 before with the SSD, mostly sessions of over 200K new tokens.
-- **Over three seeds the joint order wins at 128 sessions and is no slower at 32**
+- **Over three seeds the short-first order wins at 128 sessions and is no slower at 32**
   (seed averages, requests summed; both orders with the prompt handling below, except
   the old order's seed 0 at 128):
 
   | Sessions | Order | Mean | P50 | P99 | Max | Requests |
   |---:|---|---:|---:|---:|---:|---:|
   | 128, SSD | `protect` | 3.83 s | 2.43 s | 22.1 s | **104 s** | 10,161 |
-  | 128, SSD | `joint` | **1.72 s** | **0.60 s** | 26.5 s | 254 s | **11,262** |
+  | 128, SSD | `short-first` | **1.72 s** | **0.60 s** | 26.5 s | 254 s | **11,262** |
   | 32 | `protect` | 0.318 s | 0.112 s | 3.8 s | **8.7 s** | 3,701 |
-  | 32 | `joint` | **0.217 s** | 0.110 s | **2.5 s** | 10.8 s | **3,955** |
+  | 32 | `short-first` | **0.217 s** | 0.110 s | **2.5 s** | 10.8 s | **3,955** |
 
   Its frozen rule passed at 128 and missed at 32, on an estimated 25 ms for prompt handling
   that older passes lacked (median +14%, limit 10%). The `protect` row at 32 was measured
   afterwards to replace that estimate and shows no slowdown. The user therefore made
-  the joint order the image's default (2026-12-31; `--order protect` restores the old one)
+  the short-first order the image's default (2026-12-31; `--order protect` restores the old one)
   ([record](../../../experiments/serving/gleipnir2_h100/README.md#three-seeds-at-128-and-32-user-2026-12-31-frozen-before-its-runs)).
   Per seed at 128, P99 went from 23.5 to 43.8, 22.5 to 16.9 and 20.4 to 18.7 s. 64, 16 and
   8 sessions, and 32 or 128 without a host tier, are not measured with it.
