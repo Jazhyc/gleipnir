@@ -45,10 +45,8 @@ Prompts are random words, so this measures speed only.
   | 128 | 5.42 s | 2.67 s | 67.6 s | 603 s | 3,430 | 94% |
 
   128 sessions got no more answers than 64: the server was busy throughout, and
-  took 139 s more to finish what was queued. Of its 739 s, about 315 s went to
-  20M new tokens and about 150 s to 9.5M evicted ones (at 63K tokens/s; 2M at 64
-  sessions). The other 270 s or so are the fixed cost of about 75 ms a request, served one at a
-  time. Under overload `protect` delays large
+  took 139 s more to finish what was queued. About 9.5M of
+  the 29.3M tokens it computed were evicted ones (2M at 64 sessions). Under overload `protect` delays large
   uncached sessions most: 35 requests waited over a minute, up to 603 s for a
   new 702K-token session.
 - **An SSD tier behind the host tier misses its rule** (same set and image, with
@@ -65,8 +63,17 @@ Prompts are random words, so this measures speed only.
   what a cache can: nothing is recomputed, the queue no longer takes 139 s to
   clear, and P99 falls 65%. But the GPU stays busy throughout, and sessions that
   would have waited minutes now compete with the rest, so the median rises.
-  Better caching has nothing left to save there; the new tokens (about 310 s of 600) and the
-  fixed cost of each request (about 85 ms) remain.
+  Better caching has nothing left to save there.
+- **Where the time goes** (server clock, 128 sessions with the SSD tier): a request
+  takes about 25 ms plus 20 ms per 1,000 new tokens and 20 ms per 100K tokens
+  of context. The 69 prompts with 64K or more new tokens, 2%, took 226 of about
+  600 s, at 46K tokens/s.
+- **Shortest-first order is lost once sessions must be loaded back.** vLLM starts
+  loads for every waiting request that fits and then serves those first, in
+  arrival order of the loads; `PrefillScheduler` does not reorder while any are
+  held. At 128 sessions 2,029 of 3,371 requests were admitted that way, the short
+  ones with a median wait of 5.0 s, against 0.4 s for short ones that it picked from the
+  GPU's cache. All results above with a host tier include this.
 - **vLLM's own file tier is slower.** It looks files up in the background (2.2 s mean
   wait at 128) and reads a session on one thread (1 GB/s; `ssd_tier` 7 GB/s). At 64
   sessions it gave 0.79 s, so differences of 0.1 s there are run-to-run noise.
