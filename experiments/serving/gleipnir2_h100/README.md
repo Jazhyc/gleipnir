@@ -144,6 +144,10 @@ and 0.16-0.23 s beyond 262K, but five or fewer sessions reach any range beyond i
 - **Reading.** The stack changes its block selection at 262,144 tokens. It causes a step if
   the median GPU time at 266K exceeds that at 258K by more than 20% in all three texts;
   a smaller difference means the replay's step came from its sessions.
+- **Result.** No step: 84.8 ms at 258K and 86.2 ms at 264K, alike in all three texts. The
+  time grows evenly, from 68 ms at 100K to 148 ms at 1M (about 9 ms per 100K). Outside
+  the engine, a request also spends 24 ms at 100K and 203 ms at 1M before it is
+  scheduled and after it is done.
 
 ```bash
 python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs --image gleipnir-serve:2.0-rc4
