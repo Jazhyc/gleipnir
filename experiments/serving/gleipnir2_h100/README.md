@@ -182,6 +182,34 @@ chose 32 for it and left out 64, 16 and 8.
     `protect`'s median by 7 ms (0.118 to 0.112 s). The user then made
     `short-first` the default (2026-12-31).
 
+### One B300 at 128 to 512 sessions (user, 2026-12-31; frozen before its runs)
+
+Questions: does the version 2 image's B300 stack work on vLLM 0.36.0, how many sessions
+does one B300 serve, and should its n-gram table be 4-bit? The adopted stack keeps
+the table in BF16 (38 GiB of GPU memory); the H100's 8-bit table is in host memory.
+
+A simulation of the trace (seeds 0-2, no server time) asks for 24-49K new tokens a second at 128
+sessions, 72-90K at 256 and 172-180K at 512, against 188K on the 96 trajectories.
+Distinct contexts reach 35-49M, 85-94M and 182-190M tokens.
+
+- **Stack check.** From `2.0-rc7`, with this checkout's code: a start from empty caches,
+  then two from captured ones with `check.py` against the scores of 2026-12-23
+  (`results/qwen4_latency/r4_trace`), and three identical 1M-token prompts. It passes
+  if repeats are identical and speed is within 5% of 187.7K tokens/s. Scores of another vLLM
+  build may move; the size of the shift is reported.
+- **4-bit table.** Same checks. The replay uses it if it is at most 1% slower and scores move by at
+  most 0.02 on average (a kernel change that kept ID quality moved them 0.018).
+  Shipping it, like the NVFP4 export itself, waits for an ID and OOD run, which needs the user's go-ahead.
+- **Replay.** `short-first` at its B300 speed (150K tokens/s), host tier as large as
+  `/dev/shm` allows (about 200 GiB) with the SSD tier behind it, seed 0, 600 s a pass: 128, then 256,
+  then 512 sessions. More seeds are a later decision.
+- **Hypothesis.** 128 and 256 keep up (median below 0.3 s); 512 saturates, since it leaves about 25 ms
+  a request.
+- **Reading.** A level keeps up if the requests completed reach at least 90% of the simulation's for
+  that seed and its median stays under 1 s. Mean, median, P99, maximum and cache hits are reported.
+- **Stop.** 512 is skipped if 256 does not keep up. A pass that fails, or never hits
+  the prefix cache, stops the runs until it is explained.
+
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 
 In the replay, requests adding 1-4K tokens took about 0.1 s up to 250K tokens of context
