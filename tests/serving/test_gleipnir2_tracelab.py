@@ -74,7 +74,9 @@ def test_score_checks_the_token_count():
         asyncio.run(go(4))
 
 
-def test_a_local_server_stops_with_its_children(tmp_path):
+def test_a_local_server_stops_with_its_children(monkeypatch, tmp_path):
+    monkeypatch.setattr(tracelab_replay, "SHARED_MEMORY", tmp_path)
+    (tmp_path / "vllm_offload_other").touch()
     script = "import subprocess, sys, time; subprocess.Popen(['sleep', '60']); "
     script += "print('up', flush=True); time.sleep(60)"
     log = tmp_path / "logs/server.log"
@@ -82,8 +84,10 @@ def test_a_local_server_stops_with_its_children(tmp_path):
     while "up" not in log.read_text():
         time.sleep(0.05)
     assert server.running() and len(server.members()) == 2
+    (tmp_path / "vllm_offload_own.mmap").touch()
     server.stop(seconds=5)
     assert not server.running() and not server.members()
+    assert [p.name for p in tmp_path.glob("vllm_*")] == ["vllm_offload_other"]
 
 
 def test_local_mode_starts_the_entrypoint(monkeypatch, tmp_path):

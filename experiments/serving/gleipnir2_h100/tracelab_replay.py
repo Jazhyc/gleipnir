@@ -102,10 +102,15 @@ def receipts(policy: str, folder: str) -> dict[str, str]:
     return env
 
 
+SHARED_MEMORY = Path("/dev/shm")
+OFFLOAD_FILES = "vllm_offload_*"
+
+
 class LocalServer:
     """The image's entrypoint as a child process, for a machine without Docker."""
 
     def __init__(self, command: list[str], env: dict[str, str], log: Path) -> None:
+        self.shared = set(SHARED_MEMORY.glob(OFFLOAD_FILES))
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("w") as handle:
             self.process = subprocess.Popen(
@@ -129,6 +134,12 @@ class LocalServer:
                 found.append(int(stat.parent.name))
         return found
 
+    def free_shared_memory(self) -> None:
+        """Remove the host tier's files, which a stopped server leaves behind and
+        which only end with the container."""
+        for path in set(SHARED_MEMORY.glob(OFFLOAD_FILES)) - self.shared:
+            path.unlink(missing_ok=True)
+
     def stop(self, seconds: float = 120.0) -> None:
         """End the server, its engine and the disk trimmer."""
         for number in (signal.SIGTERM, signal.SIGKILL):
@@ -139,6 +150,7 @@ class LocalServer:
             while time.monotonic() < deadline:
                 self.process.poll()
                 if not self.members():
+                    self.free_shared_memory()
                     return
                 time.sleep(0.5)
         raise RuntimeError("the server's processes did not stop")
