@@ -101,6 +101,20 @@ and new tokens at 14-32K and 23-49K a second against the GPU's 63K.
   threads; the rule stays the same and applies to that arm.
 - **Result.** Rule not met: mean latency at 128 fell 13% and requests 2%.
 
+### Interleaved scheduling (user, 2026-12-31; frozen before its runs)
+
+`protect` lost its order once sessions had to be loaded back
+([finding](../../../docs/findings/serving/gleipnir2_tracelab.md)), and a long prompt
+held the GPU until it finished. `PrefillScheduler._interleave` ranks running,
+loaded and waiting requests together before every step.
+
+- **Arms.** The new order against the runs above, both with the 150 GiB host tier
+  and no SSD: 128 and 64 sessions, seed 0, 600 s.
+- **Expected** from a simulation with no evictions and free loads: at 128 a mean of 2.0 s
+  and a median of 0.24 s, against 5.4 s and 2.7 s measured; P99 no better than 30 s.
+- **Rule.** It becomes the image's order if at 128 mean and median latency fall by at least
+  25%, no fewer requests complete, and at 64 mean latency does not rise.
+
 ```bash
 python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs --image gleipnir-serve:2.0-rc4
 ```

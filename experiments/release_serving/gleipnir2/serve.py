@@ -86,6 +86,11 @@ STEP_TOKENS = 32768  # longest piece of a prompt computed at once
 SCHEDULER_ARGS = [
     "--scheduler-cls", "gleipnir.serving.prefill_scheduler.PrefillScheduler",
     "--no-async-scheduling",
+    # Still one request at a time, but up to three long prompts can be paused for
+    # shorter ones, and up to four sessions loaded back meanwhile.
+    "--max-num-seqs", "4",
+    "--max-num-active-seqs", "1",
+    "--max-num-inflight-kv-loads", "4",
 ]  # fmt: skip
 
 

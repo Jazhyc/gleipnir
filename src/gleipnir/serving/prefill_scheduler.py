@@ -24,6 +24,14 @@ reordered by a policy read from `GLEIPNIR_SCHEDULER_POLICY`:
   both tiers (`gleipnir.serving.cache_displacement`). `displace_protect` does
   both. These costs only order the queue; nothing a client sees changes.
 
+On vLLM 0.36 `protect` also ranks prompts that are already running and sessions
+whose cache has been loaded back, which vLLM serves first, in the order their
+loads started. It then runs the best of all three (`_interleave`). With
+`--max-num-seqs` above 1 and `--max-num-active-seqs 1` a short request can
+therefore run between two steps of a long prompt, which keeps its place and its
+blocks; still one request runs at a time. `--max-num-inflight-kv-loads` bounds the
+loads kept going meanwhile.
+
 Ties keep arrival order. Stock vLLM's FCFS scheduler is the baseline and needs
 no custom class. The lookup is the one vLLM's own admission uses
 (`KVCacheManager.get_computed_blocks`), which records no cache statistics.
@@ -283,6 +291,14 @@ def settings(environ: dict[str, str]) -> tuple[str, float]:
     return policy, lam
 
 
+def move(source: Any, target: Any) -> None:
+    """Put every request of one vLLM queue at the front of another."""
+    requests = list(source)
+    source.remove_requests(requests)
+    for request in reversed(requests):
+        target.prepend_request(request)
+
+
 def free_blocks(queue: Any) -> Iterable[Any]:
     """vLLM's free-block queue from its head (the next block evicted)."""
     block = queue.fake_free_list_head.next_free_block
@@ -420,6 +436,13 @@ class PrefillScheduler(Scheduler):
         self.gleipnir_admissions = Path(admissions) if admissions else None
         self.gleipnir_seen: set[bytes] = set()
         self.gleipnir_decisions: dict[str, dict[str, Any]] = {}
+        # vLLM 0.36 with one request running at a time; 0.31 has no such queue.
+        self.gleipnir_interleaves = (
+            self.gleipnir_policy == "protect"
+            and hasattr(self, "async_kv_waiting")
+            and getattr(self, "max_num_active_reqs", None) == 1
+        )
+        self.gleipnir_plain = False  # the next step is left to vLLM's own order
         self.gleipnir_receipt = {
             "policy": self.gleipnir_policy,
             "lambda_tokens_per_second": self.gleipnir_lambda,
@@ -437,18 +460,28 @@ class PrefillScheduler(Scheduler):
             "protected_chunks": 0,
             "head_displacement_tokens": 0.0,
             "admissions": 0,
+            "interleaves": self.gleipnir_interleaves,
+            "pauses": 0,
+            "loads": 0,
+            "plain_steps": 0,
         }
         self._write_receipt()
 
-    def _cached_tokens(self, request: Any) -> float:
-        """Tokens a request need not recompute, host hits discounted."""
-        computed = self.kv_cache_manager.get_computed_blocks(request)[1]
-        local = max(computed, request.num_computed_tokens)
+    def _hits(self, request: Any) -> tuple[int, int]:
+        """A request's tokens cached on the GPU, and those a load would add."""
+        if request.num_computed_tokens:  # running, or its load has its blocks
+            return request.num_computed_tokens, 0
+        local = self.kv_cache_manager.get_computed_blocks(request)[1]
         if self.gleipnir_host is None:
-            return local
+            return local, 0
         host = self.gleipnir_host(request, local)
         if host:
             self.gleipnir_receipt["host_priced"] += 1
+        return local, host
+
+    def _cached_tokens(self, request: Any) -> float:
+        """Tokens a request need not recompute, host hits discounted."""
+        local, host = self._hits(request)
         return local + (1.0 - self.gleipnir_host_cost) * host
 
     def _view(self) -> CacheView | None:
@@ -467,7 +500,85 @@ class PrefillScheduler(Scheduler):
             receipt["host_order_unavailable"] += 1
         return view
 
-    def schedule(self, *args, **kwargs):
+    def _interleave(self, *args, **kwargs):
+        """One vLLM step that runs the cheapest request, whatever queue it is in.
+
+        vLLM continues running prompts first, then admits requests that hold
+        blocks (loaded sessions), then waiting ones. For the step, everything
+        ranked behind the chosen request is taken out of its way, and the cheapest
+        requests that need a load go to the queue vLLM starts loads from while
+        another request runs.
+        """
+        receipt, running = self.gleipnir_receipt, list(self.running)
+        move(self.async_kv_waiting, self.waiting)
+        holding, waiting = list(self.kv_holding_waiting), list(self.waiting)
+        ready = [r for r in holding if self._can_start_waiting(r)]
+        view = self._view() if waiting else None
+        start = time.perf_counter()
+        needs_load = set()
+
+        def cached(request: Any) -> float:
+            local, host = self._hits(request)
+            if host:
+                needs_load.add(request.request_id)
+            return local + (1.0 - self.gleipnir_host_cost) * host
+
+        order = ordered(
+            [*running, *ready, *waiting],
+            cached,
+            time.time(),
+            self.gleipnir_policy,
+            self.gleipnir_lambda,
+        )
+        if len(running) >= self.max_num_running_reqs:  # no slot for another
+            order = [r for r in order if r in running or r.request_id in needs_load]
+        chosen = next((r for r in order if r.request_id not in needs_load), None)
+        spare = (self.scheduler_config.max_num_inflight_kv_loads or 1) - len(holding)
+        loads = [r for r in order if r.request_id in needs_load][: max(0, spare)]
+        receipt["orderings"] += 1
+        receipt["ordering_seconds"] += time.perf_counter() - start
+        receipt["longest_queue"] = max(receipt["longest_queue"], len(waiting))
+        receipt["pauses"] += bool(running) and chosen not in running
+        receipt["loads"] += len(loads)
+        if view is not None:
+            admitted = [r for r in (*loads, chosen) if r is not None and r in waiting]
+            for request in admitted:
+                if request.request_id not in self.gleipnir_decisions:
+                    self._decide(view, request)
+            if admitted:
+                blocks, chunks = view.protect(admitted[0])
+                receipt["protected_blocks"] += blocks
+                receipt["protected_chunks"] += chunks
+        self._write_receipt()
+
+        rest = [r for r in order if r in waiting and r not in loads and r is not chosen]
+        rest += [r for r in waiting if r not in order]
+        self.waiting.remove_requests(waiting)
+        for request in ([chosen] if chosen in waiting else []) + rest:
+            self.waiting.add_request(request)
+        for request in loads:
+            self.async_kv_waiting.add_request(request)
+        aside = [r for r in holding if r is not chosen]
+        self.kv_holding_waiting.remove_requests(aside)
+        paused = [r for r in running if r is not chosen]
+        self.running = [r for r in running if r is chosen]
+        try:
+            output = Scheduler.schedule(self, *args, **kwargs)
+        finally:
+            self.running = self.running + paused
+            for request in aside:
+                self.kv_holding_waiting.add_request(request)
+            move(self.async_kv_waiting, self.waiting)
+        # Blocks held by what was set aside can keep the chosen request from
+        # fitting; vLLM's own order, which can free them, then takes a step.
+        self.gleipnir_plain = (
+            chosen is not None
+            and bool(paused or aside)
+            and not output.total_num_scheduled_tokens
+        )
+        return output
+
+    def _reorder(self) -> None:
         view = None
         if (
             self.waiting
@@ -503,7 +614,15 @@ class PrefillScheduler(Scheduler):
                 receipt["protected_chunks"] += chunks
                 receipt["view_seconds"] += time.perf_counter() - start
             self._write_receipt()
-        output = super().schedule(*args, **kwargs)
+
+    def schedule(self, *args, **kwargs):
+        if self.gleipnir_interleaves and not self.gleipnir_plain:
+            output = self._interleave(*args, **kwargs)
+        else:
+            self.gleipnir_receipt["plain_steps"] += self.gleipnir_plain
+            self.gleipnir_plain = False
+            self._reorder()
+            output = super().schedule(*args, **kwargs)
         if self.gleipnir_admissions is not None:
             self._record(output)
         if self.gleipnir_host is not None:
