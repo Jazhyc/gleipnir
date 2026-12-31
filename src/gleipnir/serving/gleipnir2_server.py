@@ -15,29 +15,48 @@ ids from ``gleipnir.training.backends.qwen4_tokenizer.render_ids`` do not.
 from __future__ import annotations
 
 import math
+from functools import cache
 from typing import Annotated, Any
-
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
 ENDPOINT = "/v1/monitor/score"
 VLLM_VERSION = "0.36.0"
-TokenId = Annotated[StrictInt, Field(ge=0)]
+REQUEST_SCHEMA = {
+    "type": "object",
+    "required": ["prompt"],
+    "additionalProperties": False,
+    "properties": {
+        "model": {"type": "string", "default": "monitor"},
+        "prompt": {
+            "anyOf": [
+                {"type": "string", "minLength": 1},
+                {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {"type": "integer", "minimum": 0},
+                },
+            ]
+        },
+    },
+}
 
 
-class ScoreRequest(BaseModel):
-    """One complete monitoring prompt; no generation options."""
+@cache
+def request_decoder() -> Any:
+    """Parses and checks a request body in one pass over its token ids."""
+    import msgspec
 
-    model_config = ConfigDict(extra="forbid")
-    model: StrictStr = "monitor"
-    prompt: (
-        Annotated[StrictStr, Field(min_length=1)]
-        | Annotated[list[TokenId], Field(min_length=1)]
+    text = Annotated[str, msgspec.Meta(min_length=1)]
+    token = Annotated[int, msgspec.Meta(ge=0, le=2**31 - 1)]
+    ids = Annotated[list[token], msgspec.Meta(min_length=1)]
+    request = msgspec.defstruct(
+        "ScoreRequest",
+        [("prompt", text | ids), ("model", str, "monitor")],
+        forbid_unknown_fields=True,
     )
+    return msgspec.json.Decoder(request)
 
 
-def completion_fields(
-    request: ScoreRequest, decision_ids: tuple[int, int]
-) -> dict[str, Any]:
+def completion_fields(request: Any, decision_ids: tuple[int, int]) -> dict[str, Any]:
     """The completions request that scores ``request``."""
     ids = list(decision_ids)
     return {
@@ -79,8 +98,10 @@ def decision_token_ids(tokenizer: Any) -> tuple[int, int]:
 
 def install_score_api(decision_ids: tuple[int, int]) -> None:
     """Add the endpoint to the app vLLM builds."""
+    import msgspec
     import vllm
     from fastapi import Depends, Request
+    from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse, Response
     from vllm.entrypoints.launchers.api_server import routers
     from vllm.entrypoints.openai.completion.protocol import (
@@ -99,9 +120,11 @@ def install_score_api(decision_ids: tuple[int, int]) -> None:
 
     async def score(request, raw_request):
         handler = raw_request.app.state.openai_serving_completion
-        result = await handler.create_completion(
-            CompletionRequest(**completion_fields(request, decision_ids)), raw_request
-        )
+        fields = completion_fields(request, decision_ids)
+        # The ids are checked already; assigning them does not check them again.
+        completion = CompletionRequest(**{**fields, "prompt": "0"})
+        completion.prompt = fields["prompt"]
+        result = await handler.create_completion(completion, raw_request)
         if isinstance(result, ErrorResponse):
             return JSONResponse(result.model_dump(), status_code=result.error.code)
         if not isinstance(result, CompletionResponse):
@@ -111,18 +134,29 @@ def install_score_api(decision_ids: tuple[int, int]) -> None:
             score_payload(top, decision_ids, result.usage.prompt_tokens)
         )
 
-    # FastAPI needs the real types; annotations are strings in this module.
-    score.__annotations__ = {
-        "request": ScoreRequest,
-        "raw_request": Request,
-        "return": Response,
-    }
     wrapped = with_cancellation(load_aware_call(score))
+
+    async def endpoint(raw_request):
+        body = await raw_request.body()
+        try:
+            request = request_decoder().decode(body)
+        except (msgspec.MsgspecError, UnicodeDecodeError) as error:
+            raise RequestValidationError([str(error)]) from None
+        return await wrapped(request, raw_request)
+
+    # FastAPI needs the real types; annotations are strings in this module.
+    endpoint.__annotations__ = {"raw_request": Request, "return": Response}
+    body = {"required": True, "content": {"application/json": {}}}
+    body["content"]["application/json"]["schema"] = REQUEST_SCHEMA
     register = routers.register_api_routers
 
     def register_with_score(args, app, supported_tasks, model_config=None):
         register(args, app, supported_tasks, model_config)
-        app.post(ENDPOINT, dependencies=[Depends(validate_json_request)])(wrapped)
+        app.post(
+            ENDPOINT,
+            dependencies=[Depends(validate_json_request)],
+            openapi_extra={"requestBody": body},
+        )(endpoint)
 
     routers.register_api_routers = register_with_score
     # Modules that imported the function by name before this call.
@@ -138,8 +172,10 @@ def main() -> None:
 
     from vllm.entrypoints.cli.main import main as vllm_main
 
+    from gleipnir.serving import long_prompts
     from gleipnir.training.backends.qwen4_tokenizer import load_reference_tokenizer
 
+    long_prompts.install()
     model = Path(sys.argv[1])
     install_score_api(decision_token_ids(load_reference_tokenizer(model)))
     sys.argv = ["vllm", "serve", *sys.argv[1:]]

@@ -90,9 +90,11 @@ Prompts are random words, so this measures speed only.
   waited minutes; with the SSD none were. The cost is the tail: 29 requests (0.8%) waited over a
   minute, against 10 before with the SSD, mostly sessions of over 200K new tokens.
   64 sessions and fewer are not measured with this order.
-- **GPU time grows evenly with context**: 2,048 new tokens take 68 ms after 100K cached
-  tokens and 148 ms after 1M, without a step at 262K
+- **Time grows evenly with context**, without a step at 262K. Handling the prompt on the
+  CPU was the larger part at 1M; with `gleipnir.serving.long_prompts` 2,048 new tokens take
+  78 ms on 100K cached tokens (92 before) and 201 ms on 1M (354 before), scores identical
   ([test](../../../experiments/serving/gleipnir2_h100/README.md#context-length-and-request-time-user-2026-12-31-frozen-before-its-run)).
+  The replays above ran without it.
 - **vLLM's own file tier is slower.** It looks files up in the background (2.2 s mean
   wait at 128) and reads a session on one thread (1 GB/s; `ssd_tier` 7 GB/s). At 64
   sessions it gave 0.79 s, so differences of 0.1 s there are run-to-run noise.

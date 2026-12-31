@@ -37,6 +37,8 @@ POLICIES = ("fcfs", "protect")
 SOURCES = (
     "src/gleipnir/serving/prefill_scheduler.py",
     "src/gleipnir/serving/ssd_tier.py",
+    "src/gleipnir/serving/gleipnir2_server.py",
+    "src/gleipnir/serving/long_prompts.py",
     "experiments/release_serving/gleipnir2/serve.py",
 )
 
@@ -61,7 +63,7 @@ def docker_command(
     if policy != "fcfs":
         command += ["-e", "GLEIPNIR_SCHEDULER_RECEIPT=/receipts/scheduler.json"]
         command += ["-e", "GLEIPNIR_SCHEDULER_ADMISSIONS=/receipts/admissions.jsonl"]
-    if source:  # this checkout's scheduler and entry point, not the image's
+    if source:  # this checkout's files, not the image's
         for name in SOURCES:
             command += ["-v", f"{ROOT / name}:/opt/gleipnir/repo/{name}:ro"]
     if offload_gib:

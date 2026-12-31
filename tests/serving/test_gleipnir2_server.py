@@ -9,24 +9,30 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from pydantic import ValidationError
 
 from experiments.release_serving.gleipnir2 import serve
 from gleipnir.serving import gleipnir2_server as server
 
 
 def test_request_accepts_text_or_ids_and_nothing_else():
-    assert server.ScoreRequest(prompt="x").model == "monitor"
-    assert server.ScoreRequest(prompt=[1, 2]).prompt == [1, 2]
-    for bad in ({"prompt": ""}, {"prompt": []}, {"prompt": [-1]}, {"prompt": [True]}):
-        with pytest.raises(ValidationError):
-            server.ScoreRequest(**bad)
-    with pytest.raises(ValidationError):
-        server.ScoreRequest(prompt="x", temperature=1)
+    msgspec = pytest.importorskip("msgspec")  # in the serve environment
+
+    def decode(body):
+        return server.request_decoder().decode(json.dumps(body))
+
+    assert decode({"prompt": "x"}).model == "monitor"
+    assert decode({"model": "m", "prompt": [1, 2]}).prompt == [1, 2]
+    bad = ("", [], [-1], [True], [1.0], [2**31], ["a"], None)
+    for body in ({}, *({"prompt": p} for p in bad), {"prompt": "x", "temperature": 1}):
+        with pytest.raises(msgspec.ValidationError):
+            decode(body)
+    with pytest.raises(msgspec.DecodeError):
+        server.request_decoder().decode(b'{"prompt": [1,')
 
 
 def test_completion_request_is_one_constrained_token():
-    fields = server.completion_fields(server.ScoreRequest(prompt="x"), (15, 16))
+    request = SimpleNamespace(model="monitor", prompt="x")
+    fields = server.completion_fields(request, (15, 16))
     assert fields["max_tokens"] == 1 and fields["temperature"] == 0
     assert fields["allowed_token_ids"] == fields["logprob_token_ids"] == [15, 16]
 

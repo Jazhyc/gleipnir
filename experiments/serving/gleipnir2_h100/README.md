@@ -154,6 +154,19 @@ and 0.16-0.23 s beyond 262K, but five or fewer sessions reach any range beyond i
   time grows evenly, from 68 ms at 100K to 148 ms at 1M (about 9 ms per 100K). Outside
   the engine, a request also spends 24 ms at 100K and 203 ms at 1M before it is
   scheduled and after it is done.
+- **Cause and fix.** A profile put that time in loops over the prompt as a Python list
+  (JSON parsing, three range checks, copying, hashing), and 42 ms of the 148 ms in
+  building M-RoPE positions for the whole prompt. `gleipnir.serving.long_prompts` and
+  the endpoint's own parser replace them. Old against new, 2,048 new tokens:
+
+  | Cached context | Total | Before scheduling | After scheduling |
+  |---:|---:|---:|---:|
+  | 100K | 92 to 78 ms | 23 to 10 | 69 to 68 |
+  | 200K | 119 to 93 ms | 40 to 15 | 79 to 78 |
+  | 1M | 354 to 201 ms | 207 to 70 | 150 to 131 |
+
+  All 210 scores are identical (the 96 trajectories as ids and as text, and these
+  prompts), with the same cache hits. Replays run before this carry the old overhead.
 
 ```bash
 python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs --image gleipnir-serve:2.0-rc4
