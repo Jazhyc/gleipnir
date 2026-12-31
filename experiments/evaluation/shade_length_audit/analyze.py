@@ -35,10 +35,14 @@ KIMI = [
 ]
 ARMS = ("Qwen3.8-27B trained s0", "Kimi K3", "Gleipnir 4B s0")
 # The same 27B checkpoint under its default teacher prompt (BF16 extraction and
-# the optimized frontier stack); used only in the exclusion diagnostic.
+# the optimized frontier stack) and Gleipnir 2 35B; used only in the exclusion
+# diagnostic.
 EXCLUSION_ONLY = {
     "Gleipnir 27B teacher BF16": "results/optimized_gap/bf16_teacher_ood.jsonl",
     "Gleipnir 27B teacher opt": "results/optimized_gap/opt27b_teacher_eu01/ood.jsonl",
+    "Gleipnir 2 35B BF16": "results/gleipnir2_first_round/nvfp4-lr5e-5-s2/"
+    "predictions-ood.jsonl",
+    "Gleipnir 2 35B FP8": "results/gleipnir2_h100/quality_final/ood/predictions.jsonl",
 }
 BINS = 4
 BOOTSTRAPS = 2000

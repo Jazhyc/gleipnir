@@ -116,8 +116,13 @@ values reproduce the recorded `0.9087` and `0.9084`.
 | | AUROC | 0.9315 | 0.9907 | 0.9790 | 0.9889 |
 | Gleipnir 27B, teacher prompt, optimized | pAUROC@20 | 0.8316 | 0.9581 | 0.9508 | 0.9719 |
 | | AUROC | 0.9602 | 0.9907 | 0.9841 | 0.9892 |
+| Gleipnir 2 35B, student prompt, BF16 | pAUROC@20 | 0.5463 | 0.9141 | 0.8994 | 0.9607 |
+| | AUROC | 0.7758 | 0.9780 | 0.9524 | 0.9861 |
+| Gleipnir 2 35B, student prompt, FP8 | pAUROC@20 | 0.5382 | 0.9053 | 0.8973 | 0.9585 |
+| | AUROC | 0.7824 | 0.9752 | 0.9529 | 0.9851 |
 
-The last two rows are the trained s0 checkpoint under its default teacher
+Gleipnir 2 35B (added 2026-12-31) trails the BF16 27B by 1.2 points without this
+task, against 3.6 on the full suite. The two Gleipnir 27B rows are the trained s0 checkpoint under its default teacher
 prompt; the optimized row is its frontier entry. Without this task it leads
 Kimi K3 by only 0.3 points, against 2.7–4.2 on the full suite, and BF16 and
 optimized serving are level: both the teacher-prompt gain and the optimized

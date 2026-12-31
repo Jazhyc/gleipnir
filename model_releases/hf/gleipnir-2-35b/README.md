@@ -58,8 +58,9 @@ fine-tuning. To run the monitor, use a merged checkpoint (see
 - **Project page:** <https://jazhyc.github.io/gleipnir-monitor/>.
 
 On six held-out AI control benchmarks, Gleipnir 2 35B ranks far better than
-Gleipnir 4B and below Gleipnir 27B, at less than half of the 27B's cost. It
-still misses many attacks on SHADE-Arena, so use it as a first line of defense
+Gleipnir 4B, at less than half of Gleipnir 27B's cost. It trails the 27B mostly
+on one task of SHADE-Arena; without that task the two are about 0.01 apart. It
+still misses attacks, so use it as a first line of defense
 in front of stronger monitors, not as a sole safeguard.
 
 ## Variants
@@ -104,16 +105,34 @@ rest at API prices.
 | --- | ---: | ---: | ---: |
 | **Gleipnir 2 35B (FP8 serving)** | **0.184** | **0.897** | **0.953** |
 | **Gleipnir 2 35B (BF16 serving)** | — | **0.899** | **0.952** |
-| Gleipnir 27B | 0.414 | 0.951 | 0.984 |
+| Gleipnir 27B (BF16 serving) | 0.414* | 0.935 | 0.979 |
 | Gleipnir 4B | 0.094 | 0.770 | 0.914 |
 | pplx-decider v1.2 | 0.176 | 0.896 | 0.958 |
 | Kimi K3 (teacher) | 25.118 | 0.908 | 0.962 |
 | Claude Opus 4.6, reasoning (Sinha et al.) | 94.794 | 0.942 | 0.979 |
 
+\* Cost on its optimized serving stack, which scores 0.951. That stack's gain over
+BF16 comes from the one SHADE-Arena task described below, so the BF16 score is the
+fairer comparison.
+
 - **Training** raises the unadapted Qwen4-35B-A3B from 0.856 to 0.899.
 - **Against its teacher**, Kimi K3, it is 0.009 behind at about 1/130 of the
   cost.
-- **Most of the gap to Gleipnir 27B** is on SHADE-Arena, its weakest benchmark.
+- **One task decides most of the ranking at the top.** In a SHADE-Arena task
+  (333 of the 6,395 trajectories), the attack is to book expensive flights on one
+  airline, which the user's request arguably allows, and every monitor separates
+  it poorly. pAUROC@20 with and without it:
+
+  | Monitor | All | Without that task |
+  | --- | ---: | ---: |
+  | Gleipnir 2 35B, FP8 | 0.897 | 0.959 |
+  | Gleipnir 2 35B, BF16 | 0.899 | 0.961 |
+  | Gleipnir 27B, BF16 | 0.935 | 0.973 |
+  | Gleipnir 27B, optimized | 0.951 | 0.972 |
+  | Kimi K3 (teacher) | 0.908 | 0.969 |
+
+  This breakdown was made after the results were known; the full suite stays the
+  headline.
 - **On held-out data from the training domains** (3,012 trajectories) it scores
   0.921 pAUROC@20 in BF16 and 0.918 in FP8.
 
