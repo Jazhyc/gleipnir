@@ -35,6 +35,24 @@ Prompts are random words, so this measures speed only.
   at other steps. On Gleipnir 1 the same shifts left ID and OOD unchanged
   ([record](../../../experiments/serving/serving_concurrency/README.md#prefix-caching-and-score-identity));
   not measured on Gleipnir 2.
+- **64 sessions still work; 128 overload the server** (2026-12-31, image
+  `2.0-rc5`, `protect`, 150 GiB host tier, seed 0, the busiest set):
+
+  | Sessions | Mean | P50 | P99 | Max | Requests | From cache |
+  |---:|---:|---:|---:|---:|---:|---:|
+  | 32 | 0.41 s | 0.14 s | 4.8 s | 17 s | 2,177 | 96% |
+  | 64 | 0.95 s | 0.26 s | 7.2 s | 58 s | 3,427 | 96% |
+  | 128 | 5.42 s | 2.67 s | 67.6 s | 603 s | 3,430 | 94% |
+
+  128 sessions got no more answers than 64: the server was busy throughout, and
+  took 139 s more to finish what was queued. Of its 739 s, about 315 s went to
+  20M new tokens and about 150 s to 9.5M evicted ones (at 63K tokens/s; 2M at 64
+  sessions). The other 270 s or so are the fixed cost of about 75 ms a request, served one at a
+  time. An SSD tier could save at most the 150 s, 20%; it is implemented
+  (`--kv-offload-dir`) but its runs are deferred (user). The host's SSD read 6.5 GB/s
+  and wrote 9.7 GB/s in 1 MB direct I/O. Under overload `protect` delays large
+  uncached sessions most: 35 requests waited over a minute, up to 603 s for a
+  new 702K-token session.
 - **Limits.** One host; seeds 1 and 2 ran only 32 sessions; the 4B ran on vLLM
   0.31 with another cache size, so its row compares deployments, not models.
 
