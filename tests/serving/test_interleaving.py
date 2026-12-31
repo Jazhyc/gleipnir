@@ -28,9 +28,9 @@ class FakeVllm:
     def __init__(self, slots=4, loads=4):
         self.policy = SimpleNamespace(value="fcfs")
         self.scheduler_config = SimpleNamespace(
-            max_num_seqs=slots, max_num_inflight_kv_loads=loads
+            max_num_seqs=slots, max_num_active_seqs=1, max_num_inflight_kv_loads=loads
         )
-        self.max_num_running_reqs, self.max_num_active_reqs = slots, 1
+        self.max_num_running_reqs = slots
         self.running, self.requests, self.loading = [], {}, {}
         self.waiting, self.kv_holding_waiting = Queue(), Queue()
         self.async_kv_waiting = Queue()

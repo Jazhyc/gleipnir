@@ -7,6 +7,7 @@ The replay, its windows and its seeds are those the Gleipnir 4B was measured
 with (`experiments/serving/prefill_scheduling`). Starts the image with prefix
 caching, runs every pass that has no result file yet, and stops it. `fcfs` is
 arrival order; `protect`, the image's default, serves cached requests first;
+`joint` also ranks running and loaded requests and pauses long prompts;
 `--offload-gib` adds vLLM's host-memory tier behind the GPU's prefix cache.
 """
 
@@ -32,7 +33,7 @@ OUT = ROOT / "results/gleipnir2_h100/tracelab"
 LOGS = ROOT / "logs/lambda/gleipnir2_h100/tracelab"
 NAME = "gleipnir2-tracelab"
 CONTEXT = 1_048_576
-POLICIES = ("fcfs", "protect")
+POLICIES = ("fcfs", "protect", "joint")
 
 
 SOURCES = (

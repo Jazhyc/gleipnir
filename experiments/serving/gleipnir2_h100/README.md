@@ -157,6 +157,25 @@ chose 32 for it and left out 64, 16 and 8.
     prompt handling the old passes lacked (its saving at 200K).
 - **Reported, not judged.** Every seed, P99 and maximum; and the new order's seed 0 at 128
   with the new prompt handling against the earlier pass without it (2.31 s, 0.61 s).
+- **Result: 128 passes, 32 misses, so the new order is not the default.** It is
+  `--order joint`; `protect` stays the default.
+
+  | Sessions | Seed | Mean, old to new | Median | P99 | Maximum | Requests |
+  |---:|---:|---:|---:|---:|---:|---:|
+  | 128 | 0 | 4.72 to 2.32 s | 3.55 to 0.62 s | 23.5 to 43.8 s | 160 to 481 s | 3,371 to 3,845 |
+  | 128 | 1 | 3.26 to 1.42 s | 1.75 to 0.56 s | 22.5 to 16.9 s | 80 to 138 s | 3,291 to 3,635 |
+  | 128 | 2 | 3.50 to 1.40 s | 1.97 to 0.63 s | 20.4 to 18.7 s | 71 to 142 s | 3,499 to 3,782 |
+  | 32 | 0 | 0.413 to 0.280 s | 0.140 to 0.127 s | 4.8 to 3.4 s | 17 to 22 s | 2,177 to 2,355 |
+  | 32 | 1 | 0.293 to 0.201 s | 0.111 to 0.104 s | 3.5 to 2.4 s | 4.9 to 5.1 s | 866 to 872 |
+  | 32 | 2 | 0.227 to 0.170 s | 0.104 to 0.099 s | 3.3 to 1.5 s | 4.3 to 5.0 s | 727 to 728 |
+
+  128: mean 3.83 to 1.72 s (-55%), median 2.43 to 0.60 s (-75%), requests 10,161 to
+  11,262. 32 with the 25 ms added: mean 0.311 to 0.242 s, but median 0.118 to 0.135 s
+  (+14%, limit 10%). The prompt handling did not move seed 0 at 128 (2.31 to 2.32 s,
+  median 0.61 to 0.62 s): waiting for the GPU dominates there.
+- **Follow-up at 32 (chosen after that result; it does not change the verdict).** The 25 ms
+  is an estimate, so `protect` runs again on the three seeds with the current prompt
+  handling, which also runs the default order's current code for the first time.
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 

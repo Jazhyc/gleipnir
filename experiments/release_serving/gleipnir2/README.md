@@ -21,7 +21,8 @@ curl -s localhost:8000/v1/monitor/score -H 'content-type: application/json' -d '
 The answer holds `score`, `margin`, the two `logprobs` and `prompt_tokens`.
 `prompt` is text or token ids. Options go after the image name:
 `--prefix-caching` (with `--order fcfs` for arrival order; by default
-requests with the fewest uncached tokens go first), `--kv-offload-gib N` with it
+requests with the fewest uncached tokens go first; `--order joint`, for about 128
+sessions, also pauses long prompts for short ones), `--kv-offload-gib N` with it
 (sessions evicted from the GPU stay in N GiB of host memory; start the container
 with `--shm-size` of N + 16 GiB), `--kv-offload-dir /kv` with that (they also
 go to a mounted SSD folder, whose least recently used files are deleted to keep

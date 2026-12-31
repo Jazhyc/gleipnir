@@ -24,13 +24,13 @@ reordered by a policy read from `GLEIPNIR_SCHEDULER_POLICY`:
   both tiers (`gleipnir.serving.cache_displacement`). `displace_protect` does
   both. These costs only order the queue; nothing a client sees changes.
 
-On vLLM 0.36 `protect` also ranks prompts that are already running and sessions
-whose cache has been loaded back, which vLLM serves first, in the order their
-loads started. It then runs the best of all three (`_interleave`). With
-`--max-num-seqs` above 1 and `--max-num-active-seqs 1` a short request can
+On vLLM 0.36 with `--max-num-active-seqs 1`, `protect` also ranks prompts that
+are already running and sessions whose cache has been loaded back, which vLLM
+serves first, in the order their loads started. It then runs the best of all
+three (`_interleave`). With `--max-num-seqs` above 1 a short request can
 therefore run between two steps of a long prompt, which keeps its place and its
-blocks; still one request runs at a time. `--max-num-inflight-kv-loads` bounds the
-loads kept going meanwhile.
+blocks; still one request runs at a time. `--max-num-inflight-kv-loads` bounds
+the loads kept going meanwhile.
 
 `GLEIPNIR_SCHEDULER_STRETCH` (above 0, only with that joint ranking) replaces
 the cost: the request that has waited longest for its size runs first, by
@@ -541,11 +541,11 @@ class PrefillScheduler(Scheduler):
         self.gleipnir_admissions = Path(admissions) if admissions else None
         self.gleipnir_seen: set[bytes] = set()
         self.gleipnir_decisions: dict[str, dict[str, Any]] = {}
-        # vLLM 0.36 with one request running at a time; 0.31 has no such queue.
+        # vLLM 0.36 with `--max-num-active-seqs 1`; 0.31 has no such queue.
         self.gleipnir_interleaves = (
             self.gleipnir_policy == "protect"
             and hasattr(self, "async_kv_waiting")
-            and getattr(self, "max_num_active_reqs", None) == 1
+            and getattr(self.scheduler_config, "max_num_active_seqs", None) == 1
         )
         self.gleipnir_stretch = float(os.environ.get("GLEIPNIR_SCHEDULER_STRETCH", 0))
         self.gleipnir_written = -math.inf
