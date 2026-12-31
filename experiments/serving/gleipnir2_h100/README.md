@@ -274,6 +274,15 @@ above rebuilt and matched to its saved hashes, image `2.0-rc7` with this checkou
   two kernels off and 147.2K with them on. They pass all three conditions and are now on by default, so
   the `GLEIPNIR_TRY_SM100` switch is gone.
 
+### Three seeds at 64 (user, 2026-12-31; frozen before its runs)
+
+The announcement's table has 32 and 128 sessions; 64 has one seed, with the old order (0.95 s).
+
+- **Arm.** The released image `2.0` as published, `short-first`, 150 GiB of host memory and no SSD,
+  as at 32 sessions; 64 sessions, seeds 0-2, 600 s a pass, one H100.
+- **Reported, no rule.** Mean, median, P99, maximum and requests for every seed. The table gets the
+  average of the seeds' means, whatever it is, like its other rows.
+
 ### Automatic host-memory cache (user, 2026-12-31; frozen before its runs)
 
 Does the cache that `--prefix-caching` now turns on by itself work on a GPU? It uses ordinary
