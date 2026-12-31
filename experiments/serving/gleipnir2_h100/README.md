@@ -119,6 +119,17 @@ loaded and waiting requests together before every step.
   and 16 without, where it was never read). Neither mean nor median latency may rise by
   more than 10% at any of them.
 
+### Context length and request time (user, 2026-12-31; frozen before its run)
+
+In the replay, requests adding 1-4K tokens took about 0.1 s up to 250K tokens of context
+and 0.16-0.23 s beyond 262K, but five or fewer sessions reach any range beyond it.
+`context_step.py` adds 2,048 tokens to cached prefixes of the same three texts, 100K to
+1M tokens long, one request at a time on an idle server (speed only, no quality).
+
+- **Reading.** The stack changes its block selection at 262,144 tokens. It causes a step if
+  the median GPU time at 266K exceeds that at 258K by more than 20% in all three texts;
+  a smaller difference means the replay's step came from its sessions.
+
 ```bash
 python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs --image gleipnir-serve:2.0-rc4
 ```
