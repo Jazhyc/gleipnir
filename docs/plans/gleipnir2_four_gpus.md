@@ -1,6 +1,6 @@
 # Version 2 image on H100, H200, B200 and B300
 
-Status: in progress; `2.0-rc7` ran on all four GPUs, `2.0-rc8` (pushed) awaits a start on a B200 or B300. NVFP4 experts with FP8 projections pass ID and OOD on the B300 and run on the B200.
+Status: in progress; `2.0-rc7` ran on all four GPUs, `2.0-rc8` passed its check on a B200. NVFP4 experts with FP8 projections pass ID and OOD on the B300 and run on the B200.
 Date: 2026-12-31.
 
 Goal (user, 2026-12-31): image 2.0 is released once it serves Gleipnir 2 35B on all
@@ -94,7 +94,7 @@ The weights chosen afterwards have FP8 projections
 Runpod Pods cannot build Docker images; they start from one in a registry. So:
 
 1. **Pods** start from `2.0-rc7-ssh-test`: the same layers, but it starts SSH, because
-   Runpod cannot replace an image's entrypoint. Delete the tag after the last GPU.
+   Runpod cannot replace an image's entrypoint. Delete it and `2.0-rc8-ssh-test` after the last GPU.
 2. **B300:** weights published as `Jazhyc/Gleipnir-2-35B-NVFP4` v1.0 (user, 2026-12-31; commit
    `b2e128b0`). Repeat the 256-session replay with them if that figure is to be quoted.
 3. **B200:** done ([finding](../findings/serving/gleipnir2_b200_image.md)): checks 1 and 4 pass. Its caches
@@ -102,8 +102,9 @@ Runpod Pods cannot build Docker images; they start from one in a registry. So:
    there by default, which `2.0-rc7` predates.
 4. **H200:** done, except what its section lists as not run.
 5. **Image:** `2.0-rc8` (digest `dc195dbc…`) is `2.0-rc7` plus one 39 MB layer from commit `01dcb326`:
-   changed code, `release.json` and the B200's and B300's kernels. Left: one start on a B200 or
-   B300 from an empty model folder, without `--skip-verify`, then `check.py`.
+   changed code, `release.json` and the B200's and B300's kernels. It passed
+   from an empty model folder on a B200. Left: `results/gleipnir2_b200/rc8_check/qtoken.tar` as one more
+   layer, so that new containers do not rebuild a kernel (10 s).
 
 - `short-first` weighs waiting time with a speed set per stack (`GLEIPNIR_SCHEDULER_SPEED`).
 

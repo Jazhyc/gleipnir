@@ -26,3 +26,17 @@ were frozen first. Results: `results/gleipnir2_b200/`.
 - **20.4M tokens fit in the GPU cache**, against 34.3M on the B300.
 - At $8.99/h, 147K tokens/s is $0.017 per million, the same as this checkpoint's $0.017 on that B300 at $9.29/h.
 - Not run: the session replay.
+
+## `2.0-rc8` from an empty model folder (same day)
+
+The published image on another B200 of the same region, through a copy with the same layers that starts
+SSH, with no checks skipped. Results: `results/gleipnir2_b200/rc8_check/`.
+
+- **It downloads and verifies the public weights and is ready in 120 s**, 82 s in a second start.
+- **All 96 scores equal the earlier run's**, in both starts, at 144.3K and 142.7K tokens/s (147.2K and
+  148.1K before; same kernels, another host).
+- The Python example of the weights' model card runs as written.
+- **One kernel is rebuilt in each new container, about 10 s:** our sparse-attention kernel, because the
+  captured copies name the folder the code had on the capture Pods. Copies built with the image's
+  paths, for the B200 and the B300, are in `rc8_check/qtoken.tar`; unpacked, they are not rebuilt.
+  They are not in `rc8`, and the B300's copy has not run.

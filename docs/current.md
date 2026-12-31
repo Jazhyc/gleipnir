@@ -46,8 +46,9 @@ inventory: check the provider before assuming a machine or volume exists.
     average) without changing AUROC, so fit thresholds on the deployed stack
     (user decision).
 - **A minimal release would need:**
-  1. a start of `2.0-rc8` on a B200 or B300: its last layer has not run on a GPU
-     ([plan](plans/gleipnir2_four_gpus.md));
+  1. optionally a layer with the corrected sparse-attention kernels, which saves 10 s in new
+     containers: `2.0-rc8` passed its check on a B200
+     ([finding](findings/serving/gleipnir2_b200_image.md));
   2. the user's yes to tag it `2.0`, push the branch and link the NVFP4 weights from the
      other cards;
   3. a short write-up.

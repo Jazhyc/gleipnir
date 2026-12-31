@@ -1,7 +1,7 @@
 # Version 2 image: Gleipnir 2 35B on one H100, H200, B200 or B300
 
 Status: release candidate, `ghcr.io/jazhyc/gleipnir-serve:2.0-rc8`: `2.0-rc7` plus one layer with newer code
-and the B200's and B300's kernels, which has not run on a GPU yet. It holds the stacks
+and the B200's and B300's kernels, checked from an empty model folder on a B200. It holds the stacks
 of all four GPUs and was checked on an H100, an H200, a [B300](../../../docs/findings/serving/gleipnir2_b300_image.md) and a [B200](../../../docs/findings/serving/gleipnir2_b200_image.md)
 ([plan and open checks](../../../docs/plans/gleipnir2_four_gpus.md)). Speed and
 quality on the [H100](../../../docs/findings/serving/gleipnir2_h100_serving.md) and
@@ -54,7 +54,7 @@ quality is measured up to 32K.
 **Kernel caches.** `CACHES` names one archive for each GPU (Triton, FlashInfer, DeepGEMM):
 the H100's, B200's and B300's, whose shared files are identical. Without them the first start takes
 339 s on an H100 and 500 s on a B200. To
-make one, start an image with a folder mounted at `/opt/gleipnir/cache`, run
+make one, start an image (with its own code in place: FlashInfer rebuilds a kernel whose source moved) with a folder mounted at `/opt/gleipnir/cache`, run
 `check.py` and one 1M-token prompt, and pack that folder as
 `opt/gleipnir/cache`. vLLM's saved model description sits in `vllm/<stack>`, because
 it is only valid for that stack's copy of vLLM; without it a start takes 10 s longer.
