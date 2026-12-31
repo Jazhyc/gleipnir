@@ -117,6 +117,8 @@ Prompts are random words, so this measures speed only.
 - **vLLM's own file tier is slower.** It looks files up in the background (2.2 s mean
   wait at 128) and reads a session on one thread (1 GB/s; `ssd_tier` 7 GB/s). At 64
   sessions it gave 0.79 s, so differences of 0.1 s there are run-to-run noise.
+- **64 sessions** (released image `2.0`, `short-first`, 150 GiB host cache, no SSD, three seeds): mean 0.43 s,
+  median 0.20 s, P99 5.2 s, 8,165 requests.
 - **Against the 4B with a host cache too** (32 sessions, seed means): 6.0 s with 187 GiB
   ([`s07`](h100_tracelab_scheduling.md#reload-aware-scheduling): 3.64, 14.11 and 0.34 s) against 0.217 s here with 150 GiB. Use this
   pair in public, not the 8.64 s without one. A cached token takes 7.0 KB (31.9 GiB for 4.91M tokens) against 33 KB.

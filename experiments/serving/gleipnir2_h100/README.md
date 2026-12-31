@@ -282,6 +282,15 @@ The announcement's table has 32 and 128 sessions; 64 has one seed, with the old 
   as at 32 sessions; 64 sessions, seeds 0-2, 600 s a pass, one H100.
 - **Reported, no rule.** Mean, median, P99, maximum and requests for every seed. The table gets the
   average of the seeds' means, whatever it is, like its other rows.
+- **Result** (`results/gleipnir2_h100/tracelab/seeds_64/`): mean 0.43 s. Seed 0 with the old order
+  took 0.95 s (3,427 requests).
+
+  | Seed | Mean | Median | P99 | Maximum | Requests |
+  |---:|---:|---:|---:|---:|---:|
+  | 0 | 0.603 s | 0.282 s | 8.2 s | 31.7 s | 3,555 |
+  | 1 | 0.325 s | 0.160 s | 2.9 s | 24.6 s | 1,786 |
+  | 2 | 0.367 s | 0.158 s | 4.5 s | 17.6 s | 2,824 |
+  | Average | 0.432 s | 0.200 s | 5.2 s | 24.6 s | 2,722 |
 
 ### Automatic host-memory cache (user, 2026-12-31; frozen before its runs)
 
