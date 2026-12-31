@@ -17,7 +17,8 @@ inventory: check the provider before assuming a machine or volume exists.
   serves Gleipnir 2 alone, is a release candidate; it keeps the n-gram table in
   host memory and serves 32 agent sessions with a mean wait of 2.0 s, or 0.31 s
   with a host cache tier ([finding](findings/serving/gleipnir2_tracelab.md)). It
-  also runs on the H200 (68.5K tokens/s) and holds the B200 and B300 stack, not yet run
+  also runs on the H200 (68.5K tokens/s) and the B300 (191K, 256 agent sessions at a mean
+  wait of 0.49 s; [finding](findings/serving/gleipnir2_b300_image.md)), not yet on the B200
   ([plan](plans/gleipnir2_four_gpus.md)). Its default
   order (`--order short-first`; user, 2026-12-31) with an SSD tier cuts the mean at 128 sessions
   from 3.8 to 1.7 s. The adapter, BF16
@@ -43,11 +44,11 @@ inventory: check the provider before assuming a machine or volume exists.
     average) without changing AUROC, so fit thresholds on the deployed stack
     (user decision).
 - **A minimal release would need:**
-  1. the NVFP4 export rebuilt from the adapter, and one OOD run on that
-     deployed stack (the 0.899 predates the NVFP4 projections);
+  1. one ID and OOD run on the B300's NVFP4 stack with its 4-bit n-gram table (the 0.899
+     predates the NVFP4 projections);
   2. that export on Hugging Face (the adapter, BF16 and FP8 are there);
   3. a serving recipe: stable vLLM 0.36.0 has Qwen 4 support, and the H100
-     recipe targets it; image 2.0 waits for the H200, B200 and B300 too
+     recipe targets it; image 2.0 waits for the B200 too
      ([plan](plans/gleipnir2_four_gpus.md));
   4. a short write-up.
 

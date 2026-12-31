@@ -1,7 +1,7 @@
 # Version 2 image: Gleipnir 2 35B on one H100, H200, B200 or B300
 
 Status: release candidate, `ghcr.io/jazhyc/gleipnir-serve:2.0-rc7`. It holds the stacks
-of all four GPUs and was checked on an H100 and an H200; the B200 and B300 are untested
+of all four GPUs and was checked on an H100, an H200 and a [B300](../../../docs/findings/serving/gleipnir2_b300_image.md); the B200 is untested
 ([plan and open checks](../../../docs/plans/gleipnir2_four_gpus.md)). Speed and
 quality on the [H100](../../../docs/findings/serving/gleipnir2_h100_serving.md) and
 of the [B300 stack](../../../docs/decisions/serving/gleipnir2_35b_serving_stack.md).
@@ -12,7 +12,7 @@ decides what runs:
 | GPU | Checkpoint | N-gram table |
 |---|---|---|
 | H100, H200 | [FP8](https://huggingface.co/Jazhyc/Gleipnir-2-35B-FP8) | 19 GiB (FP8) in host memory, which leaves the GPU room for more cached tokens |
-| B200, B300 | NVFP4 (not exported yet) | 38 GiB (BF16) in GPU memory |
+| B200, B300 | NVFP4 (not published yet) | 38 GiB (BF16) in GPU memory |
 
 An empty folder is filled with the FP8 checkpoint (59 GB); the wrong checkpoint is
 refused. `-- --engram-config '{"cpu_offload": false}'` (or

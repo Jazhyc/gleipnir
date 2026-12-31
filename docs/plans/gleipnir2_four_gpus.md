@@ -1,6 +1,6 @@
 # Version 2 image on H100, H200, B200 and B300
 
-Status: in progress; `2.0-rc7` passed on an H100 and runs well on an H200; the B200 and B300 are to do.
+Status: in progress; `2.0-rc7` runs on the H100, H200 and B300; ID/OOD on the NVFP4 weights and the B200 are to do.
 Date: 2026-12-31.
 
 Goal (user, 2026-12-31): image 2.0 is released once it serves Gleipnir 2 35B on all
@@ -82,22 +82,27 @@ and scores are sound. Results: `results/gleipnir2_h200/`.
 - 82.8 GiB for cached tokens (14.4M tokens), against 28.2 GiB on the H100.
 - Not run: 1M-token prompts, TraceLab, a start from empty caches.
 
+## B300 (2026-12-31)
+
+[Finding](../findings/serving/gleipnir2_b300_image.md): checks 1 and 3 pass (191K tokens/s, 76 s to
+ready), a 4-bit n-gram table costs no speed, and one GPU keeps up with 256 agent sessions.
+`release.json` stays empty for `blackwell` until check 5 decides which table ships; both
+exports' hashes are in `results/gleipnir2_b300/`.
+
 ## Left to do on GPUs
 
 Runpod Pods cannot build Docker images; they start from one in a registry. So:
 
 1. **Pods** start from `2.0-rc7-ssh-test`: the same layers, but it starts SSH, because
    Runpod cannot replace an image's entrypoint. Delete the tag after the last GPU.
-2. **B300 (Runpod, from that image):** export the NVFP4 checkpoint and put its hashes in
-   `release.json` (`blackwell` is empty, so the image refuses to serve it without
-   `--skip-verify`); capture caches; checks 1, 3 and 5. The patches have never run with
-   forked engine processes or with the `short-first` order.
+2. **B300:** check 5 on the 4-bit table, then the chosen export's hashes in `release.json`
+   (until then the image needs `--skip-verify` there).
 3. **B200:** checks 1 and 4 and its caches; also `GLEIPNIR_TRY_SM100=1`, which lets the
    two kernels tested only on SM103 run there.
 4. **H200:** done, except what its section lists as not run.
 5. Add the new caches and hashes to the image as a last layer (`crane append`).
 
-- `short-first` weighs waiting time with the H100's speed (55K tokens/s) on every GPU.
+- `short-first` weighs waiting time with a speed set per stack (`GLEIPNIR_SCHEDULER_SPEED`).
 
 ## Checks before release
 

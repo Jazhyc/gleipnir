@@ -209,6 +209,10 @@ Distinct contexts reach 35-49M, 85-94M and 182-190M tokens.
   that seed and its median stays under 1 s. Mean, median, P99, maximum and cache hits are reported.
 - **Stop.** 512 is skipped if 256 does not keep up. A pass that fails, or never hits
   the prefix cache, stops the runs until it is explained.
+- **Result** ([finding](../../../docs/findings/serving/gleipnir2_b300_image.md)): the check
+  passes, the 4-bit table meets its rule, 128 and 256 sessions keep up and 512 does not, though the
+  GPU was busy only 64% of the time there. The first 256 pass never started: the stopped server had left
+  its host tier in `/dev/shm`, which the replay now clears.
 
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 
