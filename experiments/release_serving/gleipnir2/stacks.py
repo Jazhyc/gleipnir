@@ -33,6 +33,7 @@ class Stack:
     patches: tuple[str, ...]  # names in qwen4_latency/patches.py
     graphs: dict[str, Any]
     args: tuple[str, ...]
+    host_table_gib: int  # host memory the n-gram table takes
     environment: dict[str, str] = field(default_factory=dict)
 
 
@@ -58,6 +59,7 @@ HOPPER = Stack(
         # for about twice as many cached tokens.
         "--engram-config", '{"cpu_offload": true}',
     ),
+    host_table_gib=19,
     environment={"GLEIPNIR_HC": "fp8up"},
 )  # fmt: skip
 
@@ -94,6 +96,7 @@ BLACKWELL = Stack(
         # As adopted: 180 GB and more leave room for the table (NVFP4, 11 GiB).
         "--engram-config", '{"cpu_offload": false}',
     ),
+    host_table_gib=0,
     environment={
         "GLEIPNIR_QSA_KERNEL": "lean",
         "GLEIPNIR_EXPERT_FP8": str(HERE / "blackwell_expert_ranges.json"),

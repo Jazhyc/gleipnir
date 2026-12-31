@@ -45,6 +45,9 @@ inventory: check the provider before assuming a machine or volume exists.
   - **Projections:** the NVFP4 projections shift ID scores down (0.058 on
     average) without changing AUROC, so fit thresholds on the deployed stack
     (user decision).
+- **Next image (`2.1`, not built):** `--prefix-caching` sizes a host-memory cache by itself, as
+  Gleipnir 1's image can; coded and tested without a GPU, its GPU check is
+  [frozen](../experiments/serving/gleipnir2_h100/README.md) and needs the user's yes.
 - **Left for the release:** pushing the branch, linking the NVFP4 weights from the other three
   model cards and naming image `2.0` in the NVFP4 card (each needs the user's yes), and a short
   write-up.

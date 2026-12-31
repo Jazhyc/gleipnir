@@ -33,13 +33,21 @@ The answer holds `score`, `margin`, the two `logprobs` and `prompt_tokens`.
 untrusted transcripts. Options go after the image name:
 `--prefix-caching` (by default requests with little uncached text go first and long
 prompts pause for them; `--order protect` does not pause them, `--order fcfs` is
-arrival order), `--kv-offload-gib N` with it
-(sessions evicted from the GPU stay in N GiB of host memory; start the container
-with `--shm-size` of N + 16 GiB), `--kv-offload-dir /kv` with that (they also
-go to a mounted SSD folder, whose least recently used files are deleted to keep
+arrival order), `--kv-offload-gib N` to set the host-memory cache by hand (below),
+`--kv-offload-dir /kv` with a fixed N (evicted sessions also
+go to a mounted SSD folder; this cache lives in `/dev/shm`, so start the container
+with `--shm-size` of N + 16 GiB; the least recently used files are deleted to keep
 `--kv-offload-reserve-gb`, 100 by default, free), `--max-model-len` to lower the limit, and any `vllm serve`
 flag after `--`. Prompts may fill the model's window of 1,048,576 tokens; detection
 quality is measured up to 32K.
+
+With `--prefix-caching`, sessions evicted from the GPU stay in host memory. The cache
+takes the memory available to the container when it starts, within its memory limit,
+minus 30 GiB for the server and 19 GiB for the n-gram table where that is in host
+memory; under 8 GiB it stays off. It needs no `--shm-size`. The memory is taken at once
+and kept, so set `--kv-offload-gib N` where several containers or other programs share
+a host, and `0` to turn it off. **Image `2.0` does not have this yet**: there the
+cache is off unless N is given, and always needs `--shm-size` of N + 16 GiB.
 
 | File | What it does |
 |---|---|

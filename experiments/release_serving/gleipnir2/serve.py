@@ -71,6 +71,8 @@ VALIDATED_DRIVER = 580
 CONTEXT = 1_048_576  # the model's own window
 DISK_MARGIN = 20 * 10**9  # freed beyond --kv-offload-reserve-gb each time
 DISK_THREADS = 32  # each way, for --kv-offload-dir
+HOST_RESERVE_GIB = 30  # host memory the automatic cache leaves, beyond the table
+HOST_MIN_GIB = 8  # a smaller automatic cache is not worth having
 STEP_TOKENS = 32768  # longest piece of a prompt computed at once
 
 
@@ -202,13 +204,78 @@ def environment(stack: Stack, given: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def container_memory(cgroup: Path) -> int | None:
+    """Bytes left under the container's memory limit, or None without one. The
+    page cache, such as the checkpoint just read, counts as free."""
+    v1 = cgroup / "memory"
+    for folder, limit, used, cache in (
+        (cgroup, "memory.max", "memory.current", "inactive_file"),
+        (v1, "memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file"),
+    ):
+        try:
+            limit_bytes = int((folder / limit).read_text())  # "max" is no number
+            used_bytes = int((folder / used).read_text())
+            lines = (folder / "memory.stat").read_text().splitlines()
+        except (OSError, ValueError):
+            continue
+        stat = dict(line.split() for line in lines)
+        return limit_bytes - used_bytes + int(stat.get(cache, 0))
+    return None
+
+
+def available_memory(
+    meminfo: Path = Path("/proc/meminfo"), cgroup: Path = Path("/sys/fs/cgroup")
+) -> int:
+    """Host memory this container may still use; its /proc/meminfo is the host's."""
+    fields = dict(line.split(":", 1) for line in meminfo.read_text().splitlines())
+    available = int(fields["MemAvailable"].split()[0]) * 1024
+    limited = container_memory(cgroup)
+    return available if limited is None else min(available, limited)
+
+
+def size_host_cache(wanted: int | str, stack: Stack, available: int) -> int:
+    """GiB of host memory for the cache. ``auto`` takes what is available minus the
+    server's own needs, or nothing if that is too little; a fixed size must fit."""
+    free = available / (1 << 30)
+    if wanted != "auto":
+        if wanted > free:
+            raise SystemExit(
+                f"--kv-offload-gib {wanted} exceeds the {free:.0f} GiB of host "
+                "memory available"
+            )
+        return int(wanted)
+    reserve = HOST_RESERVE_GIB + stack.host_table_gib
+    size = int(free - reserve)
+    note = f"{free:.0f} GiB available, {reserve} kept for the server"
+    if size < HOST_MIN_GIB:
+        print(f"gleipnir warning: no host-memory cache: {note}", flush=True)
+        return 0
+    print(f"gleipnir: host-memory cache of {size} GiB ({note})", flush=True)
+    return size
+
+
 def check_shm(offload_gib: int, free_bytes: int) -> None:
-    """vLLM keeps the offloaded cache in /dev/shm, 64 MB in Docker by default."""
+    """With an SSD folder vLLM keeps the host cache in /dev/shm, 64 MB in Docker by
+    default."""
     if offload_gib * (1 << 30) > free_bytes:
         raise SystemExit(
-            f"--kv-offload-gib {offload_gib} needs that much /dev/shm, which has "
-            f"{free_bytes >> 30} GiB: docker run --shm-size {offload_gib + 16}g"
+            f"--kv-offload-dir needs the {offload_gib} GiB of --kv-offload-gib in "
+            f"/dev/shm, which has {free_bytes >> 30} GiB: "
+            f"docker run --shm-size {offload_gib + 16}g"
         )
+
+
+def host_tier(gib: int) -> dict:
+    """What --kv-offloading-size would set, in ordinary memory (host_tier.py)."""
+    return {
+        "kv_connector": "OffloadingConnector",
+        "kv_role": "kv_both",
+        "kv_connector_extra_config": {
+            "cpu_bytes_to_use": gib << 30,
+            "spec_name": "HostTierSpec",
+            "spec_module_path": "gleipnir.serving.host_tier",
+        },
+    }
 
 
 def disk_tier(args: argparse.Namespace) -> dict:
@@ -269,10 +336,12 @@ def serve_args(args: argparse.Namespace, stack: Stack) -> list[str]:
             "fcfs": [],
         }
         caching += orders[args.order]
-        if args.kv_offload_gib:
-            caching += ["--kv-offloading-size", str(args.kv_offload_gib)]
         if args.kv_offload_dir:
+            caching += ["--kv-offloading-size", str(args.kv_offload_gib)]
             caching += ["--kv-transfer-config", json.dumps(disk_tier(args))]
+        elif args.kv_offload_gib:
+            config = host_tier(args.kv_offload_gib)
+            caching += ["--kv-transfer-config", json.dumps(config)]
     return [
         str(args.model_dir),
         *SERVE_ARGS,
@@ -286,6 +355,14 @@ def serve_args(args: argparse.Namespace, stack: Stack) -> list[str]:
         *caching,
         *args.extra,
     ]  # fmt: skip
+
+
+def offload_size(value: str) -> int | str:
+    if value == "auto":
+        return value
+    if (size := int(value)) < 0:
+        raise ValueError(value)
+    return size
 
 
 def parse(argv: list[str]) -> argparse.Namespace:
@@ -318,9 +395,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--kv-offload-gib",
-        type=int,
-        default=0,
-        help="with --prefix-caching: host memory for sessions evicted from the GPU",
+        type=offload_size,
+        help="with --prefix-caching: host memory for sessions evicted from the GPU; "
+        "auto (the default) takes what is free, 0 turns it off",
     )
     parser.add_argument(
         "--kv-offload-dir",
@@ -343,8 +420,10 @@ def parse(argv: list[str]) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.kv_offload_gib and not args.prefix_caching:
         parser.error("--kv-offload-gib needs --prefix-caching")
-    if args.kv_offload_dir and not args.kv_offload_gib:
-        parser.error("--kv-offload-dir needs --kv-offload-gib")
+    if args.kv_offload_dir and args.kv_offload_gib in (None, 0, "auto"):
+        parser.error("--kv-offload-dir needs a size for --kv-offload-gib")
+    if args.kv_offload_gib is None:
+        args.kv_offload_gib = "auto" if args.prefix_caching else 0
     args.extra = extra
     return args
 
@@ -359,7 +438,11 @@ def main() -> None:
     env = environment(stack, dict(os.environ))
     for warning in warnings:
         print(f"gleipnir warning: {warning}", flush=True)
-    check_shm(args.kv_offload_gib, shutil.disk_usage("/dev/shm").free)
+    if args.kv_offload_gib:
+        size = size_host_cache(args.kv_offload_gib, stack, available_memory())
+        args.kv_offload_gib = size
+    if args.kv_offload_dir:
+        check_shm(args.kv_offload_gib, shutil.disk_usage("/dev/shm").free)
     check_weights(args.model_dir, stack)
     if not args.skip_verify:
         release = json.loads(RELEASE.read_text())[stack.name]

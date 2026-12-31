@@ -51,6 +51,8 @@ def test_score_is_the_two_class_softmax():
 
 
 def flags(args, stack=HOPPER):
+    if args.kv_offload_gib == "auto":  # main() sizes it first
+        args.kv_offload_gib = 0
     return serve.serve_args(args, stack)
 
 
@@ -71,21 +73,80 @@ def test_launcher_flags():
     plain = flags(serve.parse(["--prefix-caching", "--order", "fcfs"]))
     assert "--scheduler-cls" not in plain and "--scheduler-cls" not in args
     tier = flags(serve.parse(["--prefix-caching", "--kv-offload-gib", "150"]))
-    assert tier[tier.index("--kv-offloading-size") + 1] == "150"
-    assert "--kv-offloading-size" not in cached
-    with pytest.raises(SystemExit):
-        serve.parse(["--kv-offload-gib", "150"])
+    config = json.loads(tier[tier.index("--kv-transfer-config") + 1])
+    assert config["kv_connector"] == "OffloadingConnector"
+    extra = config["kv_connector_extra_config"]
+    assert extra["cpu_bytes_to_use"] == 150 << 30
+    assert extra["spec_module_path"] == "gleipnir.serving.host_tier"
+    assert "--kv-offloading-size" not in tier
     argv = "--prefix-caching --kv-offload-gib 150 --kv-offload-dir /kv".split()
     disk = flags(serve.parse(argv))
     config = json.loads(disk[disk.index("--kv-transfer-config") + 1])
     extra = config["kv_connector_extra_config"]
     assert extra["secondary_tiers"][0]["root_dir"] == "/kv"
-    assert "--kv-transfer-config" not in tier
-    with pytest.raises(SystemExit):
-        serve.parse(["--prefix-caching", "--kv-offload-dir", "/kv"])
+    assert disk[disk.index("--kv-offloading-size") + 1] == "150"
     serve.check_shm(0, 1 << 26)
     with pytest.raises(SystemExit, match="shm-size 166g"):
         serve.check_shm(150, 1 << 26)
+
+
+def test_host_cache_is_on_with_prefix_caching():
+    def size(*argv):
+        return serve.parse(list(argv)).kv_offload_gib
+
+    assert size() == 0 and size("--prefix-caching") == "auto"
+    assert size("--prefix-caching", "--kv-offload-gib", "0") == 0
+    off = flags(serve.parse(["--prefix-caching", "--kv-offload-gib", "0"]))
+    assert "--kv-transfer-config" not in off
+    ssd = ["--prefix-caching", "--kv-offload-dir", "/kv"]
+    for bad in (
+        ["--kv-offload-gib", "150"],
+        ["--kv-offload-gib", "auto"],
+        ["--prefix-caching", "--kv-offload-gib", "-1"],
+        ssd,  # needs a size: its cache lives in /dev/shm
+        [*ssd, "--kv-offload-gib", "auto"],
+    ):
+        with pytest.raises(SystemExit):
+            serve.parse(bad)
+
+
+def test_host_cache_size(capsys):
+    gib = 1 << 30
+    # 19 GiB more stay free where the n-gram table is in host memory.
+    assert serve.size_host_cache("auto", HOPPER, 205 * gib) == 156
+    assert serve.size_host_cache("auto", BLACKWELL, 205 * gib) == 175
+    assert "host-memory cache of 175 GiB" in capsys.readouterr().out
+    assert serve.size_host_cache("auto", BLACKWELL, 38 * gib) == 8
+    assert serve.size_host_cache("auto", BLACKWELL, 38 * gib - 1) == 0
+    assert "no host-memory cache" in capsys.readouterr().out
+    assert serve.size_host_cache(150, HOPPER, 160 * gib) == 150
+    with pytest.raises(SystemExit, match="exceeds the 140 GiB"):
+        serve.size_host_cache(150, HOPPER, 140 * gib)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_available_memory_respects_the_container_limit(tmp_path, version):
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemTotal: {221 << 20} kB\nMemAvailable: {203 << 20} kB\n")
+    root = tmp_path / "cgroup"
+    names = {
+        1: ("memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file"),
+        2: ("memory.max", "memory.current", "inactive_file"),
+    }
+    limit, used, cache = names[version]
+    folder = root / "memory" if version == 1 else root
+    folder.mkdir(parents=True)
+
+    def available():
+        return serve.available_memory(meminfo, root) >> 30
+
+    assert available() == 203  # no limit files
+    (folder / limit).write_text(f"{100 << 30}\n")
+    (folder / used).write_text(f"{40 << 30}\n")
+    (folder / "memory.stat").write_text(f"anon 1\n{cache} {30 << 30}\n")
+    assert available() == 90
+    (folder / limit).write_text({1: f"{(1 << 63) - 4096}\n", 2: "max\n"}[version])
+    assert available() == 203
 
 
 def test_checkpoint_verification(tmp_path):

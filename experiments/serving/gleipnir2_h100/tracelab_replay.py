@@ -47,6 +47,8 @@ POLICIES = ("fcfs", "protect", "short-first")
 SOURCES = (
     "src/gleipnir/serving/prefill_scheduler.py",
     "src/gleipnir/serving/ssd_tier.py",
+    "src/gleipnir/serving/host_tier.py",
+    "src/gleipnir/serving/offload_connector.py",
     "src/gleipnir/serving/gleipnir2_server.py",
     "src/gleipnir/serving/long_prompts.py",
     "src/gleipnir/serving/token_ids.py",
@@ -87,8 +89,7 @@ def serve_options(
     policy: str, offload_gib: int = 0, disk: str | None = None
 ) -> list[str]:
     options = ["--prefix-caching", "--order", policy]
-    if offload_gib:
-        options += ["--kv-offload-gib", str(offload_gib)]
+    options += ["--kv-offload-gib", str(offload_gib)]  # by default it is automatic
     if disk:
         options += ["--kv-offload-dir", disk]
     return options

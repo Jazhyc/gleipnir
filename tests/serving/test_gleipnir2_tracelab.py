@@ -13,7 +13,9 @@ from experiments.serving.gleipnir2_h100 import tracelab_replay
 def test_arms_are_the_image_options():
     paths = Path("/m"), Path("/o")
     plain = tracelab_replay.docker_command("img", *paths, "fcfs")
-    assert plain[plain.index("img") + 1 :] == ["--prefix-caching", "--order", "fcfs"]
+    assert plain[plain.index("img") + 1 :] == [
+        "--prefix-caching", "--order", "fcfs", "--kv-offload-gib", "0",
+    ]  # fmt: skip
     assert not any("GLEIPNIR_SCHEDULER" in x for x in plain)
     tier = tracelab_replay.docker_command("img", *paths, "protect", 150)
     assert tier[tier.index("img") + 1 :] == [

@@ -274,6 +274,27 @@ above rebuilt and matched to its saved hashes, image `2.0-rc7` with this checkou
   two kernels off and 147.2K with them on. They pass all three conditions and are now on by default, so
   the `GLEIPNIR_TRY_SM100` switch is gone.
 
+### Automatic host-memory cache (user, 2026-12-31; frozen before its runs, not run yet)
+
+Does the cache that `--prefix-caching` now turns on by itself work on a GPU? It uses ordinary
+memory (`gleipnir.serving.host_tier`) and all that is free but a reserve. One H100, where the
+n-gram table shares host memory: image `2.0` with this checkout's code, `--shm-size 16g`.
+
+- **Start.** Twice with the automatic cache, twice with `--kv-offload-gib 0`. Reported: the size
+  chosen, the share in huge pages, the time to fill and pin it, the extra startup time, and the
+  time `docker stop` takes.
+- **Scores.** The 96 trajectories with the cache on and off: identical, all 96.
+- **Replay.** 32 sessions, `short-first`, seed 0, 600 s, automatic size. Host memory still
+  available is logged every second.
+- **Container limit.** One start with `--memory 120g`: the size must follow the limit, and the
+  container must survive the 96 trajectories.
+- **Rule.** It ships as `2.1` if every start works, scores are identical, replay mean latency is
+  at most 0.33 s (0.276 s with 150 GiB in `/dev/shm`), nothing is killed for memory, and at least
+  5 GiB stay available throughout. Startup has no threshold: a delay above 30 s goes to the user.
+- **Stop.** A failed start or a killed container stops the runs until it is explained.
+- **Not run:** B200 and B300, whose hosts can have far more memory to fill; the SSD tier, whose
+  code is unchanged.
+
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 
 In the replay, requests adding 1-4K tokens took about 0.1 s up to 250K tokens of context
