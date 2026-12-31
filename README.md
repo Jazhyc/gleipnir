@@ -53,6 +53,9 @@ up to a million tokens and keeps many sessions cached.
   score, against 6.0 s for Gleipnir 4B with 32. The cache takes nearly five times less memory per
   token, a new scheduler lets short requests go first, and sessions that outgrow host memory can
   move to an SSD (optional; new in this image, and used for the 128 sessions but not by the 4B).
+- **Hopper and Blackwell from the start.** One image serves the H100, H200, B200 and B300, with
+  weights and kernels for each generation, and was tested on all four. Gleipnir 1 launched on the
+  B200 alone, and H100 support came in image 1.3.
 - **Attacks built to evade monitors.** On SleightBench it is level with Gleipnir 27B (0.336
   in BF16 against 0.317, 40 attacks), and both miss most of the attacks.
 
@@ -93,7 +96,8 @@ Gleipnir 2 35B also comes ready to serve:
 
 ### Gleipnir 2 35B
 
-The serving image runs on one H100, H200, B200 or B300 with NVIDIA driver 580 or newer. It
+The serving image runs on one NVIDIA Hopper (H100, H200) or Blackwell (B200, B300) datacentre GPU
+with driver 580 or newer. It
 downloads the checkpoint for your GPU (59 GB or 35 GB) into the mounted folder if that is empty:
 
 ```bash
