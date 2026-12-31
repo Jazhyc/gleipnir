@@ -156,7 +156,7 @@ def convert_projections(output: Path, names: set[str], shards: dict[str, str]) -
         quantization["modules_to_not_convert"] = [m for m in skipped if m not in names]
     path.write_text(json.dumps(config, indent=2) + "\n")
     index = json.loads((output / INDEX).read_text())
-    index["weight_map"] |= {f"{n}.weight_scale_inv": shards[n] for n in names}
+    index["weight_map"] |= {f"{n}.weight_scale_inv": shards[n] for n in sorted(names)}
     (output / INDEX).write_text(json.dumps(index, indent=2) + "\n")
 
 
