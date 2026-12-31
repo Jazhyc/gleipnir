@@ -200,6 +200,14 @@ def test_stretch_lets_a_long_prompt_run_once_it_waited_enough(make):
     assert [first(now, 1) for now in (1, 60)] == ["short", "long"]
     assert [first(now, 2) for now in (60, 2_000)] == ["short", "long"]
 
+    # On a GPU twice as fast everything happens in half the time.
+    def order(now, speed):
+        short.arrival_time = now - 5_500 / speed
+        return by_stretch([long, short], lambda r: 0, now, 2, speed)[0].name
+
+    for now in (60, 600, 2_000):
+        assert order(now, 55_000) == order(now / 2, 110_000)
+
 
 def test_random_traffic_finishes_in_stretch_order_too(make):
     rng, s = random.Random(1), make()

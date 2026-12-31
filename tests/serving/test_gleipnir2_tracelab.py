@@ -1,5 +1,7 @@
 import asyncio
 import json
+import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -70,3 +72,49 @@ def test_score_checks_the_token_count():
     assert asyncio.run(go(3)) == {"score": 0.5, "margin": 0.0}
     with pytest.raises(ValueError):
         asyncio.run(go(4))
+
+
+def test_a_local_server_stops_with_its_children(tmp_path):
+    script = "import subprocess, sys, time; subprocess.Popen(['sleep', '60']); "
+    script += "print('up', flush=True); time.sleep(60)"
+    log = tmp_path / "logs/server.log"
+    server = tracelab_replay.LocalServer([sys.executable, "-c", script], {}, log)
+    while "up" not in log.read_text():
+        time.sleep(0.05)
+    assert server.running() and len(server.members()) == 2
+    server.stop(seconds=5)
+    assert not server.running() and not server.members()
+
+
+def test_local_mode_starts_the_entrypoint(monkeypatch, tmp_path):
+    replay, seen = tracelab_replay, {}
+
+    class Server:
+        def __init__(self, command, env, log):
+            seen.update(command=command, env=env)
+
+        running = staticmethod(lambda: True)
+        stop = staticmethod(lambda: seen.update(stopped=True))
+
+    async def passes(out, trace, args):
+        (args.disk / "cache.bin").write_text("x")
+
+    monkeypatch.setattr(replay, "LocalServer", Server)
+    monkeypatch.setattr(replay, "wait_ready", lambda running: None)
+    monkeypatch.setattr(replay, "passes", passes)
+    monkeypatch.setattr(replay, "load_reference_tokenizer", lambda path: None)
+    monkeypatch.setattr(replay.tracelab, "fetch", lambda path: path)
+    monkeypatch.setattr(replay.tracelab, "load", lambda path: [])
+    monkeypatch.setattr(replay.tracelab, "vocabulary", lambda tokenizer: [])
+    monkeypatch.setattr(replay.tracelab, "overhead", lambda tokenizer, words: 19)
+    argv = "x --policy short-first --image local --offload-gib 200 --model /m"
+    argv += f" --disk {tmp_path}/kv --output {tmp_path}/o --serve-args=--skip-verify"
+    monkeypatch.setattr("sys.argv", argv.split())
+    replay.main()
+    command = seen["command"]
+    assert command[1:3] == ["-m", "experiments.release_serving.gleipnir2.serve"]
+    assert command[command.index("--kv-offload-dir") + 1] == f"{tmp_path}/kv"
+    assert command[-1] == "--skip-verify" and seen["stopped"]
+    receipt = seen["env"]["GLEIPNIR_SCHEDULER_RECEIPT"]
+    assert receipt == f"{tmp_path}/o/short-first_offload200g_disk/scheduler.json"
+    assert not (tmp_path / "kv").exists()

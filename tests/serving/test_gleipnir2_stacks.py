@@ -22,7 +22,9 @@ def test_blackwell_is_the_adopted_stack():
     args = dict(zip(BLACKWELL.args[::2], BLACKWELL.args[1::2], strict=True))
     assert args.items() <= ADOPTED["server_args"].items()
     adopted = ADOPTED["environment"]
-    for name, value in BLACKWELL.environment.items():
+    ours = dict(BLACKWELL.environment)
+    assert float(ours.pop("GLEIPNIR_SCHEDULER_SPEED")) > 0  # adopted without an order
+    for name, value in ours.items():
         if value.endswith(".json"):
             digest = hashlib.sha256(Path(value).read_bytes()).hexdigest()
             assert digest == ADOPTED["sha256"][adopted[name].rpartition("/")[2]]

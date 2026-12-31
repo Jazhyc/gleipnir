@@ -91,7 +91,7 @@ BLACKWELL = Stack(
     graphs=json.loads((LATENCY / "graphs_32k_fine.json").read_text()),
     args=(
         "--moe-backend", "flashinfer_cutedsl",
-        # As adopted: 180 GB and more leave room for the table, which is faster there.
+        # As adopted: 180 GB and more leave room for the table (BF16, 38 GiB).
         "--engram-config", '{"cpu_offload": false}',
     ),
     environment={
@@ -101,6 +101,8 @@ BLACKWELL = Stack(
         "GLEIPNIR_HC_FP4": "1",
         "GLEIPNIR_SHARED_SCALES": str(HERE / "blackwell_shared_scales.json"),
         "VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS": "trtllm_batch_decode_mla",
+        # About a B300's speed on long prompts (102K at 1M tokens, 188K at 10K).
+        "GLEIPNIR_SCHEDULER_SPEED": "150000",
     },
 )  # fmt: skip
 STACKS = (HOPPER, BLACKWELL)

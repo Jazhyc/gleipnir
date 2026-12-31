@@ -9,10 +9,10 @@ of the [B300 stack](../../../docs/decisions/serving/gleipnir2_35b_serving_stack.
 Serves Gleipnir 2 alone, on stable vLLM 0.36.0 and driver 580 or newer. The GPU
 decides what runs:
 
-| GPU | Checkpoint | N-gram table (19 GiB) |
+| GPU | Checkpoint | N-gram table |
 |---|---|---|
-| H100, H200 | [FP8](https://huggingface.co/Jazhyc/Gleipnir-2-35B-FP8) | host memory, which leaves the GPU room for more cached tokens |
-| B200, B300 | NVFP4 (not exported yet) | GPU memory |
+| H100, H200 | [FP8](https://huggingface.co/Jazhyc/Gleipnir-2-35B-FP8) | 19 GiB (FP8) in host memory, which leaves the GPU room for more cached tokens |
+| B200, B300 | NVFP4 (not exported yet) | 38 GiB (BF16) in GPU memory |
 
 An empty folder is filled with the FP8 checkpoint (59 GB); the wrong checkpoint is
 refused. `-- --engram-config '{"cpu_offload": false}'` (or

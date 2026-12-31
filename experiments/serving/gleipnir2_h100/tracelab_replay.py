@@ -9,14 +9,22 @@ caching, runs every pass that has no result file yet, and stops it. `fcfs` is
 arrival order; `protect` serves cached requests first; `short-first`, the image's
 default, also ranks running and loaded requests and pauses long prompts;
 `--offload-gib` adds vLLM's host-memory tier behind the GPU's prefix cache.
+Inside the image (a Runpod Pod has no Docker), `--image local` starts this
+checkout's entrypoint itself.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import os
+import shutil
+import signal
 import subprocess
+import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -62,22 +70,86 @@ def docker_command(
         "--device", "nvidia.com/gpu=all", "--shm-size", f"{16 + offload_gib}g",
         "-p", f"127.0.0.1:{replay.PORT}:8000",
         "-v", f"{model}:/models/gleipnir-2-35b:ro", "-v", f"{out}:/receipts",
-        "-e", "VLLM_SERVER_DEV_MODE=1",  # for POST /reset_prefix_cache
     ]  # fmt: skip
-    options = ["--prefix-caching", "--order", policy]
-    if policy != "fcfs":
-        command += ["-e", "GLEIPNIR_SCHEDULER_RECEIPT=/receipts/scheduler.json"]
-        command += ["-e", "GLEIPNIR_SCHEDULER_ADMISSIONS=/receipts/admissions.jsonl"]
+    for name, value in receipts(policy, "/receipts").items():
+        command += ["-e", f"{name}={value}"]
     if source:  # this checkout's files, not the image's
         token_ids.build()
         for name in SOURCES:
             command += ["-v", f"{ROOT / name}:/opt/gleipnir/repo/{name}:ro"]
+    if disk:
+        command += ["-v", f"{disk}:/kv"]
+    options = serve_options(policy, offload_gib, "/kv" if disk else None)
+    return [*command, image, *options]
+
+
+def serve_options(
+    policy: str, offload_gib: int = 0, disk: str | None = None
+) -> list[str]:
+    options = ["--prefix-caching", "--order", policy]
     if offload_gib:
         options += ["--kv-offload-gib", str(offload_gib)]
     if disk:
-        command += ["-v", f"{disk}:/kv"]
-        options += ["--kv-offload-dir", "/kv"]
-    return [*command, image, *options]
+        options += ["--kv-offload-dir", disk]
+    return options
+
+
+def receipts(policy: str, folder: str) -> dict[str, str]:
+    env = {"VLLM_SERVER_DEV_MODE": "1"}  # for POST /reset_prefix_cache
+    if policy != "fcfs":
+        env["GLEIPNIR_SCHEDULER_RECEIPT"] = f"{folder}/scheduler.json"
+        env["GLEIPNIR_SCHEDULER_ADMISSIONS"] = f"{folder}/admissions.jsonl"
+    return env
+
+
+class LocalServer:
+    """The image's entrypoint as a child process, for a machine without Docker."""
+
+    def __init__(self, command: list[str], env: dict[str, str], log: Path) -> None:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("w") as handle:
+            self.process = subprocess.Popen(
+                command, env={**os.environ, **env}, stdout=handle, stderr=handle,
+                start_new_session=True, cwd=ROOT,
+            )  # fmt: skip
+
+    def running(self) -> bool:
+        return self.process.poll() is None
+
+    def members(self) -> list[int]:
+        """Live processes of the server's group. Dead ones stay listed as zombies
+        where nothing collects them, as in a Pod."""
+        found = []
+        for stat in Path("/proc").glob("[0-9]*/stat"):
+            try:
+                state, _, group = stat.read_text().rpartition(")")[2].split()[:3]
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            if int(group) == self.process.pid and state != "Z":
+                found.append(int(stat.parent.name))
+        return found
+
+    def stop(self, seconds: float = 120.0) -> None:
+        """End the server, its engine and the disk trimmer."""
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            for pid in self.members():
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, number)
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                self.process.poll()
+                if not self.members():
+                    return
+                time.sleep(0.5)
+        raise RuntimeError("the server's processes did not stop")
+
+
+def container_running() -> bool:
+    found = subprocess.run(
+        ["sudo", "docker", "ps", "-q", "--filter", f"name={NAME}"],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    return bool(found.stdout.strip())
 
 
 def remove_container() -> None:
@@ -105,18 +177,14 @@ async def score(client: httpx.AsyncClient, item: dict) -> dict:
     return {"score": found["score"], "margin": found["margin"]}
 
 
-def wait_ready() -> None:
+def wait_ready(running: Callable[[], bool] = container_running) -> None:
     while True:
         try:
             if httpx.get(f"http://127.0.0.1:{replay.PORT}/health").status_code == 200:
                 return
         except httpx.TransportError:
             pass
-        running = subprocess.run(
-            ["sudo", "docker", "ps", "-q", "--filter", f"name={NAME}"],
-            capture_output=True, text=True, check=True,
-        )  # fmt: skip
-        if not running.stdout.strip():
+        if not running():
             raise RuntimeError(f"{NAME} stopped while starting")
         time.sleep(1)
 
@@ -156,6 +224,29 @@ async def passes(out: Path, trace: tuple, args: argparse.Namespace) -> None:
                 )
 
 
+def run_local(args: argparse.Namespace, out: Path, trace: tuple, log: Path) -> None:
+    disk = str(args.disk) if args.disk else None
+    options = serve_options(args.policy, args.offload_gib, disk)
+    command = [
+        sys.executable, "-m", "experiments.release_serving.gleipnir2.serve",
+        "--model-dir", str(args.model), "--host", "127.0.0.1",
+        "--port", str(replay.PORT), *options, *args.serve_args,
+    ]  # fmt: skip
+    env = receipts(args.policy, str(out.resolve()))
+    write_json(
+        out / "command.json", {"command": command, "env": env, "template": trace[2]}
+    )
+    server = LocalServer(command, env, log)
+    try:
+        wait_ready(server.running)
+        asyncio.run(passes(out, trace, args))
+    finally:
+        server.stop()
+        if args.disk:
+            subprocess.run(["du", "-sh", str(args.disk)])
+            shutil.rmtree(args.disk)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", required=True, choices=POLICIES)
@@ -177,17 +268,28 @@ def main() -> None:
         "vLLM keeps its files across cache resets, so give it one pass",
     )
     parser.add_argument("--name", default="", help="subfolder, for trial runs")
+    parser.add_argument("--output", type=Path, default=OUT)
+    parser.add_argument("--logs", type=Path, default=LOGS)
+    parser.add_argument(
+        "--serve-args", nargs="*", default=[], help="with --image local: more options"
+    )
     args = parser.parse_args()
     arm = args.policy + (f"_offload{args.offload_gib}g" if args.offload_gib else "")
     if args.disk:
         arm += "_disk"
         args.disk.mkdir(parents=True)  # refuses a folder that exists
-    out = OUT / args.name / arm
+    out = args.output / args.name / arm
     out.mkdir(parents=True, exist_ok=True)
     tokenizer = load_reference_tokenizer(args.model)
     sessions = tracelab.load(tracelab.fetch(replay.TRACE_DIR))
     words = tracelab.vocabulary(tokenizer)
     trace = (sessions, words, tracelab.overhead(tokenizer, words))
+    stamp = time.strftime("%H%M%S", time.gmtime())
+    log = args.logs / args.name / f"{arm}_{stamp}.log"
+    if args.image == "local":
+        run_local(args, out, trace, log)
+        print("TRACELAB_DONE", arm, flush=True)
+        return
     command = docker_command(
         args.image,
         args.model,
@@ -203,8 +305,6 @@ def main() -> None:
         wait_ready()
         asyncio.run(passes(out, trace, args))
     finally:
-        stamp = time.strftime("%H%M%S", time.gmtime())
-        log = LOGS / args.name / f"{arm}_{stamp}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("w") as handle:
             subprocess.run(

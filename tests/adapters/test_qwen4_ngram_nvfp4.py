@@ -31,7 +31,8 @@ def test_round_trip_and_nibble_order():
     assert not (zero & 0x77).any()
 
 
-def test_export_replaces_only_the_table(tmp_path):
+@pytest.mark.parametrize("fp8", [True, False])
+def test_export_replaces_only_the_table(tmp_path, fp8):
     torch.manual_seed(1)
     table = [torch.randn(10, 32).to(torch.bfloat16) for _ in range(2)]
     other = torch.randn(4, 4)
@@ -42,8 +43,10 @@ def test_export_replaces_only_the_table(tmp_path):
     (base / ngram.INDEX).write_text(
         json.dumps({"weight_map": dict.fromkeys(keys, "a.safetensors")})
     )
-    first = {k: t.to(torch.float8_e4m3fn) for k, t in zip(keys, table, strict=True)}
-    first[f"{PREFIX}.weight_scale"] = torch.ones(1)
+    first = dict(zip(keys, table, strict=True))  # an NVFP4 export keeps it BF16
+    if fp8:
+        first = {k: t.to(torch.float8_e4m3fn) for k, t in first.items()}
+        first[f"{PREFIX}.weight_scale"] = torch.ones(1)
     save_file(first | {"kept": other}, str(source / "x.safetensors"))
     save_file({"lm_head.weight": other}, str(source / "y.safetensors"))
     weight_map = dict.fromkeys([*first, "kept"], "x.safetensors")

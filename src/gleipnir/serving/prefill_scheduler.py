@@ -36,7 +36,8 @@ the loads kept going meanwhile.
 the cost: the request that has waited longest for its size runs first, by
 `(seconds waited + s) / s^stretch` with `s` its estimated GPU seconds. 1 is the
 response ratio, which favours long prompts most; larger values come closer to
-shortest first.
+shortest first. `GLEIPNIR_SCHEDULER_SPEED` is the GPU's tokens per second behind
+that estimate (default an H100's).
 
 Ties keep arrival order. Stock vLLM's FCFS scheduler is the baseline and needs
 no custom class. The lookup is the one vLLM's own admission uses
@@ -86,6 +87,8 @@ RECEIPT_SECONDS = 1.0  # at most one receipt per second
 PROTECT = ("protect", "displace_protect")
 DEFAULT_LAMBDA = 500.0
 DEFAULT_HOST_COST = 0.05
+DEFAULT_SPEED = 55_000.0  # tokens a second, an H100's
+FIXED_TOKENS = 1650  # a request's fixed time as tokens: 30 ms on an H100
 STATIC = "_gleipnir_static_cost"
 
 
@@ -121,9 +124,10 @@ def ordered(
     return [item[3] for item in keyed]
 
 
-def service_seconds(uncached: float) -> float:
-    """GPU seconds of a request, fitted to Gleipnir 2 on an H100."""
-    return 0.03 + max(0.0, uncached) / 55_000
+def service_seconds(uncached: float, speed: float = DEFAULT_SPEED) -> float:
+    """GPU seconds of a request at ``speed`` tokens a second. The fixed part, 30 ms
+    fitted to Gleipnir 2 on an H100, shrinks with a faster GPU."""
+    return (FIXED_TOKENS + max(0.0, uncached)) / speed
 
 
 def by_stretch(
@@ -131,11 +135,12 @@ def by_stretch(
     cached: Callable[[Any], float],
     now: float,
     stretch: float,
+    speed: float = DEFAULT_SPEED,
 ) -> list[Any]:
     """Requests by how long they have waited for their size, longest first."""
     keyed = []
     for position, request in enumerate(requests):
-        seconds = service_seconds(request.num_tokens - cached(request))
+        seconds = service_seconds(request.num_tokens - cached(request), speed)
         waited = max(0.0, now - request.arrival_time)
         rank = (waited + seconds) / seconds**stretch
         keyed.append((-rank, request.arrival_time, position, request))
@@ -548,6 +553,11 @@ class PrefillScheduler(Scheduler):
             and getattr(self.scheduler_config, "max_num_active_seqs", None) == 1
         )
         self.gleipnir_stretch = float(os.environ.get("GLEIPNIR_SCHEDULER_STRETCH", 0))
+        self.gleipnir_speed = float(
+            os.environ.get("GLEIPNIR_SCHEDULER_SPEED", DEFAULT_SPEED)
+        )
+        if self.gleipnir_speed <= 0:
+            raise ValueError("GLEIPNIR_SCHEDULER_SPEED must be positive")
         self.gleipnir_written = -math.inf
         self.gleipnir_plain = False  # the next step is left to vLLM's own order
         self.gleipnir_receipt = {
@@ -635,7 +645,13 @@ class PrefillScheduler(Scheduler):
 
         everything = [*running, *ready, *waiting]
         if self.gleipnir_stretch:
-            order = by_stretch(everything, cached, time.time(), self.gleipnir_stretch)
+            order = by_stretch(
+                everything,
+                cached,
+                time.time(),
+                self.gleipnir_stretch,
+                self.gleipnir_speed,
+            )
         else:
             order = ordered(
                 everything,

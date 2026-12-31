@@ -82,8 +82,9 @@ def dequantize_rows(packed: Any, scale: Any, table_scale: float) -> Any:
 
 
 def export(source: Path, base: Path, output: Path, device: str = "cuda") -> dict:
-    """``source`` (a block-FP8 export) with its table replaced by an NVFP4 one
-    made from ``base`` (the BF16 checkpoint). Other shards are hard-linked."""
+    """``source`` with its table replaced by an NVFP4 one made from ``base`` (the
+    BF16 checkpoint). ``source`` is a block-FP8 export, or an NVFP4 one, whose table
+    is still BF16 and may serve as ``base``. Other shards are hard-linked."""
     import torch
     from safetensors import safe_open
     from safetensors.torch import save_file
@@ -105,11 +106,12 @@ def export(source: Path, base: Path, output: Path, device: str = "cuda") -> dict
     table_scale = float(torch.tensor(amax / (6 * 448), dtype=torch.float32))
     output.mkdir(parents=True, exist_ok=False)
     touched = {index["weight_map"][k] for k in keys}
-    touched.add(index["weight_map"][f"{prefix}.weight_scale"])
+    # The table's scale replaces the FP8 one, or goes beside the first rows.
+    old_scale, new_scale = f"{prefix}.weight_scale", f"{prefix}.weight_scale_2"
+    scale_home = index["weight_map"].get(old_scale, index["weight_map"][keys[0]])
+    touched.add(scale_home)
     weight_map = {
-        k: v
-        for k, v in index["weight_map"].items()
-        if k != f"{prefix}.weight_scale" and k not in keys
+        k: v for k, v in index["weight_map"].items() if k != old_scale and k not in keys
     }
     for item in source.iterdir():
         if item.is_file() and item.suffix != ".safetensors":
@@ -122,10 +124,9 @@ def export(source: Path, base: Path, output: Path, device: str = "cuda") -> dict
         with safe_open(str(source / shard), framework="pt") as handle:
             metadata = handle.metadata() or {"format": "pt"}
             for key in handle.keys():
-                if key == f"{prefix}.weight_scale":
-                    name = f"{prefix}.weight_scale_2"
-                    tensors[name] = torch.tensor([table_scale], dtype=torch.float32)
-                elif SHARD_KEY.match(key):
+                if key == old_scale:
+                    continue
+                if SHARD_KEY.match(key):
                     x = rows(key)
                     packed, scale = quantize_rows(x, table_scale)
                     diff = dequantize_rows(packed, scale, table_scale) - x.float()
@@ -135,6 +136,8 @@ def export(source: Path, base: Path, output: Path, device: str = "cuda") -> dict
                     tensors[key + "_scale"] = scale.cpu().contiguous()
                 else:
                     tensors[key] = handle.get_tensor(key)
+        if shard == scale_home:
+            tensors[new_scale] = torch.tensor([table_scale], dtype=torch.float32)
         save_file(tensors, str(output / shard), metadata=metadata)
         weight_map.update({key: shard for key in tensors})
     index["weight_map"] = weight_map
