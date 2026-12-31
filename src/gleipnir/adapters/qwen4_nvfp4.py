@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -155,6 +156,22 @@ def layer_index(key: str) -> int:
     return int(match.group(1))
 
 
+def fused_experts(keys: Iterable[str]) -> dict[str, list[str]]:
+    """The language model's fused expert tensors by ``...layers.N.mlp.experts``
+    prefix, in layer order. The draft (MTP) head's own ``mtp.layers.0`` is left out:
+    it stays as it is, since scoring never runs it."""
+    found: dict[str, list[str]] = {}
+    for key in keys:
+        prefix, _, name = key.rpartition(".")
+        if (
+            key.startswith("model.language_model.layers.")
+            and prefix.endswith(".mlp.experts")
+            and name in ("gate_up_proj", "down_proj")
+        ):
+            found.setdefault(prefix, []).append(key)
+    return dict(sorted(found.items(), key=lambda item: layer_index(item[0])))
+
+
 def delta_retention(
     merged: Any, delta: Any, quantized: dict[str, Any]
 ) -> dict[str, float]:
@@ -220,27 +237,20 @@ def export(
     n_layers, n_experts = int(text["num_hidden_layers"]), int(text["num_experts"])
     if len(scales) != n_layers:
         raise ValueError(f"{len(scales)} activation scales for {n_layers} layers")
-    fused_suffixes = (".mlp.experts.gate_up_proj", ".mlp.experts.down_proj")
+    experts = fused_experts(index["weight_map"])
+    fused = {key for keys in experts.values() for key in keys}
     # Every other tensor keeps its shard; each layer's experts get their own.
     for shard in sorted(set(index["weight_map"].values())):
         tensors: dict[str, Any] = {}
         with safe_open(str(merged / shard), framework="pt") as source:
             metadata = source.metadata() or {"format": "pt"}
             for key in source.keys():
-                if not key.endswith(fused_suffixes):
+                if key not in fused:
                     tensors[key] = source.get_tensor(key)
         save_file(tensors, str(output / shard), metadata=metadata)
         total += sum(t.numel() * t.element_size() for t in tensors.values())
         weight_map.update({key: shard for key in tensors})
-    prefixes = sorted(
-        {
-            k.rpartition(".")[0]
-            for k in index["weight_map"]
-            if k.endswith(fused_suffixes)
-        },
-        key=layer_index,
-    )
-    for prefix in prefixes:
+    for prefix in experts:
         layer = layer_index(prefix)
         record: dict[str, Any] = {"activation_amax": scales[layer]}
         quantized = {}

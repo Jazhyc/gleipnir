@@ -69,3 +69,17 @@ def test_config_targets_match_expert_modules_only():
     assert not hit("model.language_model.layers.0.mlp.shared_expert.gate_proj")
     assert not hit("model.language_model.layers.40.mlp.experts.0.up_proj")
     assert ex.layer_index("model.language_model.layers.12.mlp.experts") == 12
+
+
+def test_the_draft_heads_layer_0_is_not_the_language_models():
+    names = ("gate_up_proj", "down_proj")
+    model = [
+        f"model.language_model.layers.{i}.mlp.experts.{n}"
+        for i in (10, 2, 0)
+        for n in names
+    ]
+    other = [f"mtp.layers.0.mlp.experts.{n}" for n in names]
+    other += ["model.language_model.layers.0.mlp.shared_expert.down_proj.weight"]
+    found = ex.fused_experts([*other, *model])
+    assert [ex.layer_index(prefix) for prefix in found] == [0, 2, 10]
+    assert sorted(k for keys in found.values() for k in keys) == sorted(model)
