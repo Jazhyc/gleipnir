@@ -1,6 +1,6 @@
 # Version 2 image on H100, H200, B200 and B300
 
-Status: in progress; `2.0-rc7` passed on an H100, the other three GPUs are to do.
+Status: in progress; `2.0-rc7` passed on an H100 and runs well on an H200; the B200 and B300 are to do.
 Date: 2026-12-31.
 
 Goal (user, 2026-12-31): image 2.0 is released once it serves Gleipnir 2 35B on all
@@ -66,18 +66,35 @@ accepts both sets of arguments.
 - Stock vLLM 0.36.0 serves the FP8 checkpoint too: 42K tokens/s, scores 0.013 from
   ours on average (at most 0.091), no decision changed at 0.5.
 
+## H200 (2026-12-31)
+
+`ghcr.io/jazhyc/gleipnir-serve:2.0-rc7` (digest `8306f9a6…`, 6.1 GB, zstd layers) on a
+Runpod H200 SXM (US-GA-2, driver 595.112.13), asked for by the user to see that speed
+and scores are sound. Results: `results/gleipnir2_h200/`.
+
+- 68.4K and 68.6K prompt tokens/s in two starts, P50 148 and 145 ms, P95 401 and 400 ms
+  (H100: 64.2K, 158 ms, 425 ms).
+- **Scores: 95 of 96 equal the H100's; check 2 asked for all.** The shortest prompt
+  (1,705 tokens) scores 0.9941 against 0.9964, the same in both starts. No decision
+  changes at 0.5. The cause is not known; the hosts also differ in driver (595 against
+  580) and FlashInfer keeps its tuning separately for each.
+- Ready in 56 s with the weights on disk, 116 s with the download.
+- 82.8 GiB for cached tokens (14.4M tokens), against 28.2 GiB on the H100.
+- Not run: 1M-token prompts, TraceLab, a start from empty caches.
+
 ## Left to do on GPUs
 
 Runpod Pods cannot build Docker images; they start from one in a registry. So:
 
-1. **Release candidate:** push `2.0-rc7` to GHCR for the Pods (needs the user's yes).
+1. **Pods** start from `2.0-rc7-ssh-test`: the same layers, but it starts SSH, because
+   Runpod cannot replace an image's entrypoint. Delete the tag after the last GPU.
 2. **B300 (Runpod, from that image):** export the NVFP4 checkpoint and put its hashes in
    `release.json` (`blackwell` is empty, so the image refuses to serve it without
    `--skip-verify`); capture caches; checks 1, 3 and 5. The patches have never run with
    forked engine processes or with the `short-first` order.
 3. **B200:** checks 1 and 4 and its caches; also `GLEIPNIR_TRY_SM100=1`, which lets the
    two kernels tested only on SM103 run there.
-4. **H200:** checks 1 and 2. Lambda has none, so this is a Runpod Pod too.
+4. **H200:** done, except what its section lists as not run.
 5. Add the new caches and hashes to the image as a last layer (`crane append`).
 
 - `short-first` weighs waiting time with the H100's speed (55K tokens/s) on every GPU.

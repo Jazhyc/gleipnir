@@ -17,12 +17,12 @@ inventory: check the provider before assuming a machine or volume exists.
   serves Gleipnir 2 alone, is a release candidate; it keeps the n-gram table in
   host memory and serves 32 agent sessions with a mean wait of 2.0 s, or 0.31 s
   with a host cache tier ([finding](findings/serving/gleipnir2_tracelab.md)). It
-  also holds the H200, B200 and B300 stacks, not yet run there
+  also runs on the H200 (68.5K tokens/s) and holds the B200 and B300 stack, not yet run
   ([plan](plans/gleipnir2_four_gpus.md)). Its default
   order (`--order short-first`; user, 2026-12-31) with an SSD tier cuts the mean at 128 sessions
   from 3.8 to 1.7 s. The adapter, BF16
   and FP8 weights are public on Hugging Face (`Jazhyc/Gleipnir-2-35B-LoRA`, `-BF16`,
-  `-FP8`, v1.0); the image is not published. Prompts may fill the 1M-token window; quality above
+  `-FP8`, v1.0); the image is on GHCR as release candidate `2.0-rc7`. Prompts may fill the 1M-token window; quality above
   32K is not measured and out of scope for now.
 - **Dropped for lack of funding (user, 2026-12-30):** the 1% and 0.1% FPR
   thresholds and the 4M-token context target. The release covers the native

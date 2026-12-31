@@ -1,7 +1,7 @@
 # Version 2 image: Gleipnir 2 35B on one H100, H200, B200 or B300
 
-Status: not published. `2.0-rc7` holds the stacks of all four GPUs and passed its
-checks on a Lambda H100; the other three are untested
+Status: release candidate, `ghcr.io/jazhyc/gleipnir-serve:2.0-rc7`. It holds the stacks
+of all four GPUs and was checked on an H100 and an H200; the B200 and B300 are untested
 ([plan and open checks](../../../docs/plans/gleipnir2_four_gpus.md)). Speed and
 quality on the [H100](../../../docs/findings/serving/gleipnir2_h100_serving.md) and
 of the [B300 stack](../../../docs/decisions/serving/gleipnir2_35b_serving_stack.md).
@@ -19,7 +19,7 @@ refused. `-- --engram-config '{"cpu_offload": false}'` (or
 `true`) moves the table.
 
 ```bash
-docker run --gpus all --shm-size 16g -p 8000:8000 -v /path/to/checkpoint:/models/gleipnir-2-35b gleipnir-serve:2.0-rc7
+docker run --gpus all --shm-size 16g -p 8000:8000 -v /path/to/checkpoint:/models/gleipnir-2-35b ghcr.io/jazhyc/gleipnir-serve:2.0-rc7
 ```
 
 ```bash
