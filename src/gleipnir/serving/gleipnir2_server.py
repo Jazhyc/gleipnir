@@ -18,6 +18,10 @@ import math
 from functools import cache
 from typing import Annotated, Any
 
+import numpy as np
+
+from gleipnir.serving import token_ids
+
 ENDPOINT = "/v1/monitor/score"
 VLLM_VERSION = "0.36.0"
 REQUEST_SCHEMA = {
@@ -54,6 +58,18 @@ def request_decoder() -> Any:
         forbid_unknown_fields=True,
     )
     return msgspec.json.Decoder(request)
+
+
+def decode_request(body: bytes) -> Any:
+    """The checked request; a long prompt of ids comes back as an int32 array."""
+    decoder = request_decoder()
+    if len(body) >= token_ids.LONG and (found := token_ids.split_ids(body)):
+        rest, ids = found
+        request = decoder.decode(rest)
+        if isinstance(request.prompt, list):
+            request.prompt = ids
+            return request
+    return decoder.decode(body)
 
 
 def completion_fields(request: Any, decision_ids: tuple[int, int]) -> dict[str, Any]:
@@ -114,6 +130,7 @@ def install_score_api(decision_ids: tuple[int, int]) -> None:
         validate_json_request,
         with_cancellation,
     )
+    from vllm.v1.token_buffer import TokenBuffer
 
     if vllm.__version__ != VLLM_VERSION:
         raise RuntimeError(f"vLLM {vllm.__version__} is not {VLLM_VERSION}")
@@ -124,6 +141,8 @@ def install_score_api(decision_ids: tuple[int, int]) -> None:
         # The ids are checked already; assigning them does not check them again.
         completion = CompletionRequest(**{**fields, "prompt": "0"})
         completion.prompt = fields["prompt"]
+        if isinstance(completion.prompt, np.ndarray):
+            completion.prompt = {"prompt_token_ids": TokenBuffer(completion.prompt)}
         result = await handler.create_completion(completion, raw_request)
         if isinstance(result, ErrorResponse):
             return JSONResponse(result.model_dump(), status_code=result.error.code)
@@ -139,7 +158,7 @@ def install_score_api(decision_ids: tuple[int, int]) -> None:
     async def endpoint(raw_request):
         body = await raw_request.body()
         try:
-            request = request_decoder().decode(body)
+            request = decode_request(body)
         except (msgspec.MsgspecError, UnicodeDecodeError) as error:
             raise RequestValidationError([str(error)]) from None
         return await wrapped(request, raw_request)
@@ -176,6 +195,8 @@ def main() -> None:
     from gleipnir.training.backends.qwen4_tokenizer import load_reference_tokenizer
 
     long_prompts.install()
+    if token_ids.parser() is None:
+        print("token_ids.cpp is not built: long prompts are parsed more slowly")
     model = Path(sys.argv[1])
     install_score_api(decision_token_ids(load_reference_tokenizer(model)))
     sys.argv = ["vllm", "serve", *sys.argv[1:]]

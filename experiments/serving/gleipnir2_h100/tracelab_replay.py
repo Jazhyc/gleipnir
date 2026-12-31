@@ -24,6 +24,7 @@ from experiments.serving.prefill_scheduling import run as replay
 from experiments.serving.prefill_scheduling import tracelab
 from gleipnir.data.monitoring import write_json
 from gleipnir.repository import repo_root
+from gleipnir.serving import token_ids
 from gleipnir.training.backends.qwen4_tokenizer import load_reference_tokenizer
 
 ROOT = repo_root(__file__)
@@ -39,6 +40,8 @@ SOURCES = (
     "src/gleipnir/serving/ssd_tier.py",
     "src/gleipnir/serving/gleipnir2_server.py",
     "src/gleipnir/serving/long_prompts.py",
+    "src/gleipnir/serving/token_ids.py",
+    "src/gleipnir/serving/_token_ids.so",
     "experiments/release_serving/gleipnir2/serve.py",
 )
 
@@ -64,6 +67,7 @@ def docker_command(
         command += ["-e", "GLEIPNIR_SCHEDULER_RECEIPT=/receipts/scheduler.json"]
         command += ["-e", "GLEIPNIR_SCHEDULER_ADMISSIONS=/receipts/admissions.jsonl"]
     if source:  # this checkout's files, not the image's
+        token_ids.build()
         for name in SOURCES:
             command += ["-v", f"{ROOT / name}:/opt/gleipnir/repo/{name}:ro"]
     if offload_gib:

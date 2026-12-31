@@ -1,7 +1,7 @@
 """Cheaper handling of long prompts in vLLM 0.36, with the same results.
 
 A cached prompt of a million tokens spent about 250 ms on the CPU, mostly in loops
-over a Python list of its ids. `install` replaces four of them; each replacement
+over a Python list of its ids. `install` replaces five of them; each replacement
 returns to vLLM's own code for anything but a plain text prompt:
 
 - `validate_token_ids` checks the range on an int32 array, which
@@ -9,7 +9,8 @@ returns to vLLM's own code for anything but a plain text prompt:
 - `hash_block_tokens` hashes a block's bytes instead of a pickled tuple of ints
   (other hash values, same matches; an SSD cache written before is not found);
 - `init_prefill_positions` takes a text prompt's three identical position rows
-  (0, 1, 2, ...) from one shared array.
+  (0, 1, 2, ...) from one shared array;
+- the detokenizer keeps its copy of the prompt as an int32 array.
 
 The engine process is forked from the server's, so it inherits them.
 """
@@ -34,14 +35,16 @@ class PackedPrompt:
         self._ids: list[int] | None = None
         self._array: np.ndarray | None = None
 
-    def pack(self, ids: list[int]) -> np.ndarray:
+    def pack(self, ids: list[int] | array) -> np.ndarray:
         """Raises OverflowError for an id beyond 32 bits."""
+        if isinstance(ids, array):  # parsed as int32 already: no copy
+            return np.frombuffer(ids, dtype=np.int32)
         if self._ids is not ids or len(self._array) != len(ids):
             self._array = np.frombuffer(array("i", ids), dtype=np.int32)
             self._ids = ids
         return self._array
 
-    def take(self, ids: list[int]) -> np.ndarray:
+    def take(self, ids: list[int] | array) -> np.ndarray:
         packed = self.pack(ids)
         self._ids = self._array = None
         return packed
@@ -86,7 +89,7 @@ def range_check(original: Callable, prompt: PackedPrompt) -> Callable:
     """`validate_token_ids` that shows vLLM only the smallest and largest id."""
 
     def validate_token_ids(self, token_ids, *, parameter=None):
-        if isinstance(token_ids, list) and len(token_ids) >= LONG:
+        if isinstance(token_ids, (list, array)) and len(token_ids) >= LONG:
             try:
                 packed = prompt.pack(token_ids)
             except (OverflowError, TypeError):
@@ -122,6 +125,11 @@ def install() -> None:
     from vllm.utils.hashing import sha256
     from vllm.v1.core import kv_cache_utils
     from vllm.v1.engine import core_client
+    from vllm.v1.engine.detokenizer import (
+        IncrementalDetokenizer,
+        SlowIncrementalDetokenizer,
+    )
+    from vllm.v1.token_buffer import TokenBuffer
     from vllm.v1.worker.gpu.mm.rope import RopeState
 
     prompt = PackedPrompt()
@@ -129,10 +137,18 @@ def install() -> None:
 
     def with_packed_prompt(request):
         ids = request.prompt_token_ids
-        if not isinstance(ids, list) or len(ids) < LONG:
+        if not isinstance(ids, (list, array)) or len(ids) < LONG:
             return pack(request)
         return msgspec.structs.replace(request, prompt_token_ids=prompt.take(ids))
 
+    start = IncrementalDetokenizer.__init__
+
+    def start_with_buffer(self):
+        start(self)
+        if isinstance(self, SlowIncrementalDetokenizer):
+            self.token_ids = TokenBuffer()
+
+    IncrementalDetokenizer.__init__ = start_with_buffer
     core_client._with_packed_prompt = with_packed_prompt
     BaseRenderer.validate_token_ids = range_check(
         BaseRenderer.validate_token_ids, prompt

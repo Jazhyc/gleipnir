@@ -42,3 +42,6 @@ results/*
 .idea/
 .vscode/
 
+
+# Compiled by gleipnir.serving.token_ids
+src/gleipnir/serving/_token_ids.so

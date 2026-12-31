@@ -38,6 +38,7 @@ RUN cd /opt/gleipnir/repo && P=/opt/gleipnir/venv/bin/python \
     && $P -m experiments.serving.qwen4_latency.patches apply gated_norm_strided_gate \
         qsa_grouped_hopper trim_last_layer_defer_residual hc_hopper \
         qsa_threshold_select qwen4_fast_tokenize \
+    && $P -m gleipnir.serving.token_ids \
     && $P -m compileall -q /opt/gleipnir/repo /opt/gleipnir/venv/lib/python3.12/site-packages/vllm
 
 FROM base

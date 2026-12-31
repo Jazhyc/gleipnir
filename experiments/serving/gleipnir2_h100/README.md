@@ -140,6 +140,24 @@ loaded and waiting requests together before every step.
   No evicted token was recomputed; bookkeeping 1.3 ms per step. Whether it holds back
   64 and fewer sessions is still to be measured before it becomes the image's default.
 
+### Three seeds at 128 and 32 (user, 2026-12-31; frozen before its runs)
+
+One seed is one draw of sessions. The low-load rule above ran nowhere yet; the user
+chose 32 for it and left out 64, 16 and 8.
+
+- **Arms.** New: the joint order with stretch 2. Old: `prefill_scheduler.py` and `serve.py`
+  of commit `6e7dcd39`. Both with the prompt handling below, including the C++ parser.
+  - 128 sessions, host tier with SSD: new on seeds 0-2, old on seeds 1 and 2. The old
+    seed 0 pass (4.72 s, 3.55 s, 3,371 requests) stands; it had the old prompt handling.
+  - 32 sessions, host tier only: new on seeds 0-2, against the earlier `protect` passes.
+- **Rule.** The new order becomes the image's default if both hold for the averages over
+  the three seeds of each pass's mean and median latency:
+  - 128: both at least 25% lower, and no fewer requests in total;
+  - 32: neither more than 10% higher, after adding 25 ms to every new latency for the
+    prompt handling the old passes lacked (its saving at 200K).
+- **Reported, not judged.** Every seed, P99 and maximum; and the new order's seed 0 at 128
+  with the new prompt handling against the earlier pass without it (2.31 s, 0.61 s).
+
 ### Context length and request time (user, 2026-12-31; frozen before its run)
 
 In the replay, requests adding 1-4K tokens took about 0.1 s up to 250K tokens of context
@@ -167,6 +185,13 @@ and 0.16-0.23 s beyond 262K, but five or fewer sessions reach any range beyond i
 
   All 210 scores are identical (the 96 trajectories as ids and as text, and these
   prompts), with the same cache hits. Replays run before this carry the old overhead.
+- **C++ parser** (user). What remained was Python objects: reading 1M ids into a list and
+  packing them took 48 ms, against 8 ms for `token_ids.cpp`, which writes an int32 array
+  that vLLM then keeps. Totals fall further to 73, 85 and 138 ms at 100K, 200K and 1M
+  (before scheduling: 6, 8 and 21 ms); the same 210 scores are identical.
+- **On the GPU** a trace of these requests shows it busy for 59 of 67 ms, 68 of 76 and 105
+  of 133 (100K, 200K, 1M; before the C++ parser). Growing with context: block selection
+  (5, 9, 31 ms), attention (12, 15, 21 ms) and decoding the whole NVFP4 cache (1, 3, 13 ms).
 
 ```bash
 python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs --image gleipnir-serve:2.0-rc4

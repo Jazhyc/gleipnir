@@ -43,6 +43,7 @@ def test_main_passes_every_option_to_docker(monkeypatch, tmp_path):
         assert out.name == "protect_offload150g"
 
     monkeypatch.setattr(replay, "passes", passes)
+    monkeypatch.setattr(replay.token_ids, "build", lambda: None)
     argv = "x --policy protect --image img --offload-gib 150 --source".split()
     monkeypatch.setattr("sys.argv", argv)
     replay.main()
