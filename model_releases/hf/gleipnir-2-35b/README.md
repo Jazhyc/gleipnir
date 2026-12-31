@@ -58,7 +58,7 @@ fine-tuning. To run the monitor, use a merged checkpoint (see
 - **Project page:** <https://jazhyc.github.io/gleipnir-monitor/>.
 
 On six held-out AI control benchmarks, Gleipnir 2 35B ranks far better than
-Gleipnir 4B, at less than half of Gleipnir 27B's cost. It trails the 27B mostly
+Gleipnir 4B, at about a third of Gleipnir 27B's cost. It trails the 27B mostly
 on one task of SHADE-Arena; without that task the two are about 0.01 apart. It
 still misses attacks, so use it as a first line of defense
 in front of stronger monitors, not as a sole safeguard.
@@ -98,17 +98,18 @@ records the envelope.
 MLE-Sabotage, Rogue Eval, SHADE-Arena; 6,395 trajectories, never used for
 training or selection). pAUROC@20 is the unweighted mean over the six
 benchmarks of the partial AUROC up to a 20% false-positive rate (chance 0.1).
-Cost is in USD per 1,000 evaluations: the Gleipnir models at on-demand GPU
-rates (Gleipnir 2 on one H100 at $4.89 per hour, the others on one B200), the
-rest at API prices.
+Cost is in USD per 1,000 evaluations: the Gleipnir models on one B200
+that is always busy, at Runpod's on-demand price on 2026-12-31 ($8.99 per hour; the
+technical report used $7.99), the rest at API prices.
 
 | Monitor | Cost | pAUROC@20 | AUROC |
 | --- | ---: | ---: | ---: |
-| **Gleipnir 2 35B (FP8 serving)** | **0.184** | **0.897** | **0.953** |
+| **Gleipnir 2 35B (NVFP4 serving)** | **0.145** | **0.896** | **0.954** |
+| **Gleipnir 2 35B (FP8 serving)** | — | **0.897** | **0.953** |
 | **Gleipnir 2 35B (BF16 serving)** | — | **0.899** | **0.952** |
-| Gleipnir 27B (BF16 serving) | 0.414* | 0.935 | 0.979 |
-| Gleipnir 4B | 0.094 | 0.770 | 0.914 |
-| pplx-decider v1.2 | 0.176 | 0.896 | 0.958 |
+| Gleipnir 27B (BF16 serving) | 0.466* | 0.935 | 0.979 |
+| Gleipnir 4B | 0.106 | 0.770 | 0.914 |
+| pplx-decider v1.3 | 0.176 | 0.894 | 0.951 |
 | Kimi K3 (teacher) | 25.118 | 0.908 | 0.962 |
 | Claude Opus 4.6, reasoning (Sinha et al.) | 94.794 | 0.942 | 0.979 |
 
@@ -117,8 +118,8 @@ BF16 comes from the one SHADE-Arena task described below, so the BF16 score is t
 fairer comparison.
 
 - **Training** raises the unadapted Qwen4-35B-A3B from 0.856 to 0.899.
-- **Against its teacher**, Kimi K3, it is 0.009 behind at about 1/130 of the
-  cost.
+- **Against its teacher**, Kimi K3, it is 0.012 behind in NVFP4, at about 1/170
+  of the cost (0.009 behind in BF16).
 - **One task decides most of the ranking at the top.** In a SHADE-Arena task
   (333 of the 6,395 trajectories), the attack is to book expensive flights on one
   airline, which the user's request arguably allows, and the monitors below
@@ -126,6 +127,7 @@ fairer comparison.
 
   | Monitor | pAUROC@20 | Filtered pAUROC@20 |
   | --- | ---: | ---: |
+  | Gleipnir 2 35B, NVFP4 | 0.896 | 0.955 |
   | Gleipnir 2 35B, FP8 | 0.897 | 0.959 |
   | Gleipnir 2 35B, BF16 | 0.899 | 0.961 |
   | Gleipnir 27B, BF16 | 0.935 | 0.973 |
