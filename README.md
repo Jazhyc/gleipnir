@@ -22,7 +22,8 @@ conclusions live in `docs/`.
 
 Gleipnir 2 35B (2026-12-31) scores 0.011 below its teacher, Kimi K3, at about 1/130 of the
 cost, and costs less than half as much to run as Gleipnir 27B. It is our first monitor on a
-mixture-of-experts model, and one GPU serves it with prompts of up to a million tokens.
+mixture-of-experts model, and it is built to follow long agent sessions: one GPU takes prompts of
+up to a million tokens and keeps many sessions cached.
 
 | Monitor | Cost per 1,000 evaluations | pAUROC@20 | Without one task |
 | --- | ---: | ---: | ---: |
@@ -41,6 +42,10 @@ mixture-of-experts model, and one GPU serves it with prompts of up to a million 
   trajectories, in which the attack is to book expensive flights on one airline. The user's
   request arguably allows this, and nearly every monitor here ranks these attacks poorly. We
   separated it out after seeing the results, so the full suite is the main score.
+- **Long sessions.** One B200 scores a million-token prompt in 11 s, about 3 times as fast as
+  Gleipnir 4B and 11 times as fast as Gleipnir 27B. With a million tokens of a session
+  cached, 2,048 new tokens take 0.14 s on an H100 (sent as token IDs). These are speed results: detection quality is
+  measured up to about 30,000 tokens.
 - **Attacks built to evade monitors.** On SleightBench it is level with Gleipnir 27B (0.336
   in BF16 against 0.317, 40 attacks), and both miss most of the attacks.
 
@@ -94,11 +99,12 @@ curl -s localhost:8000/v1/monitor/score -H 'Content-Type: application/json' \
 
 - **Speed.** One request at a time on trajectories of about 10,000 tokens, it reads 64K prompt
   tokens per second on an H100, 147K on a B200 and 155K on a B300.
-- **Growing sessions.** `--prefix-caching` reuses the work on earlier turns and keeps older
-  sessions in host memory. With 32 agent sessions at once on an H100, the mean wait was 0.28 s
+- **Many sessions.** `--prefix-caching` reuses the work on earlier turns. The GPU cache holds
+  4.8M tokens on an H100 and 20M on a B200, and older sessions move to host memory. In our replay
+  of agent sessions recorded by TraceLab, 32 sessions on one H100 waited 0.22 s on average, against
+  8.6 s with Gleipnir 4B on its earlier serving setup without the host cache
   ([finding](docs/findings/serving/gleipnir2_tracelab.md)).
-- **Prompt length.** Prompts may have up to 1,048,576 tokens; detection quality is measured up to
-  about 30,000.
+- **Prompt length.** Prompts may have up to 1,048,576 tokens.
 - **Other options** are in the [image's README](experiments/release_serving/gleipnir2/README.md).
   The model cards show how to render the prompt and how to run the model with Transformers
   (BF16) or stock vLLM 0.36 (FP8).
