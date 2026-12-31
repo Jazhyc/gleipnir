@@ -36,11 +36,23 @@ table, 200 GiB host tier with the SSD tier, `short-first`:
 
 (H100 at 128 sessions, same seed: mean 2.32 s, median 0.62 s, 3,845 requests.)
 
-- **At 512 the GPU's speed was not the limit** (the hypothesis was that it would be): it was busy
-  64% of the time and computed fewer new tokens than at 256. 376M tokens were loaded back from
-  host memory or SSD, against 97M at 256. No evicted token was recomputed, so the disk
-  was large enough. Loads (at most four at once) and 77 s of scheduler bookkeeping
-  are the suspects; neither was isolated.
+- **Work per request is the limit, not loading.** Between back-to-back requests at 256
+  sessions the server spends 17 ms, plus 5.6 ms per 1K new tokens and 3.8 ms per 100K tokens of
+  context (fitted on requests under 16K new tokens; it then predicts every 100 s of
+  that pass within 5 s). By this cost the sessions ask for 557 s of work in 600 s at 256, and for
+  1,082 s at 512: about 275 sessions fill one B300 on this seed, the busiest of the three.
+  At 512 a request needs 49 ms (26 for new tokens, 17 fixed, 6 for context) and may take 27.
+- **Loading back was cheap.** 376M tokens returned at 512, against 97M at 256, yet SSD
+  reads and copies to the GPU each took about 8% of the time, a loaded request cost about 2 ms
+  more, and no evicted token was recomputed.
+- **The scheduler slows down as its queue grows**: about 14 ms more a request with 120-200
+  waiting and 29 ms with 200-400, since every step checks every waiting request's cache. That
+  cost about 100 of the first 600 s at 512, 77 of them in the first 200. With under
+  120 waiting it is 1-3 ms (medians).
+- **The GPU's idle time is mostly inside the 17 ms**: at 256 the server had work for the whole pass
+  and the GPU was still idle 20% of the time, about 11 ms a request (coarse, from `nvidia-smi`
+  samples). One request runs at a time, without asynchronous scheduling, so the GPU waits
+  between requests. What fills those milliseconds was not profiled.
 - New sessions and compactions carry the wait: at 512, 90 first requests average 214 s
   and 181 compactions 106 s, against a median of 0.55 s for ordinary steps.
 - The SSD tier wrote 490, 940 and 1,138 GB. At 256 sessions it and host memory returned
@@ -51,4 +63,5 @@ to one file; which survived depended on set order. December's export was right b
 chance: the fixed one reproduces 72 of its 73 weight files, and the last now also keeps the
 draft head's experts, which scoring never runs.
 
-Not measured: ID and OOD on this stack, other seeds.
+Not measured: ID and OOD on this stack, other seeds. Analysis scripts:
+`results/gleipnir2_b300/analysis/`.
