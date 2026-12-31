@@ -114,6 +114,10 @@ loaded and waiting requests together before every step.
   and a median of 0.24 s, against 5.4 s and 2.7 s measured; P99 no better than 30 s.
 - **Rule.** It becomes the image's order if at 128 mean and median latency fall by at least
   25%, no fewer requests complete, and at 64 mean latency does not rise.
+- **Low load** (user, added while the 128 pass ran, before any result): 8, 16 and 32
+  sessions, seed 0, same settings, against the earlier `protect` runs (32 with the host tier; 8
+  and 16 without, where it was never read). Neither mean nor median latency may rise by
+  more than 10% at any of them.
 
 ```bash
 python -m experiments.serving.gleipnir2_h100.tracelab_replay --policy fcfs --image gleipnir-serve:2.0-rc4
