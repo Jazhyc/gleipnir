@@ -49,13 +49,19 @@ accepts both sets of arguments. The Docker build itself has not run.
 
 ## Left to do on GPUs
 
-- **B300 (first):** export the NVFP4 checkpoint and put its hashes in `release.json`
-  (`blackwell` is empty, so the image refuses to serve it without `--skip-verify`); build the
-  image; capture caches; checks 1, 3 and 5. The patches have never run with forked engine
-  processes or with the `short-first` order.
-- **B200:** the same without the export; also `GLEIPNIR_TRY_SM100=1`, which lets the two
-  kernels tested only on SM103 run there.
-- **H100 and H200:** checks 1 and 2 on the new build.
+Runpod Pods cannot build Docker images; they start from one in a registry. So:
+
+1. **H100 (Lambda, a Docker host):** build the image, run check 1, renew its caches, and
+   push a release candidate for the Pods (needs the user's yes).
+2. **B300 (Runpod, from that image):** export the NVFP4 checkpoint and put its hashes in
+   `release.json` (`blackwell` is empty, so the image refuses to serve it without
+   `--skip-verify`); capture caches; checks 1, 3 and 5. The patches have never run with
+   forked engine processes or with the `short-first` order.
+3. **B200:** checks 1 and 4 and its caches; also `GLEIPNIR_TRY_SM100=1`, which lets the
+   two kernels tested only on SM103 run there.
+4. **H200:** checks 1 and 2.
+5. Add the new caches and hashes to the image as a last layer (`crane append`).
+
 - `short-first` weighs waiting time with the H100's speed (55K tokens/s) on every GPU.
 
 ## Checks before release
