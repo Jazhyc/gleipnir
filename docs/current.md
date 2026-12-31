@@ -42,7 +42,8 @@ inventory: check the provider before assuming a machine or volume exists.
      deployed stack (the 0.899 predates the NVFP4 projections);
   2. the adapter and export on Hugging Face with a card;
   3. a serving recipe: stable vLLM 0.36.0 has Qwen 4 support, and the H100
-     recipe targets it; the B300 stack is still bound to the pinned nightly;
+     recipe targets it; image 2.0 waits for the H200, B200 and B300 too
+     ([plan](plans/gleipnir2_four_gpus.md));
   4. a short write-up.
 
   About one GPU-hour on a B300 and one to two days of work, besides the H100

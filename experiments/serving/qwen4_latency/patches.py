@@ -907,8 +907,10 @@ PATCHES["triton_short_launch"] = {
 # The same edits fit these files of 0.36.0; their differences from the audited
 # build are elsewhere in each file.
 STOCK_0_36 = {
+    "_custom_ops.py": "17adad4f9f2a521dfb1ea332edead58d70fe4e389b13ce0299727b3eab09b340",  # noqa: E501
     "model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py": "4ff04722b98889e08d8d54d74534e25257de1b33be26906579f3b979345328e4",  # noqa: E501
     "model_executor/layers/mamba/ops/causal_conv1d.py": "20a07656627581e435db08b2409569f79d7dc29fd6e43baed5e8ff729cd4ecb1",  # noqa: E501
+    "models/qwen4_exp/nvidia/ops/qsa_prepare.py": "f436170c0ed7a24b42364a2897ba585365e60eafc1dc34d85b22558fd78156f0",  # noqa: E501
     "renderers/base.py": "8386d54134eea50929929f56fc8ae31a5fef5196a76b90d5a8fc82769686b853",  # noqa: E501
     "v1/attention/backends/gdn_attn.py": "a95cf55832363b99b746af84ef731366ed51d78213fd4375320fe8ccf178e195",  # noqa: E501
     "v1/core/kv_cache_utils.py": "9b2b1974bb8bd8b34b522e5a29b20d10e1d49110c12e105c3d107980e2f02d38",  # noqa: E501
