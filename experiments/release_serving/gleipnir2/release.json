@@ -1,7 +1,7 @@
 {
  "hopper": {
-  "repo": null,
-  "revision": null,
+  "repo": "Jazhyc/Gleipnir-2-35B-FP8",
+  "revision": "c932fefaa9e46f63fa2a643d9bc7361b0c4831fa",
   "files_sha256": {
    "config.json": "988e8d0b191303b1968c33fb26c46c2d52acc83841cbf65984f61c5f22feaf2e",
    "configuration.json": "8fa209ef18ac53dea0c47cf8d6f4e92c907565a4971bee413c1772e314a251fa",
